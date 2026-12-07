@@ -1,4 +1,12 @@
-"""Snapshot-only market-order estimates; never extrapolate uncaptured depth."""
+"""Snapshot-only market-order estimates; never extrapolate uncaptured depth.
+
+When a venue's exact levels run out, its price-grouped levels further out (only
+Hyperliquid publishes them) finish the walk, each bucket's whole size taken at
+the bucket's worst price for the taker, so the estimate can only overstate the
+cost, by at most the reported grouping bps. Where no depth covers a size, the
+walk reports what the book shows: a cost floor when the snapshot may hold only
+part of the book, or the book's whole size when it is all of it.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -19,6 +27,16 @@ class BookLevel:
 
 
 @dataclass(frozen=True, slots=True)
+class GroupedBook:
+    """Levels aggregated to `sig_figs` significant figures, labelled by each
+    bucket's worst price for a taker: asks round up, bids round down."""
+
+    sig_figs: int
+    bids: tuple[BookLevel, ...]
+    asks: tuple[BookLevel, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class DepthBook:
     venue: str
     symbol: str
@@ -30,6 +48,15 @@ class DepthBook:
     max_quantity: Decimal | None = None
     max_quote_notional: Decimal | None = None
     notes: tuple[str, ...] = ()
+    # Whether each side is the venue's whole displayed book rather than a
+    # capped slice of it (fewer levels than the request allowed).
+    whole_bids: bool = False
+    whole_asks: bool = False
+    # Coarser views reaching further out, finest first.
+    grouped: tuple[GroupedBook, ...] = ()
+    # This market's taker rate relative to the venue's published one, read
+    # with the book where markets differ (HIP-3 growth mode and fee scale).
+    fee_factor: Decimal | None = None
 
     @property
     def timestamp(self) -> datetime:
@@ -81,6 +108,33 @@ def _walk(levels: Sequence[BookLevel], quantity: Decimal) -> tuple[Decimal, Deci
         if remaining == 0:
             break
     return quantity - remaining, quote, remaining == 0
+
+
+def _group_width(price: Decimal, sig_figs: int) -> Decimal:
+    """The bucket size of a level grouped to `sig_figs` significant figures."""
+    return Decimal(1).scaleb(price.adjusted() - sig_figs + 1)
+
+
+def _walk_grouped(last_exact: Decimal, grouped: GroupedBook, remaining: Decimal,
+                  *, buy: bool) -> tuple[Decimal, Decimal, Decimal]:
+    """Carry a walk past the last exact price on grouped levels wholly beyond
+    it; the bucket around that price is skipped, since the exact walk counted
+    part of it. Returns (filled, quote, overstatement): every bucket is taken
+    at its worst price, so the quote exceeds the true cost by at most the
+    overstatement."""
+    filled = quote = over = Decimal(0)
+    for level in grouped.asks if buy else grouped.bids:
+        width = _group_width(level.price, grouped.sig_figs)
+        beyond = level.price - width >= last_exact if buy else level.price + width <= last_exact
+        if not beyond:
+            continue
+        take = min(remaining - filled, level.quantity)
+        quote += take * level.price
+        over += take * width
+        filled += take
+        if filled == remaining:
+            break
+    return filled, quote, over
 
 
 def execution_estimates(
@@ -154,6 +208,17 @@ def execution_estimates(
                     "held_price_usd": None,
                     "total_cost_bps": None,
                     "best": False,
+                    # exact, or grouped once grouped levels finished the walk
+                    "depth_basis": None,
+                    "grouping_bps": None,
+                    # When the book cannot fill the size: whether the side is
+                    # the venue's whole book, its size, and otherwise a floor
+                    # with the unseen rest priced at the last visible level.
+                    "whole_book": None,
+                    "visible_notional_usd": None,
+                    "floor_average_price": None,
+                    "floor_average_price_usd": None,
+                    "cost_floor_bps": None,
                 }
                 if quantity is not None and statuses[book.venue] == "ok":
                     if book.max_quantity is not None and quantity > book.max_quantity:
@@ -161,15 +226,41 @@ def execution_estimates(
                         cells.append(cell)
                         continue
                     filled, quote, complete = _walk(levels, quantity)
+                    grouping = None
+                    for grouped in book.grouped if levels and not complete else ():
+                        more, more_quote, over = _walk_grouped(
+                            levels[-1].price, grouped, quantity - filled, buy=side == Side.BUY)
+                        if more == quantity - filled:
+                            grouping = over / (quote + more_quote) * 10000
+                            filled, quote, complete = quantity, quote + more_quote, True
+                            break
                     cell.update(complete=complete, filled_quantity=str(filled),
                                 fill_percent=str(filled / quantity * 100))
                     if not complete:
                         cell["status"] = "insufficient_depth"
+                        whole = book.whole_asks if side == Side.BUY else book.whole_bids
+                        cell["whole_book"] = whole
+                        if rate is not None:
+                            shown = sum((level.price * level.quantity for level in levels), Decimal(0))
+                            cell["visible_notional_usd"] = str(shown * rate)
+                        if levels and not whole:
+                            # The unseen rest fills at the last visible price or worse.
+                            floor_average = (quote + (quantity - filled) * levels[-1].price) / quantity
+                            top_price = levels[0].price
+                            floor_impact = (floor_average / top_price - 1 if side == Side.BUY
+                                            else 1 - floor_average / top_price) * 10000
+                            cell["floor_average_price"] = str(floor_average)
+                            if rate is not None:
+                                cell["floor_average_price_usd"] = str(floor_average * rate)
+                            if fee is not None and (funding_bps is None or funding is not None):
+                                cell["cost_floor_bps"] = str(fee + floor_impact + (funding or 0))
                     elif book.max_quote_notional is not None and quote > book.max_quote_notional:
                         cell["status"] = "order_limit"
                     else:
                         average = quote / quantity
                         top_price = levels[0].price
+                        cell["depth_basis"] = "exact" if grouping is None else "grouped"
+                        cell["grouping_bps"] = str(grouping) if grouping is not None else None
                         cell["top_of_book_price"] = str(top_price)
                         cell["average_price"] = str(average)
                         impact = (
@@ -237,7 +328,8 @@ def _combined_status(buy: str, sell: str) -> str:
 
 
 def _round_trip_cell(buy: dict, sell: dict, first: Side, holding: bool,
-                     funding: Decimal | None, reference: Decimal | None) -> dict:
+                     funding: Decimal | None, reference: Decimal | None,
+                     fee: Decimal | None) -> dict:
     status = _combined_status(buy["status"], sell["status"])
     if status == "ok" and holding and funding is None:
         status = "funding_unknown"
@@ -264,9 +356,22 @@ def _round_trip_cell(buy: dict, sell: dict, first: Side, holding: bool,
         "total_cost_usd": None,
         "total_cost_bps": None,
         "best": False,
+        # grouped when either leg needed grouped depth; grouping_bps sums them
+        "depth_basis": None,
+        "grouping_bps": None,
+        "whole_book": None,
+        "visible_notional_usd": None,
+        "cost_floor_bps": None,
     }
+    if status == "insufficient_depth":
+        _round_trip_floor(cell, buy, sell, first, holding, funding, reference, fee)
     if buy["average_price"] is None or sell["average_price"] is None:
         return cell
+    if "grouped" in (buy["depth_basis"], sell["depth_basis"]):
+        cell["depth_basis"] = "grouped"
+        cell["grouping_bps"] = str(sum(Decimal(leg["grouping_bps"] or 0) for leg in (buy, sell)))
+    else:
+        cell["depth_basis"] = "exact"
     quantity = Decimal(buy["quantity"])
     cell["spread_slippage"] = str(quantity * (Decimal(buy["average_price"]) - Decimal(sell["average_price"])))
     if buy["average_price_usd"] is None or sell["average_price_usd"] is None:
@@ -293,6 +398,27 @@ def _round_trip_cell(buy: dict, sell: dict, first: Side, holding: bool,
     cell["total_cost_usd"] = str(total)
     cell["total_cost_bps"] = str(total / trade_value * 10000)
     return cell
+
+
+def _round_trip_floor(cell: dict, buy: dict, sell: dict, first: Side, holding: bool,
+                      funding: Decimal | None, reference: Decimal | None,
+                      fee: Decimal | None) -> None:
+    """A round trip the books cannot fill: the short side's size, and unless a
+    leg exhausts the venue's whole book, a cost floor from each leg's average
+    or, where it ran out, its floor average."""
+    short = buy if cell["short_side"] == "buy" else sell
+    cell["visible_notional_usd"] = short["visible_notional_usd"]
+    cell["whole_book"] = any(leg["status"] == "insufficient_depth" and leg["whole_book"]
+                             for leg in (buy, sell))
+    prices = [leg["average_price_usd"] or leg["floor_average_price_usd"] for leg in (buy, sell)]
+    if (cell["whole_book"] or fee is None or reference is None or None in prices
+            or (holding and funding is None)):
+        return
+    buy_price, sell_price = (Decimal(price) for price in prices)
+    cost = buy_price - sell_price + fee / 10000 * (buy_price + sell_price)
+    if holding:
+        cost += (buy_price if first == Side.BUY else sell_price) * funding / 10000
+    cell["cost_floor_bps"] = str(cost / reference * 10000)
 
 
 def round_trip_estimates(
@@ -325,7 +451,8 @@ def round_trip_estimates(
             if status == "ok" and holding and funding is None:
                 status = "funding_unknown"
             cells = [
-                _round_trip_cell(buy_cell, sell_cell, first, holding, funding, reference)
+                _round_trip_cell(buy_cell, sell_cell, first, holding, funding, reference,
+                                 fees_bps.get(venue))
                 for buy_cell, sell_cell in zip(buy_row["estimates"], sell["venues"][venue]["estimates"])
             ]
             venues[venue] = {**buy_row, "status": status, "estimates": cells}

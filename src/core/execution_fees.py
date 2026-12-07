@@ -1,16 +1,28 @@
 """Public perpetual taker fees, in basis points; None means not safely known.
 
 Static estimates exclude funding, liquidation, builder/integrator charges and
-account discounts. Rates are strings to preserve decimal arithmetic in callers.
-`label` names the product, shown as a tooltip; venue names come from
-`core.symbols.VENUE_NAMES`.
+referral or promotional discounts. Rates are strings to preserve decimal
+arithmetic in callers. `label` names the product, shown as a tooltip; venue
+names come from `core.symbols.VENUE_NAMES`.
 
 A tier's `taker_bps` applies to every market unless `class_taker_bps` gives an
 asset class (commodity, index, equity) its own rate, as venues with a separate
 traditional-asset schedule do. `funding_spread`, where set, is the share of
 every funding payment the venue keeps from each side: the payer pays
 (1 + spread) times the payment and the receiver gets (1 - spread) times it.
+`market_fee_factor` marks a venue whose markets each scale the tier's rate by
+their own live settings (HIP-3 growth mode and deployer fee scale); without
+that market's factor its fee is unknown.
+
+`discount` links a venue to a token discount in DISCOUNT_PROGRAMS: staking the
+venue's token, or paying fees in it. The chosen level takes its percentage off
+the tier's rate, on the listed `tiers` only where given, then rounds up to
+`round_up_bps` where the venue rounds. One program can serve several venues,
+as HYPE staking does Hyperliquid and its HIP-3 markets.
 """
+from __future__ import annotations
+
+from decimal import ROUND_CEILING, Decimal
 
 TRADITIONAL_CLASSES = ("commodity", "index", "equity")
 
@@ -26,10 +38,11 @@ FEE_SCHEDULES = {
         "default_tier": "vip_0",
         "source_url": "https://www.binance.com/en/fee/futureFee",
         "checked_at": "2026-10-12",
+        "discount": {"program": "bnb_fees"},
         "notes": [
             "Standard USDT-margined perpetual taker column for crypto; not spot, COIN-M or USDC promotions.",
             "TradFi perpetuals (commodities and equities) pay Binance's TradFi rate: 20% off the standard taker rate for Regular to VIP 3 and 50% off for VIP 4 to 9, a promotion running from 2026-03-31 until further notice (https://www.binance.com/en/support/announcement/detail/e3424d3a781841eb8b507bc694c0ca3a, checked 2026-11-17).",
-            "No BNB fee-payment discount, referral discount or other promotion assumed. BNB balances below are VIP qualification requirements, not fee-payment discounts.",
+            "No referral discount or other promotion assumed; paying fees in BNB is a token discount. BNB balances below are VIP qualification requirements, not fee-payment discounts.",
             "Labels show the 30-day futures-volume AND BNB-balance qualification route. Other Binance VIP programs can also qualify; USD-equivalent volume includes USD-M and COIN-M futures.",
         ],
         "tiers": [
@@ -50,10 +63,11 @@ FEE_SCHEDULES = {
         "default_tier": "vip_0",
         "source_url": "https://www.bybit.com/en/help-center/article/Trading-Fee-Structure",
         "checked_at": "2026-10-12",
+        "discount": {"program": "mnt_fees"},
         "notes": [
             "Published base perpetual/futures rates for crypto, not spot, Pre-Market or Innovation Zone rates. Regional and account-specific rates may differ; Bybit directs users to My Fee Rate after identity verification.",
             "TradFi perpetuals (US single-name equities, index ETFs and commodities such as gold, silver and crude oil) pay Bybit's dedicated TradFi schedule from 2026-06-16 (https://announcements.bybit.com/en/article/tradfi-perpetuals-lower-fees-across-all-tiers-bltb196506dada4be39/, checked 2026-11-17).",
-            "No MNT, referral, promotional or negotiated Pro/market-maker discount assumed.",
+            "No referral, promotional or negotiated Pro/market-maker discount assumed; paying fees in MNT is a token discount.",
             "Labels show the 30-day derivatives-volume qualification route; balance, borrowing and other product-volume routes also exist. VIP 4, VIP 5 and Supreme volume qualification requires API trading volume of at most 20%. VIP refreshes daily at 07:00 UTC; subaccounts inherit their main account's tier.",
         ],
         "tiers": [
@@ -71,10 +85,11 @@ FEE_SCHEDULES = {
         "default_tier": "0",
         "source_url": "https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees",
         "checked_at": "2026-10-12",
+        "discount": {"program": "hype_staking", "round_up_bps": "0.01"},
         "notes": [
             "Validator-operated perpetual base rates only; HIP-3 deployer markets use additional market-specific multipliers and must not inherit these all-in rates.",
             "14-day weighted volume = perpetual volume + 2 * spot volume; evaluated daily in UTC. Subaccount volume aggregates with the master account; vault volume is separate.",
-            "No HYPE staking or referral discount, aligned-quote discount, growth-mode discount or builder charge assumed. Aligned quote assets can reduce protocol taker fees by 20%.",
+            "No referral discount, aligned-quote discount, growth-mode discount or builder charge assumed; HYPE staking is a token discount. Aligned quote assets can reduce protocol taker fees by 20%.",
         ],
         "tiers": [
             {"id": "0", "label": "Tier 0 (base)", "taker_bps": "4.5"},
@@ -87,17 +102,27 @@ FEE_SCHEDULES = {
         ],
     },
     "hyperliquid_xyz": {
-        "label": "Hyperliquid XYZ (HIP-3)",
-        "default_tier": "market_specific",
-        "source_url": "https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees",
-        "checked_at": "2026-10-12",
+        "label": "trade[XYZ] (HIP-3 on Hyperliquid)",
+        "default_tier": "0",
+        "source_url": "https://docs.trade.xyz/perp-mechanics/fees",
+        "checked_at": "2026-12-06",
+        "market_fee_factor": True,
+        # Hyperliquid rounds the discounted validator rate up to 0.01 bps, then
+        # the deployer doubles it: trade[XYZ]'s Silver Tier 0 is 7.66, not 7.65.
+        "discount": {"program": "hype_staking", "round_up_bps": "0.02"},
         "notes": [
-            "No universal XYZ all-in taker rate is asserted. The account shares native Hyperliquid volume tiers, but each HIP-3 market's deployer fee scale, growth mode and quote asset must be resolved before pricing its fee.",
-            "Official developer formula: for deployerFeeScale s, HIP-3 multiplier is 1+s when s < 1, otherwise 2*s; growth mode additionally multiplies by 0.1. Aligned quote discounts apply to the protocol share, not blindly to the entire fee. Staking/referral discounts are not assumed.",
-            "None means the effective market-specific fee is unknown, not zero. Do not substitute the native perpetual base rate or a fixed 2x multiplier for every XYZ market.",
+            "Standard rates: twice Hyperliquid's validator-operated perpetual rates on every HIP-3 asset, half to Hyperliquid and half to trade[XYZ]. Tiers follow Hyperliquid's 14-day weighted volume, assessed daily in UTC; one tier covers perps, HIP-3 perps and spot.",
+            "Growth mode cuts a market's fee by 90% (0.9 bps taker at Tier 0). It never covers crypto, crypto baskets or vehicles such as MSTR, or gold. Each market's growth mode and deployer fee scale come from Hyperliquid's market metadata with every capture, so a market's rate is what applies to it today.",
+            "HYPE staking discounts apply before growth mode; aligned-quote discounts are not assumed.",
         ],
         "tiers": [
-            {"id": "market_specific", "label": "Market-specific HIP-3 fee (unresolved)", "taker_bps": None},
+            {"id": "0", "label": "Tier 0 (base)", "taker_bps": "9.0"},
+            {"id": "1", "label": "Tier 1 (14d weighted volume over $5M)", "taker_bps": "8.0"},
+            {"id": "2", "label": "Tier 2 (14d weighted volume over $25M)", "taker_bps": "7.0"},
+            {"id": "3", "label": "Tier 3 (14d weighted volume over $100M)", "taker_bps": "6.0"},
+            {"id": "4", "label": "Tier 4 (14d weighted volume over $500M)", "taker_bps": "5.6"},
+            {"id": "5", "label": "Tier 5 (14d weighted volume over $2B)", "taker_bps": "5.2"},
+            {"id": "6", "label": "Tier 6 (14d weighted volume over $7B)", "taker_bps": "4.8"},
         ],
     },
     "lighter": {
@@ -105,30 +130,38 @@ FEE_SCHEDULES = {
         "default_tier": "standard",
         "source_url": "https://docs.lighter.xyz/trading/trading-fees",
         "checked_at": "2026-10-12",
+        "discount": {"program": "lit_staking", "tiers": ["premium"]},
         "notes": [
             "Standard is the documented default account type with zero trading fees across perpetual and spot markets, not a maker rebate. Plus and Premium are opt-in account types, not volume VIP levels.",
             "One schedule for crypto and traditional-asset perpetuals alike (checked 2026-11-17).",
-            "Premium rate is the published 0-LIT-staked base rate; no LIT staking discount or fee credits assumed. The official staking schedule publishes lower Premium rates, but they are excluded from this undiscounted catalog.",
+            "Premium's rate is the published unstaked rate; staking LIT lowers it (a token discount), but not Standard's or Plus's. No fee credits assumed.",
             "Standard and Plus taker latency is 300 ms; Premium is 140 ms. Account types have different API quotas and maker/cancel latencies; this snapshot estimator does not model those delays.",
         ],
         "tiers": [
             {"id": "standard", "label": "Standard (default account)", "taker_bps": "0"},
-            {"id": "premium", "label": "Premium (opt-in; 0 LIT staked)", "taker_bps": "2.8"},
+            {"id": "premium", "label": "Premium (opt-in)", "taker_bps": "2.8"},
             {"id": "plus", "label": "Plus (opt-in; higher rate limits)", "taker_bps": "0.5"},
         ],
     },
     "extended": {
         "label": "Extended",
-        "default_tier": "base",
+        "default_tier": "1",
         "source_url": "https://docs.extended.exchange/extended-resources/trading/trading-fees-and-rebates",
-        "checked_at": "2026-10-12",
+        "checked_at": "2026-12-06",
+        "discount": {"program": "xten_league", "round_up_bps": "0.01"},
         "notes": [
-            "Flat regular perpetual/spot taker rate; no published taker VIP tiers. Maker-share rebates are not taker discounts.",
-            "RWA markets (commodities, indices and equities) trade at a published discount to the regular rate, 0.010% taker (1.0 bps), with no end date; Extended reserves the right to change it (checked 2026-11-17).",
+            "Volume tiers from 30-day maker plus taker volume across all sub-accounts and every market category: crypto perpetuals, RWA perpetuals and spot share one schedule. Tier rates are the no-stake taker column.",
+            "RWA perpetuals (commodities, indices and equities) have their own, lower table. Makers pay 0%; maker-share rebates are not taker discounts.",
+            "The 10% referral discount (first $25M or 30 days) and the pay-in-XTEN discount (not live) are not assumed; XTEN staking League discounts are a token discount. Final rates are rounded up to four decimal places of a percent.",
             "Builder/integrator fees, if applicable, are additional and excluded.",
         ],
         "tiers": [
-            {"id": "base", "label": "Regular market (flat base fee)", "taker_bps": "2.5", "class_taker_bps": _traditional("1.0")},
+            {"id": "1", "label": "Tier 1 (30d volume under $5M)", "taker_bps": "3.5", "class_taker_bps": _traditional("1.5")},
+            {"id": "2", "label": "Tier 2 (30d volume $5M+)", "taker_bps": "3.0", "class_taker_bps": _traditional("1.2")},
+            {"id": "3", "label": "Tier 3 (30d volume $25M+)", "taker_bps": "2.7", "class_taker_bps": _traditional("1.0")},
+            {"id": "4", "label": "Tier 4 (30d volume $100M+)", "taker_bps": "2.5", "class_taker_bps": _traditional("0.95")},
+            {"id": "5", "label": "Tier 5 (30d volume $250M+)", "taker_bps": "2.3", "class_taker_bps": _traditional("0.9")},
+            {"id": "6", "label": "Tier 6 (30d volume $750M+)", "taker_bps": "2.1", "class_taker_bps": _traditional("0.85")},
         ],
     },
     "rise": {
@@ -224,6 +257,102 @@ FEE_SCHEDULES = {
     },
 }
 
+# Token discounts, each chosen once however many venues it serves. A level's
+# `discount_pct` comes off the chosen tier's rate; `applies` says where, for
+# the page. Every program's default level is no discount.
+DISCOUNT_PROGRAMS = {
+    "bnb_fees": {
+        "label": "BNB fee payment",
+        "applies": "Binance, crypto and TradFi perpetuals",
+        "default_level": "none",
+        "source_url": "https://www.binance.com/en/support/faq/detail/98488a516eb84e3eb34605683dffd554",
+        "checked_at": "2026-12-06",
+        "notes": [
+            "Paying USD-M futures fees in BNB takes 10% off the taker rate, TradFi perpetuals included (https://www.binance.com/en/support/announcement/detail/e3424d3a781841eb8b507bc694c0ca3a).",
+            "Needs BNB in the USD-M Futures wallet with BNB fee payment on; a fee the balance cannot cover is charged in USDT, undiscounted.",
+        ],
+        "levels": [
+            {"id": "none", "label": "Fees paid in USDT", "discount_pct": "0"},
+            {"id": "bnb", "label": "Fees paid in BNB", "discount_pct": "10"},
+        ],
+    },
+    "mnt_fees": {
+        "label": "MNT fee payment",
+        "applies": "Bybit perpetuals, not API orders",
+        "default_level": "none",
+        "source_url": "https://www.bybit.com/en/help-center/article/Introduction-to-the-MNT-Program",
+        "checked_at": "2026-12-06",
+        "notes": [
+            "Paying futures fees in MNT takes 10% off the VIP rate on USDT and USDC perpetuals and expiry futures.",
+            "Needs Using MNT for fee discount switched on and MNT in the Unified Trading Account; a fee the balance cannot cover is charged undiscounted. Not available to API orders, Pro-tier users, market makers, trading bots or copy trading.",
+        ],
+        "levels": [
+            {"id": "none", "label": "Fees paid in USDT", "discount_pct": "0"},
+            {"id": "mnt", "label": "Fees paid in MNT", "discount_pct": "10"},
+        ],
+    },
+    "hype_staking": {
+        "label": "HYPE staking",
+        "applies": "Hyperliquid and trade[XYZ]",
+        "default_level": "none",
+        "source_url": "https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees",
+        "checked_at": "2026-12-06",
+        "notes": [
+            "Staked HYPE takes 5% (Wood) to 40% (Diamond) off every Hyperliquid perpetual fee, HIP-3 markets such as trade[XYZ]'s included (https://docs.trade.xyz/perp-mechanics/fees); growth mode applies on top.",
+            "Discounted rates are rounded up to 0.01 bps before a HIP-3 deployer's multiplier, as trade[XYZ]'s staking table shows.",
+        ],
+        "levels": [
+            {"id": "none", "label": "No stake", "discount_pct": "0"},
+            {"id": "wood", "label": "Wood (over 10 HYPE)", "discount_pct": "5"},
+            {"id": "bronze", "label": "Bronze (over 100 HYPE)", "discount_pct": "10"},
+            {"id": "silver", "label": "Silver (over 1,000 HYPE)", "discount_pct": "15"},
+            {"id": "gold", "label": "Gold (over 10,000 HYPE)", "discount_pct": "20"},
+            {"id": "platinum", "label": "Platinum (over 100,000 HYPE)", "discount_pct": "30"},
+            {"id": "diamond", "label": "Diamond (over 500,000 HYPE)", "discount_pct": "40"},
+        ],
+    },
+    "lit_staking": {
+        "label": "LIT staking",
+        "applies": "Lighter Premium accounts only",
+        "default_level": "none",
+        "source_url": "https://docs.lighter.xyz/trading/trading-fees",
+        "checked_at": "2026-12-06",
+        "notes": [
+            "Staked LIT takes 2.5% (1,000 LIT) to 30% (500,000 LIT) off Premium fees: 2.8 bps taker unstaked down to 1.96. Standard and Plus accounts get no staking discount.",
+            "The stake counts across the main account and its sub-accounts.",
+        ],
+        "levels": [
+            {"id": "none", "label": "No stake", "discount_pct": "0"},
+            {"id": "1000", "label": "1,000 LIT", "discount_pct": "2.5"},
+            {"id": "3000", "label": "3,000 LIT", "discount_pct": "5"},
+            {"id": "10000", "label": "10,000 LIT", "discount_pct": "10"},
+            {"id": "30000", "label": "30,000 LIT", "discount_pct": "15"},
+            {"id": "100000", "label": "100,000 LIT", "discount_pct": "20"},
+            {"id": "300000", "label": "300,000 LIT", "discount_pct": "25"},
+            {"id": "500000", "label": "500,000 LIT", "discount_pct": "30"},
+        ],
+    },
+    "xten_league": {
+        "label": "XTEN League",
+        "applies": "Extended, crypto and RWA perpetuals",
+        "default_level": "none",
+        "source_url": "https://docs.extended.exchange/extended-resources/trading/trading-fees-and-rebates",
+        "checked_at": "2026-12-06",
+        "notes": [
+            "Staked XTEN sets a League that takes 5% (Pawn) to 30% (King) off the volume tier's fee, rounded up to 0.01 bps as Extended's published tables are.",
+            "The 10% referral discount and the pay-in-XTEN discount (not live) are not assumed.",
+        ],
+        "levels": [
+            {"id": "none", "label": "No stake", "discount_pct": "0"},
+            {"id": "pawn", "label": "Pawn (500 XTEN)", "discount_pct": "5"},
+            {"id": "knight", "label": "Knight (5,000 XTEN)", "discount_pct": "10"},
+            {"id": "rook", "label": "Rook (50,000 XTEN)", "discount_pct": "15"},
+            {"id": "queen", "label": "Queen (500,000 XTEN)", "discount_pct": "20"},
+            {"id": "king", "label": "King (5,000,000 XTEN)", "discount_pct": "30"},
+        ],
+    },
+}
+
 
 def execution_listings(registry, asset: str) -> dict[str, str]:
     """Venue -> native symbol for every compared venue listing the asset.
@@ -251,11 +380,75 @@ def selected_tiers(requested: dict[str, str]) -> dict[str, dict]:
     return selected
 
 
+def selected_discounts(requested: dict[str, str]) -> dict[str, dict]:
+    """Each token discount program's chosen level, defaulting to none.
+
+    Raises ValueError for unknown programs or levels.
+    """
+    if requested.keys() - DISCOUNT_PROGRAMS.keys():
+        raise ValueError("Discount selections must use supported program IDs.")
+    selected = {}
+    for program_id, program in DISCOUNT_PROGRAMS.items():
+        level_id = requested.get(program_id, program["default_level"])
+        level = next((level for level in program["levels"] if level["id"] == level_id), None)
+        if level is None:
+            raise ValueError(f"Unknown {program['label']} level.")
+        selected[program_id] = level
+    return selected
+
+
+def applied_discount(venue: str, tier: dict, discounts: dict[str, dict]) -> dict | None:
+    """The chosen token discount that lowers this venue's rate at this tier,
+    as {program, label, level, level_label, discount_pct}, or None."""
+    link = FEE_SCHEDULES[venue].get("discount")
+    if link is None or ("tiers" in link and tier["id"] not in link["tiers"]):
+        return None
+    level = discounts.get(link["program"])
+    if level is None or not Decimal(level["discount_pct"]):
+        return None
+    return {"program": link["program"], "label": DISCOUNT_PROGRAMS[link["program"]]["label"],
+            "level": level["id"], "level_label": level["label"], "discount_pct": level["discount_pct"]}
+
+
 def taker_bps(tier: dict, asset_class: str) -> str | None:
     """A tier's taker rate for one asset class: the class's own rate where the
     venue publishes one, otherwise the tier's rate for every market."""
     rates = tier.get("class_taker_bps", {})
     return rates[asset_class] if asset_class in rates else tier["taker_bps"]
+
+
+def hip3_fee_factor(deployer_fee_scale: str | Decimal, growth_mode: bool) -> Decimal:
+    """A HIP-3 market's fee relative to its deployer's standard (scale 1) rates.
+    Hyperliquid charges validator rates times 1 + s below fee scale 1 and 2s
+    from it, and a tenth of that in growth mode."""
+    scale = Decimal(deployer_fee_scale)
+    multiplier = 1 + scale if scale < 1 else 2 * scale
+    return multiplier / 2 * (Decimal("0.1") if growth_mode else 1)
+
+
+def account_taker_bps(venue: str, tier: dict, asset_class: str,
+                      discounts: dict[str, dict]) -> str | None:
+    """A tier's rate for one asset class after the account's token discount,
+    rounded up as the venue rounds."""
+    rate = taker_bps(tier, asset_class)
+    discount = applied_discount(venue, tier, discounts)
+    if rate is None or discount is None:
+        return rate
+    discounted = Decimal(rate) * (100 - Decimal(discount["discount_pct"])) / 100
+    unit = FEE_SCHEDULES[venue]["discount"].get("round_up_bps")
+    if unit is not None:
+        discounted = (discounted / Decimal(unit)).to_integral_value(ROUND_CEILING) * Decimal(unit)
+    return str(discounted)
+
+
+def market_taker_bps(venue: str, tier: dict, asset_class: str,
+                     fee_factor: Decimal | None, discounts: dict[str, dict]) -> str | None:
+    """The taker rate one market pays: the account's rate, scaled by the
+    market's own factor where the venue's markets differ (unknown without it)."""
+    rate = account_taker_bps(venue, tier, asset_class, discounts)
+    if rate is None or not FEE_SCHEDULES[venue].get("market_fee_factor"):
+        return rate
+    return None if fee_factor is None else str(Decimal(rate) * fee_factor)
 
 
 def funding_spread(venue: str) -> str:

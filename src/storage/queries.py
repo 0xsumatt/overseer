@@ -614,7 +614,7 @@ class ReadStorage:
         return self._fetch(
             """
             SELECT ts, side, notional_usd::int8 AS notional_usd, venue, status,
-                   average_price_usd::float8 AS average_price_usd
+                   average_price_usd::float8 AS average_price_usd, fee_factor::float8 AS fee_factor
             FROM execution_samples
             WHERE asset = %s AND side = ANY(%s) AND ts >= %s
             """,

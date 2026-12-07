@@ -23,6 +23,9 @@
   const pageState = Overseer.pageState();
   const filters = Overseer.filterState('margin');
   const feeChoices = Object.create(null);
+  // Token discounts are chosen per program: one HYPE stake serves Hyperliquid and trade[XYZ].
+  const programs = config.discount_programs || {};
+  const discountChoices = Object.fromEntries(Object.entries(programs).map(([id, program]) => [id, program.default_level]));
   // Phones fold both toolbars behind one summary line.
   const syncFilters = Overseer.filtersFold($('margin-filters'), () => {
     const leg = (direction, asset, size) => {
@@ -102,7 +105,11 @@
     for (const [venue, schedule] of Object.entries(schedules)) {
       if (feeChoices[venue] && feeChoices[venue] !== schedule.default_tier) custom++;
     }
-    $('margin-fee-summary').textContent = custom ? `${custom} modified ${custom === 1 ? 'tier' : 'tiers'}` : 'Base tiers';
+    const discounts = Object.entries(discountChoices).filter(([id, level]) => level !== programs[id]?.default_level).length;
+    $('margin-fee-summary').textContent = [
+      custom ? `${custom} modified ${custom === 1 ? 'tier' : 'tiers'}` : 'Base tiers',
+      discounts ? `${discounts} ${discounts === 1 ? 'discount' : 'discounts'}` : null,
+    ].filter(Boolean).join(' · ');
     // Tier menus show the rates for the positions chosen.
     for (const [select, schedule] of feeSelects) {
       for (const option of select.options) {
@@ -137,6 +144,28 @@
       field.append(shell);
       container.append(field);
     }
+    for (const [programId, program] of Object.entries(programs)) {
+      const field = node('label', null, 'field');
+      field.append(node('span', program.label, 'field-label'));
+      const shell = node('span', null, 'select-shell');
+      const select = node('select', null, 'select select-polished');
+      select.setAttribute('aria-label', `${program.label} discount`);
+      select.title = program.applies;
+      for (const level of program.levels) {
+        const option = node('option', Number(level.discount_pct) ? `${level.label} · ${level.discount_pct}% off` : level.label);
+        option.value = level.id;
+        select.append(option);
+      }
+      select.value = discountChoices[programId];
+      select.addEventListener('change', () => {
+        discountChoices[programId] = select.value;
+        syncControls();
+        calculate();
+      });
+      shell.append(select);
+      field.append(shell);
+      $('margin-discount-controls').append(field);
+    }
   }
 
   // Plain digits only: "100,000" and "$100k" are accepted as typed.
@@ -166,6 +195,7 @@
       position: {asset: inputs.asset.value, direction: inputs.direction.value, size: String(size)},
       move: String(move), hold_hours: Number(inputs.hold.value), rate: String(rate), rank: inputs.goal.value,
       fees: Object.fromEntries(Object.entries(feeChoices).filter(([venue, tier]) => tier !== schedules[venue]?.default_tier)),
+      discounts: Object.fromEntries(Object.entries(discountChoices).filter(([program, level]) => level !== programs[program]?.default_level)),
     };
     if (pairActive()) {
       const pairSize = amount(inputs.pairSize.value);
@@ -288,7 +318,8 @@
     }
     // Each position's rate, where its asset class pays a different one.
     const legRates = new Set(row.legs.map(leg => leg.taker_bps));
-    line('Fee tier', `${row.fee.tier_label} · ${legRates.size > 1
+    const discount = row.fee.discount ? ` · ${row.fee.discount.label}: ${row.fee.discount.level_label}` : '';
+    line('Fee tier', `${row.fee.tier_label}${discount} · ${legRates.size > 1
       ? row.legs.map(leg => `${leg.asset} ${feeText(leg.taker_bps)}`).join(' · ')
       : feeText(row.legs[0]?.taker_bps)}`);
     if (row.margin) line('Margin rules', row.margin.source);

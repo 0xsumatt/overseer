@@ -507,13 +507,44 @@ page memory only.
 Official sources, verification dates and account/product caveats are available
 in the fee disclosure. RISEx's tiers come from its published fee page (rolling
 14-day volume, 3.00 down to 1.50 bps taker), since its account fee lookup needs
-a JWT. A venue whose fee is unknown shows its estimates **before fees** and is
-never ranked as free; HIP-3 market-specific fees likewise must not inherit
-native Hyperliquid rates, so TradeXYZ's traditional markets stay unranked.
+a JWT. Extended's six tiers follow 30-day volume across all its markets (3.5
+down to 2.1 bps taker on crypto). A venue whose fee is unknown shows its
+estimates **before fees** and is never ranked as free.
+
+**Token discounts**, in the same panel, take a share off whichever tier is
+chosen: one menu per program (`DISCOUNT_PROGRAMS` in
+`src/core/execution_fees.py`), each venue linked by its schedule's `discount`.
+Each fee line shows the rate after it, and the comparison, the cheapest-venue
+history and the margin page all use it. Defaults are no discount.
+
+| Program | Venues | Discount |
+| --- | --- | --- |
+| HYPE staking | Hyperliquid, trade[XYZ] | 5% (Wood, over 10 HYPE) to 40% (Diamond, over 500,000) |
+| LIT staking | Lighter, Premium accounts only | 2.5% (1,000 LIT) to 30% (500,000) |
+| XTEN League | Extended | 5% (Pawn, 500 XTEN) to 30% (King, 5,000,000) |
+| BNB fee payment | Binance, TradFi included | 10% |
+| MNT fee payment | Bybit, not API orders | 10% |
+
+Discounted rates round up to 0.01 bps where the venue rounds: Extended says so,
+and trade[XYZ]'s staking table shows Hyperliquid rounding the validator rate
+before the deployer doubles it (Silver 7.66 bps at Tier 0, not 7.65). Growth
+mode applies after staking. Referral discounts, Extended's pay-in-XTEN discount
+(not live) and Hyperliquid's aligned-quote discount are not assumed.
+
+trade[XYZ] (`hip3:tradexyz`, <https://docs.trade.xyz/perp-mechanics/fees>)
+charges every HIP-3 market twice Hyperliquid's validator-operated rates on the
+same seven 14-day volume tiers (9.0 bps taker at Tier 0, down to 4.8), but a
+market in growth mode pays a tenth (0.9 bps); growth mode never covers crypto,
+crypto vehicles such as MSTR, or gold. Each capture reads the market's growth
+mode and deployer fee scale from Hyperliquid's market metadata and prices it at
+the tier's rate times that factor (`fee_factor` on the book, 0.1 in growth
+mode). The factor is stored with each cheapest-venue history sample, since
+growth mode can change; samples from before it was stored, and any market
+whose metadata lacks it, are treated as fee unknown and never ranked.
 
 A venue that charges an asset class its own rate is priced at that rate, and
 tier menus show the chosen asset's: Binance's and Bybit's TradFi schedules
-(4.0 and 2.75 bps at base), Extended's RWA rate (1.0 bps), BULK's flat TradFi
+(4.0 and 2.75 bps at base), Extended's RWA table (1.5 bps at Tier 1), BULK's flat TradFi
 1.5 bps and QFEX's commodity, index and single-stock columns (5, 5 and 10 bps at
 Tier 5). QFEX accounts that had deposited by 24 August 2026 pay its lowest tier
 for life on listed products such as NVDA and US100: choose Tier 1 for those.
@@ -592,19 +623,34 @@ countdown, instead of the unrelated ingested-bar market feed. Routine expiry
 shows only there and on the cards; a warning notice appears only when a
 refresh fails or a capture is unusable. Insufficient visible depth,
 published market-order size limits, unavailable providers and unknown FX remain
-explicit, without last-level extrapolation or ticker-price fallbacks.
+explicit: no price is extrapolated past captured depth (a floor is a bound, not
+a price) and there are no ticker-price fallbacks.
 
-**Snapshot too shallow** means the captured slice cannot cover the requested
-base quantity, not that the venue's entire book is illiquid. The cell shows the
-percentage captured and its price-level count in the tooltip.
-Hyperliquid's full-precision public `l2Book` response contains at most **20 levels
-per side**; it can omit liquidity needed for a large trade even when the venue
-frontend reports low slippage. Its `nSigFigs`/`mantissa` options expose broader
-price-grouped depth, but bucket prices introduce rounding uncertainty.
-This estimator currently uses full-precision books only; grouped prices are not
-silently substituted or ranked as exact fills. See the
+When a book cannot fill a size the cell says what it can, and the API returns
+the same as `whole_book`, `visible_notional_usd` and `cost_floor_bps`:
+
+* **Book holds $X**: the venue's whole displayed side is smaller than the
+  order. A side is whole when the venue always returns its full book (Extended,
+  Phoenix) or returned fewer rows than the request's cap (Binance, Bybit,
+  Bullet and BULK 1,000; Lighter 250 orders; RISEx by its reported level
+  totals; QFEX 20).
+* **≥ N bps**: the snapshot may hold only part of the book, so the unseen rest
+  is priced at the last visible level and the true cost is at least that.
+  Floors are not ranked. QFEX's REST book and its `level2` stream both stop at
+  20 levels a side (checked 2026-12-06), so it often shows one.
+* Otherwise **Snapshot too shallow**, with the share captured.
+
+Hyperliquid's full-precision public `l2Book` holds at most **20 levels per
+side**, which can omit liquidity a large trade needs. Its `nSigFigs` books
+group levels into price buckets, labelled by each bucket's worst price for a
+taker (asks round up, bids down), and reach much further: about $1M of BTC at
+full precision against tens of millions at 4 significant figures. Past the
+exact levels the walk continues on the 4-, then 3-significant-figure book,
+using only buckets wholly beyond the last exact price at their labelled price,
+so the estimate can only overstate the cost; `grouping_bps` bounds by how much
+(about 2 bps a bucket on BTC at 4 figures). Such estimates are marked
+**grouped depth**, have `depth_basis` `grouped`, and are ranked. See the
 [official L2 snapshot contract](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint#l2-book-snapshot).
-QFEX's REST book likewise shows at most 20 resting levels a side.
 
 USD valuation uses timestamped Coinbase reference FX, cached for at most thirty
 seconds; stablecoins are never silently pegged to USD. This is not an executed
@@ -616,7 +662,7 @@ allows 1000 levels, unlike the older SDK's 25-level description:
 
 Quotes are unsynchronized, non-firm and not an order-acceptance guarantee.
 Funding counts only when a hold is chosen. Lot rounding, quanto settlement
-economics, staking/referral/promotional discounts, builder charges and
+economics, referral/promotional discounts, token discounts not chosen, builder charges and
 account-specific margin/fee overrides are excluded. Public market-order maximums
 are honored when available.
 
@@ -632,13 +678,16 @@ $100k and $1m**),
 the pre-fee average USD fill, or why the venue could not be compared, in
 `execution_samples` (migration 012). Eligibility is exactly the live
 estimator's: ten-second freshness, captured depth, published order limits and
-reference FX. $10m is omitted: Hyperliquid's 20-level public book reads
-**Snapshot too shallow** at that size, so a ranking would reflect which books
-are visible rather than which venue is cheapest.
+reference FX. $10m is omitted: most venues' displayed books or market-order
+caps stop short of it (Binance's and Bybit's caps; Extended's, RISEx's,
+Bullet's, BULK's and Phoenix's whole books), so a ranking would reflect which
+venues can be quoted rather than which is cheapest.
 
 Fees are applied when the history is read: base taker tiers by default, or the
 tiers chosen under **Fees & VIP tiers**. A fee-schedule change therefore never
-rewrites stored results. The history follows the page's trade: buys, sells or
+rewrites stored results; trade[XYZ]'s per-market factor is the one fee input
+stored with each sample (`fee_factor`, migration 017, applied once to a database
+created before it, before the scheduler restarts). The history follows the page's trade: buys, sells or
 round trips, where each venue's buy and sell from the same capture are paired.
 Both round-trip choices show the same history, since without funding they cost
 the same; the history never includes funding. Each size card covers the last 7
@@ -670,7 +719,8 @@ compressed after seven days.
 
 `GET /api/execution-history?asset=BTC&side=buy&days=7` serves the statistics;
 `side` is buy, sell or round_trip, `days` is 7 or 30, and
-`&fees=bybit_perp:vip_1,…` selects tiers. Responses are
+`&fees=bybit_perp:vip_1,…` selects tiers and `&discounts=hype_staking:gold,…`
+token discounts. Responses are
 cached for 30 seconds like the other public analytics. Apply migration 012
 before restarting the scheduler: without the table every history run fails.
 
@@ -835,7 +885,7 @@ This follows BULK's published calculator; its engine's correlation discount
 
 `POST /api/margin` takes `{"position": {"asset", "direction", "size"}, "pair":
 {…} or null, "move": "10" (percent, 0.1–100), "hold_hours", "rate", "rank":
-"cost" | "capital", "fees"}` and returns each venue's legs, combined capital,
+"cost" | "capital", "fees", "discounts"}` and returns each venue's legs, combined capital,
 costs and ranking. Responses are never cached. The page needs no migration or
 scheduler change.
 

@@ -13,7 +13,7 @@ from web.auth import role_required, verify_credentials
 from core.config import settings
 from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution import MAX_BOOK_AGE_SECONDS, NOTIONALS
-from core.execution_fees import FEE_SCHEDULES, execution_listings
+from core.execution_fees import DISCOUNT_PROGRAMS, FEE_SCHEDULES, execution_listings
 from core.execution_funding import HOLDS
 from core.execution_history import HISTORY_ASSETS, HISTORY_NOTIONALS, HISTORY_WINDOWS_DAYS
 from data_collection.exchanges.registry import REGISTRY
@@ -141,6 +141,7 @@ def execution():
     config = {
         "assets": assets,
         "fee_schedules": FEE_SCHEDULES,
+        "discount_programs": DISCOUNT_PROGRAMS,
         "notionals": [str(value) for value in NOTIONALS],
         "max_book_age_seconds": MAX_BOOK_AGE_SECONDS,
         "holds": [list(hold) for hold in HOLDS],
@@ -163,6 +164,7 @@ def margin():
         "assets": execution_assets(current_app.extensions["symbols"]),
         "holds": [list(hold) for hold in HOLDS],
         "fee_schedules": FEE_SCHEDULES,
+        "discount_programs": DISCOUNT_PROGRAMS,
         "endpoint": url_for("margin_api.calculate"),
     }
     response = current_app.make_response(render_template("margin.html", margin_config=config))

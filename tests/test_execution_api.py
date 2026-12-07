@@ -144,6 +144,26 @@ def test_traditional_assets_are_priced_at_each_venues_rate_for_their_class(setup
     assert D(equity["bybit_perp"]["estimates"][0]["effective_price_usd"]) == D("100.01") * D("1.0001")
 
 
+def test_token_discount_lowers_the_rates_it_serves_and_can_change_the_winner(setup, monkeypatch):
+    client, _ = setup
+    monkeypatch.setattr(execution_fees, "DISCOUNT_PROGRAMS", {"token": {
+        "label": "Token staking", "applies": "Test venue", "default_level": "none", "levels": [
+            {"id": "none", "label": "No stake", "discount_pct": "0"},
+            {"id": "half", "label": "Half off", "discount_pct": "50"},
+        ]}})
+    monkeypatch.setitem(execution_fees.FEE_SCHEDULES["bybit_perp"], "discount", {"program": "token", "tiers": ["base"]})
+    staked = rows(client.post("/api/execution", json={
+        "asset": "BTC", "side": "buy", "discounts": {"token": "half"}}).get_json())
+    # 5.5 bps halved puts Bybit's 100.01 ask under Binance's 100 at 5 bps.
+    assert D(staked["bybit_perp"]["fee"]["taker_bps"]) == D("2.75") and staked["bybit_perp"]["estimates"][0]["best"]
+    assert staked["bybit_perp"]["fee"]["discount"]["level"] == "half"
+    assert staked["binance_perp"]["fee"]["discount"] is None
+    # The discount serves only the tiers the venue grants it on.
+    vip = rows(client.post("/api/execution", json={
+        "asset": "BTC", "side": "buy", "fees": {"bybit_perp": "vip_1"}, "discounts": {"token": "half"}}).get_json())
+    assert D(vip["bybit_perp"]["fee"]["taker_bps"]) == 3 and vip["bybit_perp"]["fee"]["discount"] is None
+
+
 @pytest.mark.parametrize("hold,method,basis,steps", [
     (24, "current_funding_rates", "current", 1),
     (168, "settled_funding_rates", "previous_24h", 3),
@@ -184,6 +204,9 @@ def test_held_trades_rank_after_funding_and_unreadable_funding_ranks_nothing(set
     {"asset": "BTC", "side": "buy", "fees": []},
     {"asset": "BTC", "side": "buy", "fees": {"binance_perp": "invented_tier"}},
     {"asset": "BTC", "side": "buy", "fees": {"unsupported": "base"}},
+    {"asset": "BTC", "side": "buy", "discounts": []},
+    {"asset": "BTC", "side": "buy", "discounts": {"hype_staking": "invented_level"}},
+    {"asset": "BTC", "side": "buy", "discounts": {"unsupported": "none"}},
     {"asset": "BTC", "side": "buy", "account": "not an account-reading endpoint"},
     {"asset": "BTC", "side": "buy", "hold_hours": 12},
     {"asset": "BTC", "side": "buy", "hold_hours": True},

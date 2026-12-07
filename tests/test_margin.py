@@ -440,6 +440,7 @@ def test_a_hedge_needs_less_capital_than_its_legs_only_on_bulk(client):
     {"position": btc(), "rank": "fees"},
     {"position": btc(), "rate": "-1"},
     {"position": btc(), "fees": {"unknown": "base"}},
+    {"position": btc(), "discounts": {"hype_staking": "invented"}},
     {"move": "10"},
 ])
 def test_invalid_requests_are_rejected(client, body):

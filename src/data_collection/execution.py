@@ -6,6 +6,7 @@ is not inferred from margin tokens. No snapshot is cached or extrapolated.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import json
@@ -13,7 +14,8 @@ import time
 from urllib.parse import quote
 
 from core.enums import MarketType
-from core.execution import BookLevel, DepthBook
+from core.execution import BookLevel, DepthBook, GroupedBook
+from core.execution_fees import hip3_fee_factor
 from core.margin import BulkRisk, MarginSchedule, MarginTier, deductions
 from core.margin_tables import BINANCE_BRACKETS, BINANCE_BRACKETS_CHECKED, BINANCE_BRACKETS_URL
 from data_collection.exchanges.binance import BinanceFuturesScraper
@@ -27,6 +29,10 @@ from data_collection.exchanges.phoenix import PhoenixScraper
 from data_collection.exchanges.qfex import QfexScraper
 from data_collection.exchanges.risex import RiseScraper
 from data_collection.http import HttpClient
+
+# Hyperliquid's grouped books that carry a walk past its 20 exact levels,
+# finest first: about 2 bps wide on BTC at 4 significant figures, 20 at 3.
+HL_GROUPED_SIG_FIGS = (4, 3)
 
 
 class DepthUnavailable(ValueError):
@@ -455,7 +461,12 @@ class ExecutionDepth:
     @staticmethod
     def _book(venue, symbol, quote_currency, payload, bid_key, ask_key,
               price_key, quantity_key, *, venue_at=None, notes=(),
-              max_quantity=None, max_quote_notional=None):
+              max_quantity=None, max_quote_notional=None,
+              cap=None, full_book=False, whole=None, grouped=()):
+        """A side is the venue's whole displayed book when the response always
+        is (`full_book`) or has fewer rows than the request's `cap`; `whole`
+        overrides both where the venue reports its own totals. Otherwise a
+        side may be a slice, and a size it cannot fill gets a cost floor."""
         received = datetime.now(timezone.utc)
         bids = levels(payload[bid_key], price_key, quantity_key, bids=True)
         asks = levels(payload[ask_key], price_key, quantity_key, bids=False)
@@ -463,10 +474,14 @@ class ExecutionDepth:
             raise DepthUnavailable("Public depth has an empty side.")
         if bids[0].price > asks[0].price:
             raise DepthUnavailable("Public depth is crossed.")
+        if whole is None:
+            whole = tuple(full_book or (cap is not None and len(payload[key]) < cap)
+                          for key in (bid_key, ask_key))
         return DepthBook(venue=venue, symbol=symbol, quote_currency=currency(quote_currency),
                          captured_at=received, bids=bids, asks=asks, venue_at=venue_at,
                          max_quantity=max_quantity, max_quote_notional=max_quote_notional,
-                         notes=tuple(notes))
+                         notes=tuple(notes), whole_bids=whole[0], whole_asks=whole[1],
+                         grouped=tuple(grouped))
 
     async def _binance(self, venue, symbol):
         http = self.clients[venue]
@@ -487,7 +502,7 @@ class ExecutionDepth:
             identity(payload["symbol"], native)
         return self._book(venue, symbol, quote_currency, payload, "bids", "asks", 0, 1,
                           venue_at=source_time(payload.get("T", payload.get("E")), "ms"),
-                          max_quantity=max_quantity,
+                          max_quantity=max_quantity, cap=1000,
                           notes=("Up to 1000 visible price levels per side; request weight 20. RPI orders excluded.",))
 
     async def _bybit(self, venue, symbol):
@@ -506,7 +521,7 @@ class ExecutionDepth:
         return self._book(venue, symbol, quote_currency, payload, "b", "a", 0, 1,
                           venue_at=source_time(payload.get("cts", payload.get("ts")), "ms"),
                           max_quantity=optional_limit(market.get("lotSizeFilter", {}).get("maxMktOrderQty")),
-                          notes=("Up to 1000 visible price levels per side; RPI orders excluded.",))
+                          cap=1000, notes=("Up to 1000 visible price levels per side; RPI orders excluded.",))
 
     async def _hyperliquid(self, venue, symbol):
         dex = HyperliquidScraper._dex_for_symbol(symbol)
@@ -517,25 +532,55 @@ class ExecutionDepth:
         market = one_market(meta["universe"], "name", symbol)
         if market.get("isDelisted", False):
             raise DepthUnavailable("Market is delisted.")
-        notes = ["Full-precision snapshot; at most 20 visible price levels per side, not full depth."]
+        notes = ["Full-precision snapshot of at most 20 price levels per side. Beyond them the walk "
+                 "continues on Hyperliquid's price-grouped books (4, then 3 significant figures), each "
+                 "group taken at its worst price, so such an estimate can only overstate the cost."]
         max_notional = None
+        fee_factor = None
         if dex:
             notes.append(f"HIP-3 {dex} prices and order notionals use {accounting} accounting; collateral metadata is resolved separately from native oracle conventions.")
+            scale = market.get("deployerFeeScale")
+            if scale is not None:
+                growth = market.get("growthMode") == "enabled"
+                fee_factor = hip3_fee_factor(number(scale), growth)
+                notes.append(f"Fee: deployer fee scale {scale}, growth mode {'on' if growth else 'off'}, "
+                             f"so {fee_factor:g} times the deployer's standard taker rate.")
         else:
             oracle = "USDC" if symbol in ("HYPE", "PURR") else "USDT"
             notes.append(f"Native {oracle}-oracle contract, USDC price/PnL and order-notional accounting. Quanto settlement applies no USDC/USDT conversion; USD FX is reference valuation only.")
             leverage = number(market["maxLeverage"])
             max_notional = Decimal("30000000" if leverage >= 25 else "5000000" if leverage >= 20 else "2000000" if leverage >= 10 else "500000")
             notes.append("Native MARKET-order value cap follows contract specifications and the market's maximum leverage, not the chosen account leverage.")
-        payload = await http.post_json(f"{HyperliquidScraper.base_url}/info",
-                                      json={"type": "l2Book", "coin": symbol}, weight=2)
-        identity(payload["coin"], symbol)
+        async def l2_book(sig_figs=None):
+            request = {"type": "l2Book", "coin": symbol}
+            if sig_figs is not None:
+                request["nSigFigs"] = sig_figs
+            payload = await http.post_json(f"{HyperliquidScraper.base_url}/info", json=request, weight=2)
+            identity(payload["coin"], symbol)
+            if len(payload["levels"]) != 2:
+                raise DepthUnavailable("Invalid public depth structure.")
+            return payload
+        exact = asyncio.ensure_future(l2_book())
+        coarse = await asyncio.gather(*(l2_book(n) for n in HL_GROUPED_SIG_FIGS), return_exceptions=True)
+        payload = await exact
         sides = payload["levels"]
-        if len(sides) != 2:
-            raise DepthUnavailable("Invalid public depth structure.")
-        return self._book(venue, symbol, accounting, {"bids": sides[0], "asks": sides[1]},
+        book = self._book(venue, symbol, accounting, {"bids": sides[0], "asks": sides[1]},
                           "bids", "asks", "px", "sz", venue_at=source_time(payload.get("time"), "ms"),
-                          max_quote_notional=max_notional, notes=notes)
+                          max_quote_notional=max_notional, cap=20, notes=notes)
+        grouped = []
+        for sig_figs, result in zip(HL_GROUPED_SIG_FIGS, coarse):
+            if isinstance(result, BaseException):
+                continue
+            try:
+                bids = levels(result["levels"][0], "px", "sz", bids=True)
+                asks = levels(result["levels"][1], "px", "sz", bids=False)
+            except DepthUnavailable:
+                continue
+            # Groups are labelled by their worst price for a taker; anything else
+            # would make the walk optimistic, so it is not used.
+            if bids and asks and bids[0].price <= book.bids[0].price and asks[0].price >= book.asks[0].price:
+                grouped.append(GroupedBook(sig_figs, bids, asks))
+        return replace(book, grouped=tuple(grouped), fee_factor=fee_factor)
 
     async def _lighter(self, venue, symbol):
         markets = await self._lighter_markets(venue)
@@ -557,7 +602,7 @@ class ExecutionDepth:
             for row in payload[side]:
                 if "market_id" in row:
                     identity(str(row["market_id"]), str(market_id))
-        return self._book(venue, symbol, "USDC", payload, "bids", "asks", "price", "remaining_base_amount",
+        return self._book(venue, symbol, "USDC", payload, "bids", "asks", "price", "remaining_base_amount", cap=250,
                           notes=("Up to 250 individual orders per side, combined at equal prices; remaining human base amounts, not initial amounts or integer transaction units.",
                                  "USDC perpetual price accounting; quote_asset_id is not a spot-token denomination. No source snapshot time; receipt time only.",
                                  "Reported order totals are not treated as proof of full-book coverage."))
@@ -576,10 +621,10 @@ class ExecutionDepth:
             f"{ExtendedScraper.base_url}/api/v1/info/markets/{quote(symbol, safe='')}/orderbook"))
         if "market" in payload:
             identity(payload["market"], symbol)
-        return self._book(venue, symbol, accounting, payload, "bid", "ask", "price", "qty",
+        return self._book(venue, symbol, accounting, payload, "bid", "ask", "price", "qty", full_book=True,
                           max_quote_notional=optional_limit(market.get("tradingConfig", {}).get("maxMarketOrderValue")),
                           notes=(f"Market metadata denotes prices/order values in {accounting}; this is not a collateral-token FX peg.",
-                                 "REST publishes no supported depth limit or snapshot time. Captured visible levels only; receipt time is not matching-engine freshness."))
+                                 "REST publishes no depth limit (thousands of levels come back on busy markets) and no snapshot time. Receipt time is not matching-engine freshness."))
 
     async def _rise(self, venue, symbol):
         markets = await self._rise_markets(venue)
@@ -600,7 +645,7 @@ class ExecutionDepth:
                                                     params={"market_id": market_id, "limit": "250"})
         book = payload["data"]
         identity(str(book["market_id"]), market_id)
-        totals = []
+        totals, whole = [], []
         for side in ("bids", "asks"):
             total = book.get(f"total_{side}")
             if total is not None:
@@ -608,7 +653,8 @@ class ExecutionDepth:
                 if isinstance(total, bool) or str(parsed) != str(total) or parsed < len(book[side]):
                     raise DepthUnavailable("Contradictory full-book level count.")
                 totals.append(f"{side}: {len(book[side])} captured of {parsed} reported price levels")
-        return self._book(venue, symbol, accounting, book, "bids", "asks", "price", "quantity",
+            whole.append(len(book[side]) == parsed if total is not None else len(book[side]) < 250)
+        return self._book(venue, symbol, accounting, book, "bids", "asks", "price", "quantity", whole=tuple(whole),
                           notes=("Up to 250 price levels per side; human quantities are not divided by 10^18. No source snapshot time; receipt time only.", *totals))
 
     async def _exchange_info(self, venue, base_url):
@@ -639,7 +685,7 @@ class ExecutionDepth:
             identity(payload["symbol"], symbol)
         raw_times = ", ".join(f"{key}={number(payload[key])}" for key in ("E", "T") if key in payload)
         return self._book(venue, symbol, accounting, payload, "bids", "asks", 0, 1,
-                          max_quantity=self._filter_limits(market),
+                          max_quantity=self._filter_limits(market), cap=1000,
                           notes=(f"Current exchangeInfo quotes {accounting}, distinct from settlement/margin {market.get('marginAsset', 'unspecified')}.",
                                  f"Current live REST documentation allows up to 1000 levels per side; provider-polled snapshot. Raw {raw_times or 'E/T absent'}; source time units unverified, so receipt time only.",
                                  "[INFERENCE] Human base size follows the published Binance FAPI-compatible contract and fractional BTC sizes in the official SDK; the depth schema does not separately name quantity units."))
@@ -663,7 +709,7 @@ class ExecutionDepth:
         return self._book(venue, symbol, accounting,
                           {"bids": payload["levels"][0], "asks": payload["levels"][1]},
                           "bids", "asks", "px", "sz", venue_at=source_time(stamp, unit),
-                          max_quantity=self._filter_limits(market),
+                          max_quantity=self._filter_limits(market), cap=1000,
                           notes=(f"Current exchangeInfo price denomination is {accounting}, distinct from USDC settlement; no stablecoin peg.",
                                  "Requested 1000 price levels per side, not a documented server maximum. Human REST sizes are not multiplied/divided by 10^4.",
                                  (f"Source timestamp {stamp} interpreted as {unit}; observed ns epochs differ from the documentation's ms description."
@@ -687,7 +733,7 @@ class ExecutionDepth:
                          "within 1 ÷ its maximum leverage of the last external price.")
             if session.get("isAfterHours"):
                 notes.append("Closed period now: the book shows only the levels inside that price band.")
-        return self._book(venue, symbol, "USDC", payload, "bids", "asks", 0, 1, notes=notes)
+        return self._book(venue, symbol, "USDC", payload, "bids", "asks", 0, 1, full_book=True, notes=notes)
 
     async def _qfex(self, venue, symbol):
         market = one_market(await self._qfex_refdata(venue), "symbol", symbol)
@@ -700,9 +746,11 @@ class ExecutionDepth:
             params={"api_version": QfexScraper.API_VERSION})
         identity(payload.get("ticker_id"), symbol)
         book = {side: without_empty(payload[side], 1) for side in ("bids", "asks")}
+        # Twenty rows, emptied ones included, is the cap; fewer is the whole book.
+        whole = tuple(len(payload[side] or ()) < 20 for side in ("bids", "asks"))
         return self._book(venue, symbol, accounting, book, "bids", "asks", 0, 1,
                           venue_at=source_time(payload.get("timestamp"), "ms"),
-                          max_quantity=optional_limit(market.get("max_quantity")),
+                          max_quantity=optional_limit(market.get("max_quantity")), whole=whole,
                           notes=("REST snapshots show at most 20 resting price levels per side (observed; the depth is undocumented), "
                                  "plus emptied levels listed at zero size, which are skipped.",
                                  f"{accounting} prices, {market.get('margin_asset', 'unspecified')} margin and settlement.",

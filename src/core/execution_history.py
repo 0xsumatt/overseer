@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from statistics import median
-from typing import Any, Iterable, Mapping
+from typing import Any, Collection, Iterable, Mapping
 
 from core.enums import Side
 from core.execution import NOTIONALS, execution_estimates
@@ -24,9 +24,9 @@ from core.execution import NOTIONALS, execution_estimates
 HISTORY_ASSETS = ("BTC", "ETH", "SOL", "XAU", "NVDA")
 HISTORY_INTERVAL_SECONDS = 300
 HISTORY_WINDOWS_DAYS = (7, 30)
-# $10m is left out: Hyperliquid's public book shows at most 20 price levels a
-# side, so at that size it reads "snapshot too shallow" and a ranking would
-# reflect which books we can see rather than which venue is cheapest.
+# $10m is left out: most venues' displayed books or market-order caps stop short
+# of it (Binance's and Bybit's caps, Extended's, RISEx's and others' whole books),
+# so a ranking would reflect which venues can be quoted rather than which is cheapest.
 HISTORY_NOTIONALS = NOTIONALS[:3]
 
 
@@ -40,6 +40,9 @@ class ExecutionSample:
     status: str                        # 'ok', or why the venue could not be compared
     average_price_usd: Decimal | None  # pre-fee average fill; set only when 'ok'
     book_age_seconds: Decimal | None   # capture time minus the book's own timestamp
+    # The market's rate relative to the venue's tier rate where markets differ
+    # (trade[XYZ]'s growth mode), as captured; fees are applied at read time.
+    fee_factor: Decimal | None = None
 
 
 def history_samples(
@@ -75,6 +78,7 @@ def history_samples(
                 price = Decimal(cell["average_price_usd"]) if status == "ok" else None
                 samples.append(ExecutionSample(
                     now, asset, side.value, notional, venue, status, price, ages.get(venue),
+                    books[venue].fee_factor if venue in books else None,
                 ))
     return samples
 
@@ -85,6 +89,7 @@ class _VenueTally:
     quoted: int = 0
     ranked: int = 0
     wins: float = 0.0
+    priced: int = 0                    # quoted with a known fee
     gaps: list[float] = field(default_factory=list)
     excluded: Counter = field(default_factory=Counter)
 
@@ -97,8 +102,20 @@ ROUND_TRIP = "round_trip"
 HISTORY_SIDES = (Side.BUY.value, Side.SELL.value, ROUND_TRIP)
 
 
+def _fee(row: Mapping[str, Any], fees_bps: Mapping[str, float | None],
+         scaled: Collection[str]) -> float | None:
+    """The venue's tier rate, times the market's captured factor where the
+    venue's markets differ; unknown without that factor."""
+    fee = fees_bps.get(row["venue"])
+    if fee is None or row["venue"] not in scaled:
+        return fee
+    factor = row.get("fee_factor")
+    return None if factor is None else fee * float(factor)
+
+
 def _quotes(
     sample: list[Mapping[str, Any]], side: str, fees_bps: Mapping[str, float | None],
+    scaled: Collection[str] = (),
 ) -> Iterable[tuple[str, str, float | None, float | None]]:
     """(venue, status, cost, scale) for each venue in one capture. Cost is
     lower-is-better and None when the fee is unknown; scale is the price level
@@ -106,7 +123,7 @@ def _quotes(
     if side != ROUND_TRIP:
         sign = 1 if side == Side.BUY.value else -1
         for row in sample:
-            fee = fees_bps.get(row["venue"])
+            fee = _fee(row, fees_bps, scaled)
             if row["status"] != "ok" or fee is None:
                 yield row["venue"], row["status"], None, None
                 continue
@@ -119,7 +136,7 @@ def _quotes(
     for venue, pair in legs.items():
         status = next((pair[leg]["status"] if leg in pair else "unavailable"
                        for leg in ("buy", "sell") if leg not in pair or pair[leg]["status"] != "ok"), "ok")
-        fee = fees_bps.get(venue)
+        fee = _fee(pair["buy"], fees_bps, scaled) if status == "ok" else None
         if status != "ok" or fee is None:
             yield venue, status, None, None
             continue
@@ -133,6 +150,7 @@ def summarise(
     side: str,
     fees_bps: Mapping[str, float | None],
     notionals: Iterable[Decimal] = HISTORY_NOTIONALS,
+    scaled: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """Cheapest-venue statistics per trade size.
 
@@ -140,7 +158,8 @@ def summarise(
     (float, pre-fee). side is buy, sell or round_trip: a round trip pairs each
     venue's buy and sell from one capture, and its cost is the fee-adjusted
     buy minus the fee-adjusted sell. A comparison counts when at least two
-    venues had complete, fresh quotes and a known fee; a tie splits the win. A
+    venues had complete, fresh quotes and a known fee; a tie splits the win.
+    Venues in `scaled` charge their tier rate times each row's fee_factor. A
     venue's gap is how much worse than the best it was, in bps of the price,
     in the comparisons it did not win.
     """
@@ -157,7 +176,7 @@ def summarise(
         size = sizes[notional]
         size["captures"] += 1
         priced = []
-        for venue, status, cost, scale in _quotes(sample, side, fees_bps):
+        for venue, status, cost, scale in _quotes(sample, side, fees_bps, scaled):
             tally = size["venues"][venue]
             tally.samples += 1
             if status != "ok":
@@ -165,6 +184,7 @@ def summarise(
                 continue
             tally.quoted += 1
             if cost is not None:
+                tally.priced += 1
                 priced.append((venue, cost, scale))
         if len(priced) < 2:
             continue
@@ -182,7 +202,7 @@ def summarise(
     for notional, size in sizes.items():
         venues = []
         for venue, tally in size["venues"].items():
-            fee_known = fees_bps.get(venue) is not None
+            fee_known = fees_bps.get(venue) is not None and (venue not in scaled or tally.priced > 0)
             venues.append({
                 "venue": venue,
                 "fee_known": fee_known,

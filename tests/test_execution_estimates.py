@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from core.enums import Side
-from core.execution import BookLevel, DepthBook, execution_estimates, round_trip_estimates
+from core.execution import BookLevel, DepthBook, GroupedBook, execution_estimates, round_trip_estimates
 
 D = Decimal
 NOW = datetime(2026, 10, 12, 12, tzinfo=timezone.utc)
@@ -283,3 +283,51 @@ def test_one_way_holds_rank_on_price_after_funding(side):
     unknown = first(execution_estimates(books, side, fees, {}, NOW, {"a": None, "b": D("0")}))
     assert unknown["status"] == "funding_unknown" and not unknown["best"]
     assert unknown["effective_price_usd"] is not None and unknown["held_price_usd"] is None
+
+
+def _levels(*rows):
+    return tuple(BookLevel(D(price), D(size)) for price, size in rows)
+
+
+def test_grouped_depth_finishes_a_walk_and_can_only_overstate_the_cost():
+    # The exact snapshot stops at 100.2; the true book goes on at 100.25 to
+    # 100.4. Grouped to four figures (0.1 wide, asks rounded up) it reads 100.3
+    # and 100.4 for two coins of 20; the bucket around 100.2 overlaps the exact
+    # levels and must be skipped.
+    exact = _levels(("100.0", "10"), ("100.1", "10"), ("100.2", "10"))
+    grouped = GroupedBook(4, _levels(("99.9", "1000")),
+                          _levels(("100.0", "10"), ("100.1", "10"), ("100.2", "10"),
+                                  ("100.3", "20"), ("100.4", "20")))
+    hl = DepthBook("hl", "BTC", "USD", NOW, _levels(("99.9", "1000")), exact, grouped=(grouped,))
+    capped = DepthBook("capped", "BTC", "USD", NOW, _levels(("99.9", "1000")), exact)
+    result = execution_estimates([hl, capped], Side.BUY, {"hl": D("0"), "capped": D("0")}, {}, NOW,
+                                 notionals=[D("5997")])          # 60 coins at the 99.95 mid
+    cell = first(result, "hl")
+    assert (cell["status"], cell["depth_basis"], cell["best"]) == ("ok", "grouped", True)
+    true_quote = D("3003") + D("1002.5") + D("1003") + D("1003.5")
+    quote = D(cell["average_price"]) * 60
+    assert quote == D("6013")
+    # Never below the true cost, and above it by at most the reported bound.
+    assert true_quote <= quote <= true_quote + D(cell["grouping_bps"]) * quote / 10000
+    assert first(result, "capped")["status"] == "insufficient_depth"
+
+
+def test_sizes_a_book_cannot_fill_show_a_floor_or_the_whole_book():
+    asks = (("101", "30"), ("102", "20"))
+    books = [book("capped", asks=asks), book("whole", asks=asks, whole_asks=True)]
+    result = execution_estimates(books, Side.BUY, {"capped": D("10"), "whole": D("10")}, {}, NOW)
+    capped, whole = first(result, "capped"), first(result, "whole")
+    # 100 coins wanted; 50 shown for 5,070. The rest costs at least 102 each.
+    assert capped["status"] == whole["status"] == "insufficient_depth"
+    assert D(capped["floor_average_price"]) == D("101.7")
+    assert abs(D(capped["cost_floor_bps"]) - (10 + (D("101.7") / 101 - 1) * 10000)) < D("1e-20")
+    assert (capped["whole_book"], whole["whole_book"]) == (False, True)
+    assert whole["cost_floor_bps"] is None and D(whole["visible_notional_usd"]) == 5070
+    assert not capped["best"] and not whole["best"]
+
+    trips = round_trip_estimates(books, Side.BUY, {"capped": D("10"), "whole": D("10")}, {}, NOW)
+    capped_trip, whole_trip = first(trips, "capped"), first(trips, "whole")
+    assert whole_trip["whole_book"] and whole_trip["cost_floor_bps"] is None
+    # Buy at no less than 101.7 on average, sell at 99, both legs paying 10 bps.
+    floor = (D("101.7") - 99 + D("0.001") * (D("101.7") + 99)) / 100 * 10000
+    assert abs(D(capped_trip["cost_floor_bps"]) - floor) < D("1e-20")

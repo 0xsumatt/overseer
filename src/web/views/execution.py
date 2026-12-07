@@ -63,9 +63,9 @@ def _request_parameters(registry):
     except RecursionError:
         body = None
     if (request.args or not isinstance(body, dict)
-            or body.keys() - {"asset", "side", "fees", "hold_hours"}
+            or body.keys() - {"asset", "side", "fees", "discounts", "hold_hours"}
             or not {"asset", "side"} <= body.keys()):
-        raise ValueError("Supply an asset, a trade, an optional hold and optional venue fee tiers.")
+        raise ValueError("Supply an asset, a trade, an optional hold, optional venue fee tiers and optional token discounts.")
     asset = body["asset"]
     if not isinstance(asset, str) or asset not in {choice["id"] for choice in execution_assets(registry)}:
         raise ValueError("Choose a configured asset with perpetual listings.")
@@ -78,8 +78,12 @@ def _request_parameters(registry):
     requested_fees = body.get("fees", {})
     if not isinstance(requested_fees, dict):
         raise ValueError("Fee selections must use supported venue IDs.")
+    requested_discounts = body.get("discounts", {})
+    if not isinstance(requested_discounts, dict):
+        raise ValueError("Discount selections must use supported program IDs.")
     selected = execution_fees.selected_tiers(requested_fees)
-    return asset, trade, hold, execution_fees.execution_listings(registry, asset), selected
+    discounts = execution_fees.selected_discounts(requested_discounts)
+    return asset, trade, hold, execution_fees.execution_listings(registry, asset), selected, discounts
 
 
 def holding_funding_for(listings, hold: int, long: bool, now: datetime) -> dict[str, dict] | None:
@@ -138,7 +142,7 @@ def _unavailable_cells(quantities, round_trip: bool):
 def quote():
     registry = current_app.extensions["symbols"]
     try:
-        asset, trade, hold, listings, selected = _request_parameters(registry)
+        asset, trade, hold, listings, selected, discounts = _request_parameters(registry)
     except ValueError as error:
         return jsonify(error=str(error)), 400
     requested_at = datetime.now(timezone.utc)
@@ -151,7 +155,10 @@ def quote():
         return jsonify(error="Public execution snapshots are unavailable. Refresh again shortly."), 502
     now = datetime.now(timezone.utc)
     asset_class = registry.metadata(asset).asset_class
-    rates = {venue: execution_fees.taker_bps(tier, asset_class) for venue, tier in selected.items()}
+    books = {book.venue: book for book in snapshot["books"]}
+    rates = {venue: execution_fees.market_taker_bps(
+                 venue, tier, asset_class, books[venue].fee_factor if venue in books else None, discounts)
+             for venue, tier in selected.items()}
     fees = {venue: Decimal(rate) if rate is not None else None for venue, rate in rates.items()}
     first = TRADES[trade]
     funding = holding_funding_for(listings, hold, first == Side.BUY, now)
@@ -162,7 +169,6 @@ def quote():
     fx = {currency: Decimal(rate) for currency, rate in snapshot["fx"]["rates"].items()}
     estimate = round_trip_estimates if trade in ROUND_TRIPS else execution_estimates
     result = estimate(snapshot["books"], first, fees, fx, now, funding_bps)
-    books = {book.venue: book for book in snapshot["books"]}
     rows = []
     for venue, symbol in listings.items():
         schedule = execution_fees.FEE_SCHEDULES[venue]
@@ -186,6 +192,7 @@ def quote():
             },
             depth={"bid_levels": len(book.bids) if book else 0, "ask_levels": len(book.asks) if book else 0},
             fee={"tier": tier["id"], "tier_label": tier["label"], "taker_bps": rates[venue],
+                 "discount": execution_fees.applied_discount(venue, tier, discounts),
                  "source_url": schedule["source_url"], "checked_at": schedule["checked_at"],
                  "notes": schedule["notes"]},
             funding=funding.get(venue) if funding is not None else None,

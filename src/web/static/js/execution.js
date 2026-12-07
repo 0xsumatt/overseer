@@ -47,6 +47,10 @@
       estimate: null, model: null, rendered: null};
   });
   const feeChoices = Object.create(null);
+  // Token discounts are chosen per program: one HYPE stake serves Hyperliquid and trade[XYZ].
+  const programs = config.discount_programs || {};
+  const discountChoices = Object.fromEntries(Object.entries(programs).map(([id, program]) => [id, program.default_level]));
+  const discountFields = new Map();
   const rows = new Map();
   let generation = 0;
   let controller = null;
@@ -472,11 +476,35 @@
       if (view && !view.detail.contains(event.target)) closeBestDetail(view, false);
     });
   }
+  // The chosen token discount that lowers this venue's rate at its chosen
+  // tier (LIT staking counts for Lighter Premium only), or null.
+  function appliedDiscount(venueId) {
+    const link = schedules[venueId]?.discount;
+    if (!link || (link.tiers && !link.tiers.includes(feeChoices[venueId]))) return null;
+    const level = programs[link.program]?.levels.find(item => item.id === discountChoices[link.program]);
+    return level && Number(level.discount_pct) ? level : null;
+  }
+  // A tier's rate after the discount, rounded up as the venue rounds.
+  function discountedRate(venueId, rate) {
+    const level = appliedDiscount(venueId);
+    if (!level || !supplied(rate)) return rate;
+    const value = Number(rate) * (100 - Number(level.discount_pct)) / 100;
+    const unit = Number(schedules[venueId].discount.round_up_bps);
+    return unit ? Math.ceil(Number((value / unit).toFixed(6))) * unit : value;
+  }
   function selectedFeeText(venueId, responseFee) {
-    const schedule = schedules[venueId];
-    const tier = schedule?.tiers?.find(item => item.id === feeChoices[venueId]);
-    const rate = tier ? tierRate(tier) : responseFee?.taker_bps;
+    const tier = schedules[venueId]?.tiers?.find(item => item.id === feeChoices[venueId]);
+    // A capture made with the current choices says what this market pays,
+    // trade[XYZ]'s growth mode included.
+    const captured = Boolean(responseFee) && responseFee.tier === feeChoices[venueId]
+      && (responseFee.discount?.level ?? null) === (appliedDiscount(venueId)?.id ?? null);
+    const rate = captured ? responseFee.taker_bps : tier ? discountedRate(venueId, tierRate(tier)) : responseFee?.taker_bps;
     return supplied(rate) && Number.isFinite(Number(rate)) ? `${feeRate(rate)} fee` : 'Fee unknown';
+  }
+  // e.g. "Tier 0 (base) · HYPE staking: Gold (over 10,000 HYPE)".
+  function feeAssumption(fee) {
+    const discount = fee?.discount ? ` · ${fee.discount.label}: ${fee.discount.level_label}` : '';
+    return `${fee?.tier_label || 'Unknown'}${discount}`;
   }
   function tierOptionText(tier) {
     const rate = tierRate(tier);
@@ -610,6 +638,54 @@
       details.append(body);
       container.append(details);
     }
+    for (const program of Object.values(programs)) {
+      const details = node('details', null, 'disclosure execution-fee-source');
+      details.append(node('summary', `${program.label} · checked ${program.checked_at || 'date unavailable'}`));
+      const body = node('div', null, 'disclosure-body');
+      body.append(sourceLink(program.source_url, 'Official discount terms'));
+      const list = node('ul', null, 'execution-fee-notes');
+      for (const note of program.notes || []) list.append(node('li', note));
+      body.append(list);
+      const levels = node('ul', null, 'execution-fee-notes');
+      for (const level of program.levels) {
+        levels.append(node('li', `${discountOptionText(level)}${level.id === program.default_level ? ' · default' : ''}`));
+      }
+      body.append(levels);
+      details.append(body);
+      container.append(details);
+    }
+  }
+  function discountOptionText(level) {
+    return Number(level.discount_pct) ? `${level.label} · ${level.discount_pct}% off` : level.label;
+  }
+  // One menu per token discount, below the venue tiers; it lowers every rate
+  // it applies to, so fee lines, the comparison and the history follow it.
+  function buildDiscountControls() {
+    for (const [programId, program] of Object.entries(programs)) {
+      const field = node('label', null, 'field execution-fee-control');
+      field.append(node('span', program.label, 'field-label'));
+      const shell = node('span', null, 'select-shell');
+      const select = node('select', null, 'select select-polished execution-fee-select');
+      select.setAttribute('aria-label', `${program.label} discount`);
+      for (const level of program.levels) {
+        const option = node('option', discountOptionText(level));
+        option.value = level.id;
+        select.append(option);
+      }
+      select.value = discountChoices[programId];
+      select.title = select.selectedOptions[0]?.textContent || '';
+      select.addEventListener('change', () => {
+        discountChoices[programId] = select.value;
+        select.title = select.selectedOptions[0]?.textContent || '';
+        syncFeeRates();
+        capture();
+        loadHistory();
+      });
+      shell.append(select);
+      field.append(shell, node('div', program.applies, 'execution-fee-rate'));
+      $('execution-discount-controls').append(field);
+      discountFields.set(programId, field);
+    }
   }
   function ageSeconds(venue) {
     const timestamp = Date.parse(venue.captured_at);
@@ -689,7 +765,7 @@
     });
   }
   function comparisonKey() {
-    return JSON.stringify([asset.value, trade.value, hold.value, feeChoices]);
+    return JSON.stringify([asset.value, trade.value, hold.value, feeChoices, discountChoices]);
   }
   function setCardState(view, state) {
     view.card.dataset.state = state;
@@ -787,7 +863,11 @@
     for (const [venueId, row] of rows) {
       if (!row.tr.hidden && feeChoices[venueId] !== schedules[venueId]?.default_tier) custom++;
     }
-    setText($('execution-fee-summary'), custom ? `${custom} modified ${custom === 1 ? 'tier' : 'tiers'}` : 'Base tiers');
+    const discounts = Object.entries(discountChoices).filter(([id, level]) => level !== programs[id]?.default_level).length;
+    setText($('execution-fee-summary'), [
+      custom ? `${custom} modified ${custom === 1 ? 'tier' : 'tiers'}` : 'Base tiers',
+      discounts ? `${discounts} ${discounts === 1 ? 'discount' : 'discounts'}` : null,
+    ].filter(Boolean).join(' · '));
     const key = comparisonKey();
     bestCards.forEach((view, index) => {
       if (snapshot) {
@@ -859,7 +939,7 @@
     const diagnostics = node('dl', null, 'execution-detail-list');
     detailLine(diagnostics, 'Common unrounded base quantity', exact(estimate.quantity, snapshot.asset));
     detailLine(diagnostics, 'Visible filled quantity', exact(estimate.filled_quantity, snapshot.asset));
-    detailLine(diagnostics, 'Native fee assumption', `${venue.fee?.tier_label || 'Unknown'} · ${exact(venue.fee?.taker_bps, 'bps', UNKNOWN)}`);
+    detailLine(diagnostics, 'Native fee assumption', `${feeAssumption(venue.fee)} · ${exact(venue.fee?.taker_bps, 'bps', UNKNOWN)}`);
     if (held) detailLine(diagnostics, 'Funding basis', fundingBasisText(venue.funding));
     return [list, freshness, components, diagnostics];
   }
@@ -884,7 +964,7 @@
     detailLine(components, 'Total cost · bps of the trade size', exact(estimate.total_cost_bps, 'bps', UNKNOWN));
     const diagnostics = node('dl', null, 'execution-detail-list');
     detailLine(diagnostics, 'Common unrounded base quantity', exact(estimate.quantity, snapshot.asset));
-    detailLine(diagnostics, 'Native fee assumption', `${venue.fee?.tier_label || 'Unknown'} · ${exact(venue.fee?.taker_bps, 'bps', UNKNOWN)} each way`);
+    detailLine(diagnostics, 'Native fee assumption', `${feeAssumption(venue.fee)} · ${exact(venue.fee?.taker_bps, 'bps', UNKNOWN)} each way`);
     if (held) detailLine(diagnostics, 'Funding basis', fundingBasisText(venue.funding));
     return [legs, freshness, components, diagnostics];
   }
@@ -964,16 +1044,33 @@
       details.append(summary, ...(roundTrip ? roundTripBreakdown(estimate, venue) : priceBreakdown(estimate, venue)));
       cell.append(details);
       if (shown.note) cell.append(node('div', shown.note, 'execution-price-state'));
+      if (estimate.depth_basis === 'grouped') {
+        const grouped = node('div', `grouped depth · ≤${bps(estimate.grouping_bps)} over`, 'execution-fill');
+        grouped.title = `Past the venue's exact levels the walk used its price-grouped book, each group at its worst price, so this cost is at most ${exact(estimate.grouping_bps, 'bps')} above the true one and never below it.`;
+        cell.append(grouped);
+      }
     } else {
-      cell.append(node('div', label(estimate.status === 'ok' ? 'unavailable' : estimate.status), 'execution-price-state'));
-      if (estimate.status === 'insufficient_depth') {
+      const shallow = estimate.status === 'insufficient_depth';
+      const floor = shallow && supplied(estimate.cost_floor_bps);
+      const wholeBook = shallow && !floor && estimate.whole_book && supplied(estimate.visible_notional_usd);
+      const stateText = floor ? `≥ ${bps(estimate.cost_floor_bps)}`
+        : wholeBook ? `Book holds ${Fmt.usdCompact(estimate.visible_notional_usd)}`
+        : label(estimate.status === 'ok' ? 'unavailable' : estimate.status);
+      cell.append(node('div', stateText, 'execution-price-state'));
+      if (shallow) {
         // A round trip is as shallow as its shorter side.
         const book = roundTrip ? estimate.short_side : snapshot.side;
         const leg = roundTrip ? estimate[book] || estimate : estimate;
         const share = Fmt.number(leg.fill_percent, 1);
-        const fill = node('div', share === '—' ? 'Partly captured' : `${share}% captured`, 'execution-fill');
+        const fill = node('div', share === '—' ? 'Partly captured'
+          : wholeBook ? `${share}% of this size` : `${share}% visible`, 'execution-fill');
         const depth = book === 'buy' ? venue.depth?.ask_levels : venue.depth?.bid_levels;
-        const explanation = `${supplied(depth) ? `${depth} captured ${book === 'buy' ? 'ask' : 'bid'} levels cover ` : 'Captured depth covers '}${exact(leg.filled_quantity, snapshot.asset)} of ${exact(leg.quantity, snapshot.asset)} requested. This is a snapshot coverage limit, not a measure of the venue's full liquidity. No full-size price is extrapolated.`;
+        const covered = `${supplied(depth) ? `${depth} captured ${book === 'buy' ? 'ask' : 'bid'} levels cover ` : 'Captured depth covers '}${exact(leg.filled_quantity, snapshot.asset)} of ${exact(leg.quantity, snapshot.asset)} requested.`;
+        const explanation = floor
+          ? `${covered} The snapshot may hold only part of the book, so the rest is priced at its last visible level: the true ${roundTrip ? 'round-trip cost' : 'cost'} is at least ${exact(estimate.cost_floor_bps, 'bps')}. Floors are not ranked.`
+          : wholeBook
+            ? `${covered} That is the venue's whole displayed ${book === 'buy' ? 'ask' : 'bid'} side, ${exact(estimate.visible_notional_usd, 'USD')}: a market order this size would exhaust it.`
+            : `${covered} This is a snapshot coverage limit, not a measure of the venue's full liquidity. No full-size price is extrapolated.`;
         fill.title = explanation;
         cell.title = explanation;
         cell.append(fill);
@@ -1070,6 +1167,10 @@
     for (const [venueId, row] of rows) {
       row.tr.hidden = !visible.has(venueId);
       row.feeControl.hidden = row.tr.hidden;
+    }
+    // A discount menu shows while a venue it serves lists this asset.
+    for (const [programId, field] of discountFields) {
+      field.hidden = ![...visible].some(venueId => schedules[venueId]?.discount?.program === programId);
     }
     sortRows();
     if (!data.venues.length) {
@@ -1245,7 +1346,8 @@
     }
     controller = new AbortController();
     const signal = controller.signal;
-    const request = {asset: asset.value, side: trade.value, hold_hours: Number(hold.value), fees: {...feeChoices}};
+    const request = {asset: asset.value, side: trade.value, hold_hours: Number(hold.value),
+      fees: {...feeChoices}, discounts: {...discountChoices}};
     try {
       const response = await fetch(config.endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
@@ -1302,6 +1404,11 @@
     return Object.entries(feeChoices)
       .filter(([venue, tier]) => tier !== schedules[venue]?.default_tier)
       .map(([venue, tier]) => `${venue}:${tier}`).join(',');
+  }
+  function historyDiscounts() {
+    return Object.entries(discountChoices)
+      .filter(([program, level]) => level !== programs[program]?.default_level)
+      .map(([program, level]) => `${program}:${level}`).join(',');
   }
   function showHistoryEmpty(text) {
     historyGrid.replaceChildren();
@@ -1386,9 +1493,9 @@
       historyPeriod(data),
       `every ${Math.round(data.interval_seconds / 60)} min`,
       historyLatest(data),
-      data.custom_fees ? 'your selected fee tiers' : 'base taker fees',
+      data.custom_fees ? 'your selected fees' : 'base taker fees',
       Number(hold.value) ? 'funding not included' : null,
-      `${sizeLabel('10000000')} omitted: Hyperliquid book too shallow`,
+      `${sizeLabel('10000000')} omitted: most venues can't be quoted that large`,
     ].filter(Boolean).map(item => typeof item === 'string' ? node('span', item) : item));
     if (!data.sizes.some(size => size.ranked)) {
       showHistoryEmpty(`No comparisons yet for ${data.asset}. Venues are sampled every ${Math.round(data.interval_seconds / 60)} minutes; results appear after the first captures.`);
@@ -1412,6 +1519,8 @@
     const params = new URLSearchParams({asset: chosen, side: isRoundTrip(trade.value) ? 'round_trip' : trade.value, days: String(historyDays)});
     const fees = historyFees();
     if (fees) params.set('fees', fees);
+    const discounts = historyDiscounts();
+    if (discounts) params.set('discounts', discounts);
     historyGrid.setAttribute('aria-busy', 'true');
     try {
       const data = await Overseer.requestJSON(`${history.endpoint}?${params}`);
@@ -1437,6 +1546,7 @@
   tbody.replaceChildren();
   for (const venueId of Object.keys(schedules)) buildRow(venueId);
   populateFeeSources();
+  buildDiscountControls();
   // Phones fold the toolbar behind one line, e.g. "BTC · buy · hold 24h".
   const syncFilters = Overseer.filtersFold(document.getElementById('execution-filters'), () => [
     asset.value,

@@ -73,6 +73,21 @@ def test_ties_split_the_win():
     assert venue(item, "c")["win_share_pct"] == 0.0
 
 
+def test_a_market_scaled_venue_pays_its_captured_factor_and_without_one_is_unranked():
+    # trade[XYZ] at 9 bps standard; this market was in growth mode (a tenth).
+    rows = [row("a", 100.05), {**row("xyz", 100.04), "fee_factor": 0.1}]
+    item = size(summarise(rows, "buy", {"a": 0.0, "xyz": 9.0}, scaled={"xyz"}))
+    assert venue(item, "xyz")["win_share_pct"] == 100.0
+    # At the standard rate it would have lost.
+    standard = [row("a", 100.05), {**row("xyz", 100.04), "fee_factor": 1.0}]
+    assert venue(size(summarise(standard, "buy", {"a": 0.0, "xyz": 9.0}, scaled={"xyz"})),
+                 "xyz")["win_share_pct"] == 0.0
+    # Samples captured before factors were stored rank nothing.
+    unknown = size(summarise([row("a", 100.05), row("xyz", 100.04)], "buy",
+                             {"a": 0.0, "xyz": 9.0}, scaled={"xyz"}))
+    assert unknown["ranked"] == 0 and venue(unknown, "xyz")["fee_known"] is False
+
+
 def legs(venue_id, buy, sell, *, sell_status="ok"):
     return [{**row(venue_id, buy), "side": "buy"},
             {**row(venue_id, sell, status=sell_status), "side": "sell"}]
@@ -182,6 +197,8 @@ def client(monkeypatch):
     "asset=BTC&side=buy&days=5",
     "asset=BTC&side=buy&days=7&fees=unknown_venue:vip_1",
     "asset=BTC&side=buy&days=7&fees=binance_perp:vip_99",
+    "asset=BTC&side=buy&days=7&discounts=hype_staking:invented",
+    "asset=BTC&side=buy&days=7&discounts=unknown_token:none",
 ])
 def test_history_api_rejects_unsupported_requests(client, query):
     assert client.get(f"/api/execution-history?{query}").status_code == 400

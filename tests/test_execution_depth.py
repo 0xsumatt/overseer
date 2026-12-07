@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from core import execution_fees
 from core.execution import BookLevel, DepthBook
 from data_collection.execution import (
     DecimalHttpClient, DepthUnavailable, ExecutionDepth, levels, optional_limit,
@@ -231,6 +232,73 @@ async def test_hyperliquid_full_precision_quanto_and_hip3_collateral_metadata():
     depth = await provider(http).fetch("hyperliquid_xyz", "xyz:BTC")
     assert depth.quote_currency == "USDT"
     assert depth.max_quote_notional is None
+
+
+@pytest.mark.parametrize("scale,growth,factor", [
+    ("1.0", "enabled", Decimal("0.1")),     # trade[XYZ] growth mode: 0.9 bps at Tier 0
+    ("1.0", "disabled", Decimal("1")),      # standard: 9 bps
+    ("0.5", "disabled", Decimal("0.75")),   # below scale 1, validator rate times 1 + s
+])
+@pytest.mark.asyncio
+async def test_hip3_books_carry_their_markets_fee_factor(scale, growth, factor):
+    http = HTTP({
+        "metaAndAssetCtxs": [{"collateralToken": 1, "universe": [
+            {"name": "xyz:NVDA", "maxLeverage": 10, "deployerFeeScale": scale, "growthMode": growth}]}, [{}]],
+        "spotMeta": {"tokens": [{"index": 1, "name": "USDC"}]},
+        "l2Book": {"coin": "xyz:NVDA", "time": 1791807763567,
+                   "levels": [[{"px": "134", "sz": "1"}], [{"px": "134.1", "sz": "2"}]]},
+    })
+    depth = await provider(http).fetch("hyperliquid_xyz", "xyz:NVDA")
+    assert depth.fee_factor == factor
+    assert Decimal(execution_fees.market_taker_bps(
+        "hyperliquid_xyz", {"taker_bps": "9.0"}, "equity", depth.fee_factor, {})) == Decimal("9.0") * factor
+    # Without the market's factor its fee is unknown, never the standard rate.
+    assert execution_fees.market_taker_bps("hyperliquid_xyz", {"taker_bps": "9.0"}, "equity", None, {}) is None
+
+
+class GroupedHTTP(HTTP):
+    async def post_json(self, url, **kwargs):
+        request = kwargs["json"]
+        if request["type"] == "l2Book":
+            return self.responses[("l2Book", request.get("nSigFigs"))]
+        return self.responses[request["type"]]
+
+
+def _side(price, size="1"):
+    return [{"px": price, "sz": size}]
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_uses_grouped_books_only_when_labelled_at_their_worst_price():
+    http = GroupedHTTP({
+        "metaAndAssetCtxs": [{"collateralToken": 1, "universe": [{"name": "BTC", "maxLeverage": 40}]}, [{}]],
+        "spotMeta": {"tokens": [{"index": 1, "name": "USDT"}]},
+        ("l2Book", None): {"coin": "BTC", "time": 1791807763567, "levels": [_side("99.9"), _side("100.1")]},
+        # Rounded away from the mid, as Hyperliquid labels groups: usable.
+        ("l2Book", 4): {"coin": "BTC", "levels": [_side("99", "50"), _side("101", "50")]},
+        # Rounded towards it would make the walk optimistic: dropped.
+        ("l2Book", 3): {"coin": "BTC", "levels": [_side("100", "50"), _side("100", "50")]},
+    })
+    depth = await provider(http).fetch("hyperliquid", "BTC")
+    assert [grouped.sig_figs for grouped in depth.grouped] == [4]
+    # One exact level a side is fewer than Hyperliquid's 20: the whole book.
+    assert (depth.whole_bids, depth.whole_asks) == (True, True)
+
+
+@pytest.mark.asyncio
+async def test_qfex_twenty_rows_may_be_a_slice_but_fewer_are_the_whole_book():
+    market = {"symbol": "CL-USD", "base_asset": "CL", "quote_asset": "USD", "margin_asset": "USDC",
+              "status": "ACTIVE", "order_types": ["MARKET"], "max_quantity": "1000000"}
+    asks = [[str(84 + step / 100), "0" if step == 3 else "5"] for step in range(20)]
+    http = HTTP({
+        "/refdata": {"data": [market]},
+        "/md/orderbook/CL-USD": {"ticker_id": "CL-USD", "timestamp": 1_794_923_001_875,
+                                 "bids": [["83.9", "5"]], "asks": asks},
+    })
+    depth = await provider(http).fetch("qfex", "CL-USD")
+    # An emptied level still counts towards QFEX's 20 rows.
+    assert len(depth.asks) == 19
+    assert (depth.whole_bids, depth.whole_asks) == (True, False)
 
 
 @pytest.mark.asyncio

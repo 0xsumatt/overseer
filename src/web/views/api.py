@@ -15,7 +15,9 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, Response, current_app, jsonify, request
 from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.enums import Exchange, MarketType
-from core.execution_fees import FEE_SCHEDULES, execution_listings, selected_tiers, taker_bps
+from core.execution_fees import (
+    DISCOUNT_PROGRAMS, FEE_SCHEDULES, account_taker_bps, execution_listings, selected_discounts, selected_tiers,
+)
 from core.execution_history import (
     HISTORY_ASSETS, HISTORY_INTERVAL_SECONDS, HISTORY_SIDES, HISTORY_WINDOWS_DAYS, ROUND_TRIP, summarise,
 )
@@ -565,7 +567,8 @@ def wallet_flows():
 @bp.get("/execution-history")
 def execution_history():
     """Cheapest-venue statistics from scheduled captures. Fees are applied
-    here: base tiers by default, or ?fees=venue:tier,… for chosen tiers."""
+    here: base tiers by default, or ?fees=venue:tier,… for chosen tiers and
+    ?discounts=program:level,… for token discounts."""
     q = request.args
     asset = q.get("asset", "")
     if asset not in HISTORY_ASSETS:
@@ -578,19 +581,23 @@ def execution_history():
         windows = " or ".join(str(window) for window in HISTORY_WINDOWS_DAYS)
         return jsonify(error=f"days must be {windows}"), 400
     days = int(days)
-    requested = dict(pair.partition(":")[::2] for pair in q.get("fees", "").split(",") if pair)
+    def pairs(name):
+        return dict(pair.partition(":")[::2] for pair in q.get(name, "").split(",") if pair)
+    requested, requested_discounts = pairs("fees"), pairs("discounts")
     try:
         tiers = selected_tiers(requested)
+        discounts = selected_discounts(requested_discounts)
     except ValueError as error:
         return jsonify(error=str(error)), 400
     registry = current_app.extensions["symbols"]
     asset_class = registry.metadata(asset).asset_class
-    rates = {venue: taker_bps(tier, asset_class) for venue, tier in tiers.items()}
+    rates = {venue: account_taker_bps(venue, tier, asset_class, discounts) for venue, tier in tiers.items()}
     fees = {venue: float(rate) if rate is not None else None for venue, rate in rates.items()}
     since = datetime.now(timezone.utc) - timedelta(days=days)
     rows = _store().execution_samples(asset, ["buy", "sell"] if side == ROUND_TRIP else [side], since)
     listings = execution_listings(registry, asset)
-    sizes = summarise(rows, side, fees)
+    scaled = {venue for venue, schedule in FEE_SCHEDULES.items() if schedule.get("market_fee_factor")}
+    sizes = summarise(rows, side, fees, scaled=scaled)
     for size in sizes:
         for entry in size["venues"]:
             venue, symbol = entry["venue"], listings.get(entry["venue"])
@@ -602,8 +609,9 @@ def execution_history():
         asset=asset, side=side, days=days, interval_seconds=HISTORY_INTERVAL_SECONDS,
         first_capture=min(captured).isoformat() if captured else None,
         last_capture=max(captured).isoformat() if captured else None,
-        custom_fees=any(tiers[venue]["id"] != FEE_SCHEDULES[venue]["default_tier"]
-                        for venue in requested),
+        custom_fees=any(tiers[venue]["id"] != FEE_SCHEDULES[venue]["default_tier"] for venue in requested)
+        or any(discounts[program]["id"] != DISCOUNT_PROGRAMS[program]["default_level"]
+               for program in requested_discounts),
         sizes=sizes,
     )
 

@@ -70,9 +70,9 @@ def _parameters(registry):
         body = request.get_json(silent=True)
     except RecursionError:
         body = None
-    allowed = {"position", "pair", "move", "hold_hours", "fees", "rate", "rank"}
+    allowed = {"position", "pair", "move", "hold_hours", "fees", "discounts", "rate", "rank"}
     if request.args or not isinstance(body, dict) or body.keys() - allowed or "position" not in body:
-        raise ValueError("Supply a position and optional pair, move, hold, fee tiers, capital rate and ranking.")
+        raise ValueError("Supply a position and optional pair, move, hold, fee tiers, token discounts, capital rate and ranking.")
     offered = {choice["id"] for choice in execution_assets(registry)}
     legs = [_leg(body["position"], offered, "position")]
     if body.get("pair") is not None:
@@ -91,7 +91,11 @@ def _parameters(registry):
     fees = body.get("fees", {})
     if not isinstance(fees, dict):
         raise ValueError("Fee selections must use supported venue IDs.")
-    return legs, move, hold, rate / 100, rank, execution_fees.selected_tiers(fees)
+    discounts = body.get("discounts", {})
+    if not isinstance(discounts, dict):
+        raise ValueError("Discount selections must use supported program IDs.")
+    return (legs, move, hold, rate / 100, rank, execution_fees.selected_tiers(fees),
+            execution_fees.selected_discounts(discounts))
 
 
 def _text(value) -> str | None:
@@ -123,7 +127,7 @@ def _combined(safety, usd: Decimal) -> dict:
 def calculate():
     registry = current_app.extensions["symbols"]
     try:
-        legs, move_percent, hold, annual_rate, rank, selected = _parameters(registry)
+        legs, move_percent, hold, annual_rate, rank, selected, discounts = _parameters(registry)
     except ValueError as error:
         return jsonify(error=str(error)), 400
     move = move_percent / 100
@@ -144,8 +148,12 @@ def calculate():
     notional = sum(size for _asset, _long, size in legs)
     priced = []
     for (asset, long, size), leg_listings, snapshot in zip(legs, listings, snapshots):
-        # Venues can charge each asset class its own rate, so fees are per leg.
-        taker = {venue: execution_fees.taker_bps(tier, registry.metadata(asset).asset_class)
+        # Venues can charge each asset class, or each market, its own rate, so
+        # fees are per leg.
+        leg_books = {book.venue: book for book in snapshot["books"]}
+        taker = {venue: execution_fees.market_taker_bps(
+                     venue, tier, registry.metadata(asset).asset_class,
+                     leg_books[venue].fee_factor if venue in leg_books else None, discounts)
                  for venue, tier in selected.items()}
         fees = {venue: Decimal(rate) if rate is not None else None for venue, rate in taker.items()}
         funding = holding_funding_for({venue: leg_listings[venue] for venue in venues}, hold, long, now)
@@ -211,7 +219,8 @@ def calculate():
                 "identity": registry.venue_identity(REGISTRY[venue].exchange, listings[0][venue]).key,
                 "status": "ok" if costs is not None else (reasons[0] if reasons else "unavailable"),
                 "error": next((error for error in errors if error), None),
-                "fee": {"tier_label": selected[venue]["label"]},
+                "fee": {"tier_label": selected[venue]["label"],
+                        "discount": execution_fees.applied_discount(venue, selected[venue], discounts)},
                 "margin": {
                     "source": first_schedule.source, "source_url": first_schedule.source_url,
                     # Each leg's market can carry its own caveat, such as isolated-only margin.

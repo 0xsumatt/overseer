@@ -849,6 +849,8 @@ class MockStorage:
         compared = execution_listings(self._registry, asset)
         profiles = [profile for profile in _EXEC_PROFILES if profile[0] in compared]
         rows: list[Row] = []
+        # trade[XYZ] markets pay a tenth of its rates in growth mode, gold excepted.
+        factor = {"hyperliquid_xyz": 1.0 if asset == "XAU" else 0.1}
         while start <= now:
             minute = int(start.timestamp() // 60)
             mid = _px(asset, base, minute)
@@ -868,7 +870,8 @@ class MockStorage:
                             cost_bps = max(0.05, spread + impact * notional / 1_000_000 + noise)
                             price = mid * (1 + sign * cost_bps / 10_000)
                         rows.append({"ts": start, "side": side, "notional_usd": notional, "venue": venue,
-                                     "status": status, "average_price_usd": price})
+                                     "status": status, "average_price_usd": price,
+                                     "fee_factor": factor.get(venue)})
             start += timedelta(minutes=5)
         return rows
 

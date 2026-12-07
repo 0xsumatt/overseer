@@ -144,6 +144,7 @@ _EXEC_SAMPLE_COLS: tuple[_Col, ...] = (
     ("status",            "text",        lambda r: r.status),
     ("average_price_usd", "numeric",     lambda r: r.average_price_usd),
     ("book_age_seconds",  "numeric",     lambda r: r.book_age_seconds),
+    ("fee_factor",        "numeric",     lambda r: r.fee_factor),
 )
 _EXEC_SAMPLE_CONFLICT = ("asset", "side", "notional_usd", "venue", "ts")
 
