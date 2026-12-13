@@ -15,7 +15,7 @@ from core.models import (
     LiquiditySnapshot,
     OHLCV,
     TopOfBook,
-    Trade,
+    WalletFill,
 )
 from data_collection.http import HttpClient
 
@@ -26,9 +26,8 @@ class Capability(StrEnum):
     LIQUIDITY = "liquidity"  
     VENUE_VOLUME = "venue_volume"  
     LEVERAGE_STATS = "leverage_stats"  
-    TRADES = "trades"     
-    FILLS = "fills"       
-    BBO = "bbo"          
+    TRADES = "trades"
+    BBO = "bbo"
     MARKETS = "markets"
 
 
@@ -129,18 +128,19 @@ class BaseExchangeScraper(ABC):
         raise UnsupportedCapability(self.exchange, "fetch_venue_volume")
 
     @classmethod
-    def is_fill_ref(cls, ref: object) -> bool:
-        """Is this a plausible account reference for a fills target on this
+    def is_account_ref(cls, ref: object) -> bool:
+        """Is this a plausible account reference for a tracked wallet on this
         venue? Formats differ: Hyperliquid uses 0x addresses, Lighter uses
         integer account indices. Default: any non-empty string. The config
         loader calls this so a malformed ref fails at startup, not at runtime."""
         return isinstance(ref, str) and bool(ref.strip())
 
-    async def fetch_fills(self, address: str, since: datetime) -> Sequence[Trade]:
-        """Per-address fills — the path that carries a wallet_address."""
-        raise UnsupportedCapability(self.exchange, "fetch_fills")
+    async def fetch_wallet_fills(self, account: str, since: datetime) -> Sequence[WalletFill]:
+        """A tracked account's fills since `since`, oldest first, from REST:
+        the backfill after the trade stream reconnects. Bounded by the venue's
+        own history limits, so a long outage can still leave a gap."""
+        raise UnsupportedCapability(self.exchange, "fetch_wallet_fills")
 
-   
 
     async def aclose(self) -> None:
         await self.http.aclose()

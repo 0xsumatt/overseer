@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import ClassVar
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
-from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, Trade
+from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, WalletFill
 from data_collection.base import BaseExchangeScraper, Capability, UnsupportedCapability
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
@@ -21,7 +21,6 @@ class HyperliquidScraper(BaseExchangeScraper):
     capabilities: ClassVar[frozenset[Capability]] = frozenset(
         {
             Capability.OHLCV,
-            Capability.FILLS,
             Capability.FUNDING,
             Capability.LIQUIDITY,
             Capability.VENUE_VOLUME,
@@ -29,6 +28,9 @@ class HyperliquidScraper(BaseExchangeScraper):
             Capability.MARKETS,
         }
     )
+    # userFillsByTime returns at most 2000 fills a call, and only an account's
+    # 10000 most recent are available at all: five pages is everything there is.
+    FILL_PAGES: ClassVar[int] = 5
 
     def _build_http(self) -> HttpClient:
         return HttpClient(
@@ -123,36 +125,44 @@ class HyperliquidScraper(BaseExchangeScraper):
         return out
 
     @classmethod
-    def is_fill_ref(cls, ref: object) -> bool:
+    def is_account_ref(cls, ref: object) -> bool:
         return (
             isinstance(ref, str) and ref.startswith("0x") and len(ref) == 42
             and all(c in "0123456789abcdefABCDEF" for c in ref[2:])
         )
 
-    async def fetch_fills(self, address: str, since: datetime) -> Sequence[Trade]:
-        fills = await self.http.post_json(
-            f"{self.base_url}/info",
-            json={
-                "type": "userFillsByTime",
-                "user": address,
-                "startTime": self._to_ms(since),
-            },
-        )
-        out: list[Trade] = []
-        for f in fills:
-            out.append(
-                Trade(
+    async def fetch_wallet_fills(self, account: str, since: datetime) -> Sequence[WalletFill]:
+        """Every fill since `since` that Hyperliquid still serves, oldest first.
+        Pages resume at the last fill's own millisecond, so a page boundary
+        inside one millisecond repeats fills rather than skipping them."""
+        out: list[WalletFill] = []
+        start = self._to_ms(since)
+        for _ in range(self.FILL_PAGES):
+            # Hyperliquid weighs this 20, plus 1 per 20 fills returned (120 for
+            # a full page); 60 is all the client's bucket admits at once.
+            fills = await self.http.post_json(
+                f"{self.base_url}/info",
+                json={"type": "userFillsByTime", "user": account, "startTime": start},
+                weight=60,
+            )
+            out.extend(
+                WalletFill(
                     exchange=self.exchange,
                     market_type=self._market_for_coin(f["coin"]),
                     symbol=self.to_symbol(f["coin"]),
                     trade_id=str(f["tid"]),
+                    wallet=account.lower(),
+                    side=Side.BUY if f["side"] == "B" else Side.SELL,
+                    maker=not f["crossed"],
                     price=self._dec(f["px"]),
                     amount=self._dec(f["sz"]),
-                    side=Side.BUY if f["side"] == "B" else Side.SELL,
                     ts=self._from_ms(f["time"]),
-                    wallet_address=address,         # the on-chain payoff
                 )
+                for f in fills
             )
+            if len(fills) < 2000:
+                break
+            start = fills[-1]["time"]
         return out
 
     async def fetch_funding(self, symbol: str, since: datetime) -> Sequence[FundingRate]:
@@ -272,7 +282,7 @@ class HyperliquidDeployerScraper(HyperliquidScraper):
 
     capabilities: ClassVar[frozenset[Capability]] = (
         HyperliquidScraper.capabilities
-        - frozenset({Capability.FILLS, Capability.VENUE_VOLUME, Capability.MARKETS})
+        - frozenset({Capability.VENUE_VOLUME, Capability.MARKETS})
     )
 
     async def fetch_markets(self) -> Sequence[Listing]:

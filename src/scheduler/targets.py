@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from core.enums import MarketType, Timeframe
@@ -64,39 +65,23 @@ class OrderBookTarget:
 
 
 @dataclass(frozen=True)
-class FillsTarget:
-    """A specific address whose fills we log over time (e.g. the HLP vault).
-
-    REST userFillsByTime is best-effort for very active accounts: only ~10k most
-    recent fills are exposed, so bursts during volatility are partially missed.
-    Poll tight to shrink that window; the complete feed is the WS userFills
-    subscription (WS phase), which writes to the same trades table.
-    """
-
-    venue: str
-    address: str
-    label: str
-    poll_seconds: int = 30
-    backfill_days: int = 1
-
-    @property
-    def job_id(self) -> str:
-        return f"fills:{self.venue}:{self.label}"
-
-
-@dataclass(frozen=True)
 class StreamTarget:
     """One websocket feed. `capture` means the stream stays connected but only
     writes inside funding-settlement windows (scheduler/capture.py); False is
-    the continuous tape, which is a much larger storage commitment."""
+    the continuous tape, which is a much larger storage commitment.
+
+    `all_markets` subscribes every market as well (on Hyperliquid, the HIP-3
+    `dexes` too): tracked `wallets` (lower-cased account references) and
+    trades of at least `large_trade_usd` are kept from all of them, while the
+    flow and the tape stay on the configured `symbols`."""
 
     venue: str
     symbols: tuple[str, ...]
     capture: bool = True
-
-    @property
-    def job_id(self) -> str:
-        return f"stream:{self.venue}"
+    all_markets: bool = False
+    dexes: tuple[str, ...] = ()
+    large_trade_usd: Decimal | None = None
+    wallets: tuple[str, ...] = ()
 
 
 def load_stream_targets(path: str | Path) -> list[StreamTarget]:
@@ -106,10 +91,24 @@ def load_stream_targets(path: str | Path) -> list[StreamTarget]:
         data = tomllib.load(f)
 
     registry = SymbolRegistry.from_config(data)
+    venues_cfg = data.get("venues", {})
     errors: list[str] = []
     out: list[StreamTarget] = []
+    # HIP-3 deployers' markets ride on Hyperliquid's socket.
+    dexes = tuple(getattr(REGISTRY[v], "dex", "") for v in venues_cfg if getattr(REGISTRY.get(v), "dex", ""))
+    wallets: dict[str, list[str]] = {}
+    for i, entry in enumerate(data.get("wallets", [])):
+        venue, address, label = entry.get("venue"), entry.get("address"), entry.get("label")
+        if venue not in REGISTRY:
+            errors.append(f"wallets[{i}]: unknown venue {venue!r}")
+        elif not REGISTRY[venue].is_account_ref(address):
+            errors.append(f"wallets[{i}]: invalid account {address!r} for venue {venue}")
+        elif not (isinstance(label, str) and label):
+            errors.append(f"wallets[{i}]: missing label")
+        else:
+            wallets.setdefault(venue, []).append(address.lower())
 
-    for venue, section in data.get("venues", {}).items():
+    for venue, section in venues_cfg.items():
         mode = section.get("stream")
         if not mode:
             continue
@@ -126,7 +125,29 @@ def load_stream_targets(path: str | Path) -> list[StreamTarget]:
         if not perp_syms:
             errors.append(f"[venues.{venue}] has stream enabled but lists no perps")
             continue
-        out.append(StreamTarget(venue, perp_syms, capture=(mode != "tape")))
+        all_markets = bool(section.get("stream_all_markets"))
+        large = section.get("large_trade_usd")
+        try:
+            large_usd = None if large is None else Decimal(str(large))
+        except InvalidOperation:
+            large_usd = Decimal(-1)
+        if large_usd is not None and not large_usd > 0:
+            errors.append(f"[venues.{venue}] large_trade_usd must be a positive number, not {large!r}")
+            continue
+        accounts = tuple(wallets.pop(venue, ()))
+        if accounts and not (all_markets and STREAM_REGISTRY[venue].names_accounts):
+            errors.append(
+                f"wallets on {venue} need its stream to name accounts and stream_all_markets = true, "
+                "or fills on unsubscribed markets would be missed"
+            )
+            continue
+        out.append(StreamTarget(
+            venue, perp_syms, capture=(mode != "tape"), all_markets=all_markets,
+            dexes=dexes if venue == "hyperliquid" and all_markets else (),
+            large_trade_usd=large_usd, wallets=accounts,
+        ))
+    for venue in wallets:
+        errors.append(f"wallets on {venue} need [venues.{venue}] stream = true")
 
     if errors:
         raise ValueError(f"invalid stream config ({p}):\n  - " + "\n  - ".join(errors))
@@ -135,7 +156,6 @@ def load_stream_targets(path: str | Path) -> list[StreamTarget]:
 
 def load_targets(path: str | Path) -> tuple[
     list[ScrapeTarget],
-    list[FillsTarget],
     list[FundingTarget],
     list[LiquidityTarget],
     list[OrderBookTarget],
@@ -223,29 +243,9 @@ def load_targets(path: str | Path) -> tuple[
                 for sym in symbols:
                     orderbooks.append(OrderBookTarget(venue, sym, orderbook_poll))
 
- 
-    fills: list[FillsTarget] = []
-    for i, entry in enumerate(data.get("fills", [])):
-        venue, addr, label = entry.get("venue"), entry.get("address"), entry.get("label")
-        ok = True
-        if venue not in known:
-            errors.append(f"fills[{i}]: unknown venue {venue!r}")
-            ok = False
-        elif not REGISTRY[venue].is_fill_ref(addr):
-            errors.append(
-                f"fills[{i}]: invalid account ref {addr!r} for venue {venue}"
-            )
-            ok = False
-        if not (isinstance(label, str) and label):
-            errors.append(f"fills[{i}]: missing/invalid label")
-            ok = False
-        if ok:
-            fills.append(FillsTarget(venue, addr, label,
-                                     poll_seconds=int(entry.get("poll_seconds", 30))))
-
     if errors:
         raise ValueError(f"invalid symbols config ({p}):\n  - " + "\n  - ".join(errors))
-    if not ohlcv and not fills:
+    if not ohlcv:
         raise ValueError(f"symbols config {p} produced no targets")
 
-    return ohlcv, fills, funding, liquidity, orderbooks
+    return ohlcv, funding, liquidity, orderbooks

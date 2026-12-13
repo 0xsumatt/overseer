@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% block title %}wallets · overseer{% endblock %}
 {% block content %}
-{{ ui.page_header('Tracked wallets', 'Follow cumulative wallet flow against market price.') }}
+{{ ui.page_header('Tracked wallets', 'Follow cumulative wallet flow against market price, and every large trade.') }}
 
 {% if symbols %}
 <div class="toolbar">
@@ -11,7 +11,7 @@
     <span class="select-shell">
       <select id="wsym" class="select select-polished">
         {% for s in symbols %}
-        <option value="{{ s.symbol }}">{{ s.symbol }} · {{ s.fills }} fills in {{ fill_days }}d</option>
+        <option value="{{ s.symbol }}">{{ s.symbol }} · {{ '{:,}'.format(s.fills | int) }} fills in {{ fill_days }}d</option>
         {% endfor %}
       </select>
     </span>
@@ -35,7 +35,8 @@
 {% if not symbols %}
   <div class="summary-card empty-state">
     <p class="empty-state-title">No wallet fills in the last {{ fill_days }} days.</p>
-    <p class="empty-state-hint">Tracked wallets are checked every 30 seconds; fills appear here as they arrive.</p>
+    <p class="empty-state-hint">Fills arrive in real time from Hyperliquid's and Lighter's public trade streams and
+      appear here as tracked wallets trade.</p>
   </div>
 {% else %}
   <section class="chart-card" aria-labelledby="wchart-title">
@@ -55,15 +56,124 @@
     <h2 id="wshare-title" class="section-label">Wallet share <span class="section-count">Last 24h · all assets</span></h2>
     <div id="wshare" class="kpi-grid kpi-grid-2"></div>
   </section>
+
+  <section aria-labelledby="mix-title">
+    <h2 id="mix-title" class="section-label">Maker / taker <span class="section-count">Share of filled notional that took liquidity · all assets</span></h2>
+    <div id="mix-cards" class="kpi-grid {{ 'kpi-grid-3' if wallets | length >= 3 else 'kpi-grid-2' }}"></div>
+    <div class="chart-card mt-4">
+      <div class="panel-header">
+        <h3 class="panel-title">Taker share<span class="panel-subtitle">Trailing hour · last 24h</span></h3>
+      </div>
+      <div id="mix-legend" class="legend px-3 pt-2 sm:px-4"></div>
+      <div class="wallets-chart-box h-[16rem] sm:h-[20rem]">
+        <div id="mix-chart" class="absolute inset-0"></div>
+      </div>
+    </div>
+  </section>
 {% endif %}
 
+{% if wallets %}
+  <section aria-labelledby="feed-title">
+    <h2 id="feed-title" class="section-label">Live fills <span class="section-count">Newest first · refreshes every 15s</span></h2>
+    <div class="toolbar mb-3">
+      <label class="field" for="feed-wallet">
+        <span class="field-label">Wallet</span>
+        <span class="select-shell">
+          <select id="feed-wallet" class="select select-sm select-polished">
+            <option value="">All</option>
+            {% for wallet in wallets %}<option value="{{ wallet.label }}">{{ wallet.label }}</option>{% endfor %}
+          </select>
+        </span>
+      </label>
+      <label class="field" for="feed-min">
+        <span class="field-label">Min size</span>
+        <span class="select-shell">
+          <select id="feed-min" class="select select-sm select-polished">
+            <option value="0">Any</option><option value="1000">$1K</option>
+            <option value="10000" selected>$10K</option><option value="50000">$50K</option>
+            <option value="100000">$100K</option>
+          </select>
+        </span>
+      </label>
+    </div>
+    <div class="table-card">
+      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-feed-scroll>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th><th scope="col">Wallet</th><th scope="col">Market</th>
+              <th scope="col">Side</th><th scope="col">Role</th><th scope="col" class="num">Notional</th>
+              <th scope="col" class="num">Size</th><th scope="col" class="num">Price</th>
+            </tr>
+          </thead>
+          <tbody id="feed-body" class="font-mono">
+            <tr><td colspan="8" class="empty-cell">Loading fills…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+{% endif %}
+
+  <section aria-labelledby="large-title">
+    <h2 id="large-title" class="section-label">Large trades <span id="large-scope" class="section-count">Last 24h · newest first</span></h2>
+    <div class="table-card">
+      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-large-scroll>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th><th scope="col">Venue</th><th scope="col">Market</th>
+              <th scope="col">Aggressor</th><th scope="col" class="num">Notional</th>
+              <th scope="col" class="num">Size</th><th scope="col" class="num">Price</th>
+              <th scope="col">Buyer</th><th scope="col">Seller</th>
+            </tr>
+          </thead>
+          <tbody id="large-body" class="font-mono">
+            <tr><td colspan="9" class="empty-cell">Loading large trades…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="accounts-title">
+    <h2 id="accounts-title" class="section-label">Top accounts <span id="accounts-scope" class="section-count">By large-trade volume</span></h2>
+    <div class="toolbar mb-3">
+      <label class="field" for="accounts-hours">
+        <span class="field-label">Window</span>
+        <span class="select-shell">
+          <select id="accounts-hours" class="select select-sm select-polished">
+            <option value="24" selected>24h</option><option value="168">7d</option>
+          </select>
+        </span>
+      </label>
+    </div>
+    <div class="table-card">
+      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-accounts-scroll>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" class="num">#</th><th scope="col">Account</th><th scope="col">Venue</th>
+              <th scope="col" class="num">Volume</th><th scope="col" class="num">Trades</th>
+              <th scope="col" class="num">Net</th><th scope="col" class="num">Taker</th>
+              <th scope="col">Top markets</th><th scope="col">Last</th>
+            </tr>
+          </thead>
+          <tbody id="accounts-body" class="font-mono">
+            <tr><td colspan="9" class="empty-cell">Loading accounts…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <section aria-labelledby="fills-title">
-    <h2 id="fills-title" class="section-label">Fill history <span class="section-count">Last {{ fill_days }} days · all assets · base units</span></h2>
+    <h2 id="fills-title" class="section-label">Fill history <span id="fills-scope" class="section-count">Last {{ fill_days }} days · all assets · base units</span></h2>
     <div class="grid items-start gap-4 lg:grid-cols-2">
-      {% for label, venue, rows in summaries %}
-      <section class="table-card flex max-h-[21rem] flex-col" aria-label="{{ label }} fills">
+      {% for wallet in wallets %}
+      <section class="table-card flex max-h-[21rem] flex-col" aria-label="{{ wallet.label }} fills">
         <div class="panel-header">
-          <h3 class="panel-title">{{ label | upper }}<span class="panel-subtitle">{{ venue_labels.get(venue, venue) }}</span></h3>
+          <h3 class="panel-title">{{ wallet.label | upper }}<span class="panel-subtitle">{{ venue_labels.get(wallet.venue, wallet.venue) }}{% if wallet.addresses | length > 1 %} · {{ wallet.addresses | length }} addresses{% endif %}</span></h3>
         </div>
         <div class="scroll-thin scroll-fade min-h-0 overflow-y-auto" data-fills-scroll>
           <table class="data-table">
@@ -73,17 +183,8 @@
                 <th scope="col" class="num">Fills</th><th scope="col" class="num">Total size</th>
               </tr>
             </thead>
-            <tbody class="font-mono">
-              {% for r in rows %}
-              <tr>
-                <td class="text-body">{{ r.symbol }}</td>
-                <td class="{{ 'text-long' if r.side == 'buy' else 'text-short' }}">{{ r.side }}</td>
-                <td class="num text-dim">{{ '{:,}'.format(r.fills | int) }}</td>
-                <td class="num text-dim">{{ '{:,.4f}'.format(r.total_amount | float) }}</td>
-              </tr>
-              {% else %}
-              <tr><td colspan="4" class="empty-cell">No fills for this wallet in the last {{ fill_days }} days.</td></tr>
-              {% endfor %}
+            <tbody class="font-mono" data-fill-history="{{ wallet.label }}">
+              <tr><td colspan="4" class="empty-cell">Loading fills…</td></tr>
             </tbody>
           </table>
         </div>
@@ -95,22 +196,41 @@
   <details class="disclosure">
     <summary>How this works</summary>
     <div class="disclosure-body">
+      <p>Hyperliquid's and Lighter's public trade streams name both accounts of every trade. Every market on both
+        venues is streamed, so tracked wallets' fills and large trades arrive in real time. After a stream reconnects,
+        missed fills are backfilled from the venue's REST API; the backfill is bounded, so a long outage can leave a gap.</p>
       <p>Net flow is cumulative buys − sells in base units from the start of the selected window, so it shows
         drift from the window-start position, not absolute inventory. Price is the Hyperliquid perpetual close.</p>
-      <p>Line colour follows each wallet's venue; two wallets on the same venue are told apart by line style.</p>
+      <p>Addresses sharing a label are one wallet: their fills are summed everywhere on this page. Line colour
+        follows each wallet's venue; two wallets on the same venue are told apart by line style.</p>
       <p>Wallet share compares a wallet's 24h filled notional with its venue's 24h volume, taken from the daily
-        venue-wide sweep. The fills feed is best-effort and may miss fills, so wallet share may be understated.</p>
+        venue-wide sweep.</p>
+      <p>Maker / taker: a fill took liquidity when the wallet's order crossed the spread, as the venue reports it.
+        The chart plots the taker share of each trailing hour's filled notional. A wallet is marked Taking more or
+        Making more when its last hour's share differs from the day before by at least {{ mix_rule.points }} points,
+        and Quiet when the hour holds less than ${{ '{:,.0f}'.format(mix_rule.min_notional) }} or
+        {{ mix_rule.min_fills }} fills, too little to judge.</p>
+      <p>Live fills lists tracked wallets' newest individual fills of at least the chosen size from the last 24 hours.
+        Rows that arrived since the previous refresh are highlighted.</p>
+      <p>Large trades are trades of at least each venue's threshold ($100K by default) between any two accounts.
+        The aggressor is the side that took liquidity. Tracked wallets show by label; other accounts link to the
+        venue's explorer.</p>
+      <p>Top accounts ranks every account, tracked or not, by the notional of its large trades on either side.
+        Net is bought − sold; Taker is the share it traded as the aggressor. Only large trades count, so this is
+        not an account's whole volume. The ranking is recomputed at most once an hour; the time beside its title
+        says when.</p>
       <p>Fill history and the asset list's fill counts cover the last {{ fill_days }} days, across all assets;
-        sizes are in base units.</p>
+        sizes are in base units. Both come from one read made at most once an hour; the time beside Fill history
+        says when.</p>
     </div>
   </details>
 </div>
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/venues.js') }}"></script>
 {% if symbols %}
 <script src="{{ url_for('static', filename='js/lightweight-charts.standalone.js') }}"></script>
-<script src="{{ url_for('static', filename='js/venues.js') }}"></script>
 <script id="wallets-config" type="application/json">{{ {'wallets': wallets} | tojson }}</script>
 {% endif %}
 <script src="{{ url_for('static', filename='js/wallets.js') }}"></script>

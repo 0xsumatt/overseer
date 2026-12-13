@@ -22,10 +22,6 @@
   const refresh = $('margin-refresh');
   const pageState = Overseer.pageState();
   const filters = Overseer.filterState('margin');
-  const feeChoices = Object.create(null);
-  // Token discounts are chosen per program: one HYPE stake serves Hyperliquid and trade[XYZ].
-  const programs = config.discount_programs || {};
-  const discountChoices = Object.fromEntries(Object.entries(programs).map(([id, program]) => [id, program.default_level]));
   // Phones fold both toolbars behind one summary line.
   const syncFilters = Overseer.filtersFold($('margin-filters'), () => {
     const leg = (direction, asset, size) => {
@@ -69,17 +65,6 @@
   // A venue can charge each asset class its own rate (QFEX by class, Binance
   // and others a separate traditional-asset schedule).
   const assetClasses = Object.fromEntries((config.assets || []).map(item => [item.id, item.asset_class]));
-  function tierRate(tier, assetClass) {
-    const rates = tier?.class_taker_bps || {};
-    return assetClass in rates ? rates[assetClass] : tier?.taker_bps;
-  }
-  // A tier's rate for the chosen positions: one, or each where they differ.
-  function tierRateText(tier) {
-    const chosen = [inputs.asset.value, pairActive() ? inputs.pairAsset.value : null].filter(Boolean);
-    const rates = [...new Set(chosen.map(asset => tierRate(tier, assetClasses[asset])))];
-    return rates.length ? rates.map(feeText).join(' / ') : feeText(tier.taker_bps);
-  }
-  const feeSelects = [];
   const statusLabels = {
     fee_unknown: 'Fee unknown', funding_unknown: 'Funding unknown', insufficient_depth: 'Snapshot too shallow',
     order_limit: 'Above venue limit', margin_unavailable: 'Margin rules unavailable',
@@ -101,71 +86,9 @@
     $('margin-best-help').textContent = capital
       ? 'Least capital needed to survive your move'
       : 'Lowest total cost to open, hold and close';
-    let custom = 0;
-    for (const [venue, schedule] of Object.entries(schedules)) {
-      if (feeChoices[venue] && feeChoices[venue] !== schedule.default_tier) custom++;
-    }
-    const discounts = Object.entries(discountChoices).filter(([id, level]) => level !== programs[id]?.default_level).length;
-    $('margin-fee-summary').textContent = [
-      custom ? `${custom} modified ${custom === 1 ? 'tier' : 'tiers'}` : 'Base tiers',
-      discounts ? `${discounts} ${discounts === 1 ? 'discount' : 'discounts'}` : null,
-    ].filter(Boolean).join(' · ');
-    // Tier menus show the rates for the positions chosen.
-    for (const [select, schedule] of feeSelects) {
-      for (const option of select.options) {
-        const tier = schedule.tiers.find(item => item.id === option.value);
-        if (tier) option.textContent = `${tier.label} · ${tierRateText(tier)}`;
-      }
-    }
+    // The fee settings show each venue's rates for the positions chosen.
+    fees.setClasses([inputs.asset.value, pairActive() ? inputs.pairAsset.value : null].map(asset => assetClasses[asset]));
     syncFilters();
-  }
-  function buildFeeControls() {
-    const container = $('margin-fee-controls');
-    for (const [venue, schedule] of Object.entries(schedules)) {
-      const field = node('label', null, 'field');
-      field.append(node('span', schedule.label, 'field-label'));
-      const shell = node('span', null, 'select-shell');
-      const select = node('select', null, 'select select-polished');
-      select.setAttribute('aria-label', `${schedule.label} fee tier`);
-      for (const tier of schedule.tiers || []) {
-        const option = node('option', `${tier.label} · ${tierRateText(tier)}`);
-        option.value = tier.id;
-        select.append(option);
-      }
-      feeSelects.push([select, schedule]);
-      feeChoices[venue] = schedule.default_tier;
-      select.value = schedule.default_tier;
-      select.addEventListener('change', () => {
-        feeChoices[venue] = select.value;
-        syncControls();
-        calculate();
-      });
-      shell.append(select);
-      field.append(shell);
-      container.append(field);
-    }
-    for (const [programId, program] of Object.entries(programs)) {
-      const field = node('label', null, 'field');
-      field.append(node('span', program.label, 'field-label'));
-      const shell = node('span', null, 'select-shell');
-      const select = node('select', null, 'select select-polished');
-      select.setAttribute('aria-label', `${program.label} discount`);
-      select.title = program.applies;
-      for (const level of program.levels) {
-        const option = node('option', Number(level.discount_pct) ? `${level.label} · ${level.discount_pct}% off` : level.label);
-        option.value = level.id;
-        select.append(option);
-      }
-      select.value = discountChoices[programId];
-      select.addEventListener('change', () => {
-        discountChoices[programId] = select.value;
-        syncControls();
-        calculate();
-      });
-      shell.append(select);
-      field.append(shell);
-      $('margin-discount-controls').append(field);
-    }
   }
 
   // Plain digits only: "100,000" and "$100k" are accepted as typed.
@@ -194,8 +117,7 @@
     const body = {
       position: {asset: inputs.asset.value, direction: inputs.direction.value, size: String(size)},
       move: String(move), hold_hours: Number(inputs.hold.value), rate: String(rate), rank: inputs.goal.value,
-      fees: Object.fromEntries(Object.entries(feeChoices).filter(([venue, tier]) => tier !== schedules[venue]?.default_tier)),
-      discounts: Object.fromEntries(Object.entries(discountChoices).filter(([program, level]) => level !== programs[program]?.default_level)),
+      fees: fees.changedTiers(), discounts: fees.changedDiscounts(),
     };
     if (pairActive()) {
       const pairSize = amount(inputs.pairSize.value);
@@ -415,6 +337,8 @@
     const pair = Boolean(body.pair);
     renderBest(data, pair);
     renderRows(data, pair);
+    // Fee settings list the venues compared: those listing every position.
+    fees.setVisible(data.venues.map(row => row.venue));
     $('margin-legend').replaceChildren(...[
       describe(body),
       data.rank === 'cost' ? 'ranked by total cost' : 'ranked by capital needed',
@@ -487,7 +411,11 @@
     }
   }
 
-  buildFeeControls();
+  const fees = FeeSettings.create({
+    container: $('margin-fee-controls'), summary: $('margin-fee-summary'), reset: $('margin-fee-reset'),
+    schedules, programs: config.discount_programs || {}, identities: config.venue_identities || {},
+    onChange: () => calculate(),
+  });
   restore();
   syncControls();
   for (const input of Object.values(inputs)) input.addEventListener('change', () => calculate());

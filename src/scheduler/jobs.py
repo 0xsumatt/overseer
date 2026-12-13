@@ -18,7 +18,6 @@ from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
 from scheduler.notify import Channel, DiscordNotifier, trade_link
 from scheduler.targets import (
-    FillsTarget,
     FundingTarget,
     LiquidityTarget,
     OrderBookTarget,
@@ -83,21 +82,6 @@ async def scrape_orderbook(
     return JobOutcome(target.job_id, "ok", 1, new_rows, None, ran_at)
 
 
-async def scrape_fills(
-    scraper: BaseExchangeScraper, storage: Storage, target: FillsTarget
-) -> JobOutcome:
-    ran_at = datetime.now(timezone.utc)
-    try:
-        latest = await storage.latest_fill_ts(scraper.exchange, target.address)
-        since = latest or (ran_at - timedelta(days=target.backfill_days))
-        fills = await scraper.fetch_fills(target.address, since)
-        new_rows = await storage.write_trades(fills)
-    except Exception as exc:
-        log.exception("fills scrape failed: %s", target.job_id)
-        return JobOutcome(target.job_id, "fail", 0, 0, repr(exc), ran_at)
-    return JobOutcome(target.job_id, "ok", len(fills), new_rows, None, ran_at)
-
-
 # -- monitoring: heartbeat + edge-triggered alerts ----------------------------
 
 def _handle_transition(
@@ -137,13 +121,6 @@ async def run_orderbook(
 ) -> None:
     outcome = await scrape_orderbook(scraper, storage, target)
     _record_and_alert(outcome, storage, notifier, state)
-
-
-async def run_fills(scraper, storage, notifier, state, target: FillsTarget) -> None:
-    outcome = await scrape_fills(scraper, storage, target)
-    _record_and_alert(outcome, storage, notifier, state)
-
-
 
 
 async def scrape_funding(

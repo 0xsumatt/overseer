@@ -78,6 +78,8 @@ class WsClient:
         subscribe_frames: Callable[[], Sequence[bytes]] | None = None,
         keepalive_frames: Callable[[], Sequence[bytes]] | None = None,
         keepalive_seconds: float | None = None,
+        send_interval: float = 0.0,
+        on_connect: Callable[[], None] | None = None,
         headers: dict[str, str] | None = None,
         backoff_base: float = 0.5,
         backoff_max: float = 30.0,
@@ -90,6 +92,10 @@ class WsClient:
         self._subscribe_frames = subscribe_frames or (lambda: ())
         self._keepalive_frames = keepalive_frames
         self._keepalive_seconds = keepalive_seconds
+        # Seconds between outgoing frames: venues that cap a client's message
+        # rate (Lighter) close a socket that subscribes to everything at once.
+        self._send_interval = send_interval
+        self._on_connect = on_connect
         self._headers = headers or {}
         self._backoff_base = backoff_base
         self._backoff_max = backoff_max
@@ -104,6 +110,7 @@ class WsClient:
         self._last_payload_at: float | None = None
         self._last_error: str | None = None
         self._transport: WSTransport | None = None
+        self._outbox: asyncio.Queue[bytes] | None = None
 
    
 
@@ -142,6 +149,26 @@ class WsClient:
         ceiling = min(self._backoff_max, self._backoff_base * (2 ** attempt))
         return random.uniform(0.0, ceiling)
 
+    def send(self, frames: Sequence[bytes]) -> None:
+        """Queue frames on the live connection, paced like the subscriptions:
+        say, subscribing markets listed since it connected. Without a
+        connection they are dropped, since the next one subscribes afresh."""
+        if self._outbox is not None:
+            for payload in frames:
+                self._outbox.put_nowait(payload)
+
+    async def _drain(self, transport: WSTransport, outbox: asyncio.Queue[bytes]) -> None:
+        while not transport.is_disconnected:
+            payload = await outbox.get()
+            try:
+                transport.send(WSMsgType.TEXT, payload)
+            except Exception as exc:
+                self._last_error = f"send failed: {exc!r}"
+                log.warning("%s: send failed", self.name, exc_info=True)
+                return
+            if self._send_interval:
+                await asyncio.sleep(self._send_interval)
+
 
     async def run(self, stop: asyncio.Event) -> None:
         """Connect, subscribe, pump until the socket drops, then reconnect.
@@ -173,13 +200,20 @@ class WsClient:
 
             attempt = 0
             self._last_error = None
+            outbox: asyncio.Queue[bytes] = asyncio.Queue()
             try:
                 for payload in self._subscribe_frames():
-                    transport.send(WSMsgType.TEXT, payload)
+                    outbox.put_nowait(payload)
             except Exception as exc:
-               
                 self._last_error = f"subscribe failed: {exc!r}"
                 log.exception("%s: subscribe failed", self.name)
+            self._outbox = outbox
+            sender = asyncio.ensure_future(self._drain(transport, outbox))
+            if self._on_connect is not None:
+                try:
+                    self._on_connect()
+                except Exception:
+                    log.exception("%s: connect hook raised", self.name)
 
             keepalive = None
             if self._keepalive_frames is not None and self._keepalive_seconds:
@@ -189,10 +223,12 @@ class WsClient:
             try:
                 await self._pump(transport, stop)
             finally:
-                if keepalive is not None:
-                    keepalive.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await keepalive
+                self._outbox = None
+                for task in (sender, keepalive):
+                    if task is not None:
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
 
             if not stop.is_set():
                 self._reconnects += 1

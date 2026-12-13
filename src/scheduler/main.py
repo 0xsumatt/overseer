@@ -26,7 +26,6 @@ from scheduler.jobs import (
     check_funding_units,
     post_digest,
     run_execution_history,
-    run_fills,
     run_funding,
     run_liquidity,
     run_ohlcv,
@@ -61,7 +60,7 @@ def _offset(job_id: str, window: int) -> int:
 
 def build_scheduler(
     scrapers, storage, notifier, state,
-    ohlcv_targets, fills_targets, funding_targets, liquidity_targets,
+    ohlcv_targets, funding_targets, liquidity_targets,
     orderbook_targets, registry: SymbolRegistry | None = None,
     execution_reader: ExecutionReader | None = None,
     tvl: DefiLlamaTvl | None = None,
@@ -77,7 +76,6 @@ def build_scheduler(
     now = datetime.now(timezone.utc)
     for run, targets in (
         (run_ohlcv, ohlcv_targets),
-        (run_fills, fills_targets),
         (run_liquidity, liquidity_targets),
         (run_orderbook, orderbook_targets),
     ):
@@ -222,15 +220,13 @@ async def main() -> None:
     # exits loudly rather than starting up scraping nothing.
     (
         ohlcv_targets,
-        fills_targets,
         funding_targets,
         liquidity_targets,
         orderbook_targets,
     ) = load_targets(settings.symbols_file)
     log.info(
-        "loaded %d ohlcv + %d fills + %d funding + %d liquidity + %d orderbook "
-        "targets from %s",
-        len(ohlcv_targets), len(fills_targets), len(funding_targets),
+        "loaded %d ohlcv + %d funding + %d liquidity + %d orderbook targets from %s",
+        len(ohlcv_targets), len(funding_targets),
         len(liquidity_targets), len(orderbook_targets), settings.symbols_file,
     )
 
@@ -239,7 +235,6 @@ async def main() -> None:
         t.venue
         for targets in (
             ohlcv_targets,
-            fills_targets,
             funding_targets,
             liquidity_targets,
             orderbook_targets,
@@ -254,7 +249,7 @@ async def main() -> None:
     tvl = DefiLlamaTvl()
     sched = build_scheduler(
         scrapers, storage, notifier, state,
-        ohlcv_targets, fills_targets, funding_targets, liquidity_targets,
+        ohlcv_targets, funding_targets, liquidity_targets,
         orderbook_targets, registry=registry, execution_reader=execution_reader,
         tvl=tvl,
     )
@@ -293,15 +288,25 @@ async def main() -> None:
 
     for target in stream_targets:
         stream = STREAM_REGISTRY[target.venue](
-            symbols=target.symbols, venue=target.venue
+            symbols=target.symbols, venue=target.venue,
+            all_markets=target.all_markets, dexes=target.dexes,
         )
+        backfill = None
+        if target.wallets:
+            # The venue's REST scraper fetches fills missed while reconnecting.
+            if target.venue not in scrapers:
+                scrapers[target.venue] = REGISTRY[target.venue]()
+            backfill = scrapers[target.venue].fetch_wallet_fills
         mode = "settlement-capture" if target.capture else "continuous tape"
-        log.info("stream %s: %d symbol(s), mode=%s",
-                 stream.stream_id, len(target.symbols), mode)
+        log.info("stream %s: %d configured symbol(s)%s, mode=%s, %d wallet(s), large trades from %s",
+                 stream.stream_id, len(target.symbols), " + every market" if target.all_markets else "",
+                 mode, len(target.wallets), target.large_trade_usd or "off")
         stream_tasks.append(
             asyncio.create_task(
                 run_stream(stream, storage, notifier, state, stop,
-                           gate=capture if target.capture else None),
+                           gate=capture if target.capture else None,
+                           wallets=target.wallets, large_trade_usd=target.large_trade_usd,
+                           backfill=backfill),
                 name=stream.stream_id,
             )
         )

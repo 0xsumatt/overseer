@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import ClassVar
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
-from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, Trade
+from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, WalletFill
 from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
@@ -34,7 +34,6 @@ class LighterScraper(BaseExchangeScraper):
             Capability.OHLCV,
             Capability.FUNDING,
             Capability.LIQUIDITY,
-            Capability.FILLS,
             Capability.VENUE_VOLUME,
             Capability.BBO,
             Capability.MARKETS,
@@ -47,8 +46,8 @@ class LighterScraper(BaseExchangeScraper):
 
     def _build_http(self) -> HttpClient:
         # Lighter allows 60 unweighted requests per rolling minute per IP, and
-        # trips a 60 s firewall cooldown past it. The scheduler needs ~43 a
-        # minute; the rest is left for the execution reader and the web.
+        # trips a 60 s firewall cooldown past it; opening the trade stream counts
+        # as one. The rest is left for the execution reader and the web.
         return HttpClient(
             limiter=RateLimiter.per_minute(48, burst=4),
             default_headers={"User-Agent": "overseer/0.1"},
@@ -66,7 +65,7 @@ class LighterScraper(BaseExchangeScraper):
         return MarketType.SPOT if "/" in symbol else MarketType.PERP
 
     @classmethod
-    def is_fill_ref(cls, ref: object) -> bool:
+    def is_account_ref(cls, ref: object) -> bool:
         return isinstance(ref, str) and ref.isdigit()
 
 
@@ -237,50 +236,61 @@ class LighterScraper(BaseExchangeScraper):
         return out
 
 
-    async def fetch_fills(self, address: str, since: datetime) -> Sequence[Trade]:
-        payload = await self.http.get_json(
-            f"{self.base_url}/api/v1/trades",
-            params={
-                "account_index": address,
-                "sort_by": "timestamp",       
-                "sort_dir": "desc",
-                "limit": "100",              
-            },
-        )
-        markets = await self._market_map()
-        by_id = {mid: (sym, mt) for sym, (mid, mt, _) in markets.items()}
-        account = int(address)
+    # Pages of 100 per backfill: the limiter's 48 a minute is shared with every
+    # other Lighter job, and a busy account (LLP) fills 1000 times in minutes.
+    FILL_PAGES: ClassVar[int] = 10
+
+    async def fetch_wallet_fills(self, account: str, since: datetime) -> list[WalletFill]:
+        """The account's fills since `since`, oldest first, newest-first pages
+        of 100 followed by cursor until one reaches `since`. At most FILL_PAGES
+        pages (1000 fills), so a busy account's longer outage keeps only its
+        latest 1000 fills."""
+        account_id = int(account)
         since_ms = self._to_ms(since)
-        out: list[Trade] = []
-        for t in payload.get("trades", []) or []:
-            ts_raw = t.get("timestamp", 0)
-            if ts_raw and ts_raw < since_ms and ts_raw > 1e11:
-                continue                       
-            entry = by_id.get(int(t.get("market_id", -1)))
-            if entry is None:
-                continue                      
-            symbol, mt = entry
-            if int(t.get("bid_account_id", -1)) == account:
-                side = Side.BUY
-            elif int(t.get("ask_account_id", -1)) == account:
-                side = Side.SELL
-            else:
-                continue                      
-            out.append(
-                Trade(
-                    exchange=self.exchange,
-                    market_type=mt,
-                    symbol=symbol,
-                    trade_id=str(t.get("trade_id")),
-                    price=self._dec(t["price"]),
-                    amount=self._dec(t["size"]),
-                    side=side,
-                    ts=_from_ts_flexible(ts_raw),
-                    wallet_address=address,    
-                )
-            )
-        out.sort(key=lambda x: x.ts)
-        return out
+        params = {
+            "account_index": account,
+            "sort_by": "timestamp",
+            "sort_dir": "desc",
+            "limit": "100",
+        }
+        fills: dict[str, WalletFill] = {}
+        for _ in range(self.FILL_PAGES):
+            payload = await self.http.get_json(f"{self.base_url}/api/v1/trades", params=params)
+            trades = payload.get("trades") or []
+            for t in trades:
+                if t["timestamp"] < since_ms:
+                    continue
+                fill = self._wallet_fill(t, account, account_id)
+                if fill is not None:
+                    fills[fill.trade_id] = fill
+            cursor = payload.get("next_cursor")
+            if not trades or not cursor or trades[-1]["timestamp"] < since_ms:
+                break
+            params = {**params, "cursor": cursor}
+        return sorted(fills.values(), key=lambda f: (f.ts, int(f.trade_id)))
+
+    def _wallet_fill(self, t: dict, account: str, account_id: int) -> WalletFill | None:
+        kind = t.get("market_kind")
+        if kind not in ("perps", "spot") or not t.get("market_symbol"):
+            return None
+        if int(t["bid_account_id"]) == account_id:
+            side, maker = Side.BUY, not t["is_maker_ask"]
+        elif int(t["ask_account_id"]) == account_id:
+            side, maker = Side.SELL, bool(t["is_maker_ask"])
+        else:
+            return None
+        return WalletFill(
+            exchange=self.exchange,
+            market_type=MarketType.SPOT if kind == "spot" else MarketType.PERP,
+            symbol=self.to_symbol(t["market_symbol"]),
+            trade_id=str(t["trade_id"]),
+            wallet=account,
+            side=side,
+            maker=maker,
+            price=self._dec(t["price"]),
+            amount=self._dec(t["size"]),
+            ts=_from_ts_flexible(t["timestamp"]),
+        )
 
     async def fetch_venue_volume(self) -> dict:
         markets = await self._market_map(refresh=True)

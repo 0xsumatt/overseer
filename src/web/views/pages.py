@@ -18,16 +18,31 @@ from core.execution_funding import HOLDS
 from core.execution_history import HISTORY_ASSETS, HISTORY_NOTIONALS, HISTORY_WINDOWS_DAYS
 from data_collection.exchanges.registry import REGISTRY
 from scheduler.targets import load_targets
+from web import maker_taker
+from web.views.api import FILL_HISTORY_DAYS, fill_rollup, wallet_groups
 from web.views.execution import execution_assets
 
 bp = Blueprint("pages", __name__)
 
-# Wallet fill counts and history cover the longest flow-chart window.
-FILL_HISTORY_DAYS = 7
-
 
 def _store():
     return current_app.extensions["read_storage"]
+
+
+def _fee_settings(registry) -> dict:
+    """What the fee settings table needs: schedules and token discounts, less
+    the catalog's notes (pages link to each venue's own pages instead), and
+    each venue's identity for its colour and display name (a HIP-3 venue's
+    from its deployer)."""
+    def linked(catalog: dict) -> dict:
+        return {key: {field: value for field, value in entry.items() if field != "notes"}
+                for key, entry in catalog.items()}
+    identities = {}
+    for venue in FEE_SCHEDULES:
+        dex = getattr(REGISTRY[venue], "dex", "")
+        identities[venue] = registry.venue_identity(REGISTRY[venue].exchange, f"{dex}:" if dex else "").key
+    return {"fee_schedules": linked(FEE_SCHEDULES), "discount_programs": linked(DISCOUNT_PROGRAMS),
+            "venue_identities": identities}
 
 
 @bp.app_context_processor
@@ -115,16 +130,16 @@ def flow():
 @bp.get("/wallets")
 def wallets():
     tracked = current_app.extensions.get("tracked_wallets", [])
-    since = datetime.now(UTC) - timedelta(days=FILL_HISTORY_DAYS)
-    rows = _store().wallet_fills([w["address"] for w in tracked], since) if tracked else []
+    _, rows = fill_rollup(tracked)
     fills = Counter()
     for row in rows:
         fills[row["symbol"]] += row["fills"]
     symbols = [{"symbol": symbol, "fills": count} for symbol, count in fills.most_common()]
-    summaries = [(w["label"], w["venue"], [r for r in rows if r["wallet_address"] == w["address"]])
-                 for w in tracked]
-    return render_template("wallets.html", wallets=tracked, symbols=symbols,
-                           summaries=summaries, fill_days=FILL_HISTORY_DAYS)
+    # Each wallet's fill history loads from /api/wallet-fills on the page's timer.
+    mix_rule = {"points": f"{maker_taker.SHIFT_POINTS:g}", "min_notional": maker_taker.MIN_HOUR_NOTIONAL,
+                "min_fills": maker_taker.MIN_HOUR_FILLS}
+    return render_template("wallets.html", wallets=list(wallet_groups(tracked).values()),
+                           symbols=symbols, fill_days=FILL_HISTORY_DAYS, mix_rule=mix_rule)
 
 
 @bp.get("/positions")
@@ -136,12 +151,12 @@ def positions():
 
 @bp.get("/execution")
 def execution():
-    assets = execution_assets(current_app.extensions["symbols"])
+    registry = current_app.extensions["symbols"]
+    assets = execution_assets(registry)
     offered = {asset["id"] for asset in assets}
     config = {
         "assets": assets,
-        "fee_schedules": FEE_SCHEDULES,
-        "discount_programs": DISCOUNT_PROGRAMS,
+        **_fee_settings(registry),
         "notionals": [str(value) for value in NOTIONALS],
         "max_book_age_seconds": MAX_BOOK_AGE_SECONDS,
         "holds": [list(hold) for hold in HOLDS],
@@ -160,11 +175,11 @@ def execution():
 
 @bp.get("/margin")
 def margin():
+    registry = current_app.extensions["symbols"]
     config = {
-        "assets": execution_assets(current_app.extensions["symbols"]),
+        "assets": execution_assets(registry),
         "holds": [list(hold) for hold in HOLDS],
-        "fee_schedules": FEE_SCHEDULES,
-        "discount_programs": DISCOUNT_PROGRAMS,
+        **_fee_settings(registry),
         "endpoint": url_for("margin_api.calculate"),
     }
     response = current_app.make_response(render_template("margin.html", margin_config=config))

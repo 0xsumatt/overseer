@@ -17,12 +17,62 @@ class Trade:
     amount: Decimal
     side: Side                   # taker/aggressor side
     ts: datetime                 # event time, tz-aware UTC
-    wallet_address: str | None = None   # populated only by on-chain venues
+    # The two accounts, where the venue's public tape names them (Hyperliquid
+    # addresses in lower case, Lighter account indexes as decimal strings).
+    buyer: str | None = None
+    seller: str | None = None
 
     # natural key for idempotent upserts
     @property
     def key(self) -> tuple[str, str, str, str]:
         return (self.exchange, self.market_type, self.symbol, self.trade_id)
+
+    @property
+    def notional(self) -> Decimal:
+        """Quote notional; USD for the dollar-quoted venues that name accounts."""
+        return self.price * self.amount
+
+
+@dataclass(frozen=True, slots=True)
+class WalletFill:
+    """One fill of a tracked account: the account's own side, and whether its
+    order was resting (maker). `maker` is None where the source does not say."""
+
+    exchange: Exchange
+    market_type: MarketType
+    symbol: str
+    trade_id: str
+    wallet: str
+    side: Side
+    maker: bool | None
+    price: Decimal
+    amount: Decimal
+    ts: datetime
+
+    @property
+    def key(self) -> tuple[str, str, str, str]:
+        return (self.exchange, self.symbol, self.trade_id, self.wallet)
+
+
+@dataclass(frozen=True, slots=True)
+class LargeTrade:
+    """One trade at or above its venue's large-trade threshold, with the two
+    accounts where the venue names them. `side` is the aggressor's."""
+
+    exchange: Exchange
+    market_type: MarketType
+    symbol: str
+    trade_id: str
+    side: Side
+    price: Decimal
+    amount: Decimal
+    ts: datetime
+    buyer: str | None
+    seller: str | None
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.exchange, self.symbol, self.trade_id)
 
 
 @dataclass(frozen=True, slots=True)

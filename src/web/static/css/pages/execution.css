@@ -69,12 +69,7 @@
   .execution-tooltip-help { @apply mt-2 text-faint; }
 
   /* ---- fees & reference ------------------------------------------------- */
-  .execution-fee-controls { @apply grid gap-3 sm:grid-cols-2 lg:grid-cols-3; }
-  .execution-fee-control .select-shell { @apply w-full; }
-  .execution-fee-select { min-width: 0; text-overflow: ellipsis; }
   .execution-fee-rate { @apply font-mono text-label text-faint; }
-  .execution-fee-sources { @apply mt-4 space-y-1; }
-  .execution-fee-notes { @apply list-disc space-y-1 pl-5; }
   .execution-reference { @apply space-y-1 font-mono text-label text-dim; }
   .execution-source-link {
     @apply text-dim underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;

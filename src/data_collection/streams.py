@@ -13,13 +13,34 @@ from data_collection.base import Capability
 class BaseExchangeStream(ABC):
     exchange: ClassVar[Exchange]
     ws_url: ClassVar[str]
-   
+
     capabilities: ClassVar[frozenset[Capability]] = frozenset()
     kind: ClassVar[str] = "stream"
+    # Seconds between the frames sent on connecting, for venues that limit how
+    # fast a client may send: Lighter allows 200 messages a minute per IP,
+    # subscriptions included, so subscribing to every market takes pacing.
+    send_interval: ClassVar[float] = 0.0
+    # True where the public tape names both accounts (Trade.buyer/seller), so
+    # tracked wallets can be matched in it.
+    names_accounts: ClassVar[bool] = False
 
-    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None) -> None:
+    def __init__(
+        self,
+        symbols: Sequence[str] = (),
+        venue: str | None = None,
+        *,
+        all_markets: bool = False,
+        dexes: Sequence[str] = (),
+    ) -> None:
+        # Configured markets: the 1-minute flow and the settlement tape.
         self.symbols = tuple(symbols)
         self.venue = venue or str(self.exchange)
+        # Every market as well, for tracked wallets and large trades; `dexes`
+        # adds HIP-3 deployers' markets on Hyperliquid.
+        self.all_markets = all_markets
+        self.dexes = tuple(dexes)
+        # What the connection subscribes to; discover() can widen it.
+        self.markets: tuple[str, ...] = self.symbols
 
     @property
     def stream_id(self) -> str:
@@ -28,10 +49,15 @@ class BaseExchangeStream(ABC):
         treat a stream exactly like any other job."""
         return f"stream:{self.venue}:{self.kind}"
 
+    async def discover(self) -> None:
+        """Resolve `markets` before connecting, and again periodically to pick
+        up listings: a venue's REST market list where `all_markets` is set, or
+        where its channels are keyed by something other than the symbol.
+        The default subscribes the configured symbols only."""
 
     @abstractmethod
     def subscribe_frames(self) -> Sequence[bytes]:
-        """Frames to send on every fresh connection.
+        """Frames to send on every fresh connection, for `markets`.
 
         Called per-connect rather than once, so an adapter needing a nonce or
         a timestamp in its subscribe payload can build one; a reconnect is
@@ -39,10 +65,9 @@ class BaseExchangeStream(ABC):
         """
 
     # Some venues require an APPLICATION-level keepalive on top of the
-    # websocket protocol's own ping/pong — Bybit wants {"op":"ping"} every 20s,
-    # for instance — and close the socket without one. picows' auto-ping covers
-    # the protocol level only, so this is the venue's hook. Leave as None where
-    # the protocol ping suffices (Hyperliquid documents no app-level ping).
+    # websocket protocol's own ping/pong (Bybit wants {"op":"ping"}; Hyperliquid
+    # closes a connection it has sent nothing on for 60 seconds) and picows'
+    # auto-ping covers the protocol level only, so this is the venue's hook.
     keepalive_seconds: ClassVar[float | None] = None
 
     def keepalive_frames(self) -> Sequence[bytes]:

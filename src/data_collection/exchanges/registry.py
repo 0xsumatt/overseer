@@ -4,6 +4,7 @@ from data_collection.base import BaseExchangeScraper
 from data_collection.exchanges.binance_ws import BinanceFuturesTradesStream
 from data_collection.exchanges.bybit_ws import BybitPerpTradesStream
 from data_collection.exchanges.hyperliquid_ws import HyperliquidTradesStream
+from data_collection.exchanges.lighter_ws import LighterTradesStream
 from data_collection.streams import BaseExchangeStream
 from data_collection.exchanges.binance import BinanceFuturesScraper, BinanceSpotScraper
 from data_collection.exchanges.bulk import BulkScraper
@@ -43,4 +44,5 @@ STREAM_REGISTRY: dict[str, type[BaseExchangeStream]] = {
     "hyperliquid": HyperliquidTradesStream,
     "bybit_perp": BybitPerpTradesStream,
     "binance_perp": BinanceFuturesTradesStream,
+    "lighter": LighterTradesStream,
 }

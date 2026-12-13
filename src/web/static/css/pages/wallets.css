@@ -2,4 +2,17 @@
 @layer components {
   /* Definite height for the autoSize chart; the canvas fills it absolutely. */
   .wallets-chart-box { @apply relative mx-1 mb-2 mt-2; }
+  /* Large-trade accounts: explorer links, tracked wallets by label. */
+  .wallet-account {
+    @apply text-dim underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;
+  }
+  .wallet-tracked { @apply font-medium text-phosphor; }
+  /* Live fills: a row that arrived since the last refresh starts tinted and
+     fades as wallets.js drops .feed-new; with reduced motion the tint stays
+     until the next refresh. */
+  .feed-row { transition: background-color 2s ease-out; }
+  .feed-row.feed-new { @apply bg-phosphor/10; transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .feed-row { transition: none; }
+  }
 }

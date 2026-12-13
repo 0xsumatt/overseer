@@ -22,6 +22,10 @@ orderbook = true
 funding = "all"
 liquidity = "all"
 stream = true
+# Every perp, and the HIP-3 venues' markets below (hyperliquid_xyz), for
+# tracked wallets and large trades; the 1-minute flow stays on configured ones.
+stream_all_markets = true
+large_trade_usd = 100000
 
 [venues.hyperliquid_xyz]
 intervals = ["1m"]
@@ -45,6 +49,9 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+stream = true
+stream_all_markets = true
+large_trade_usd = 100000
 
 [venues.extended]
 intervals = ["1m"]
@@ -132,7 +139,6 @@ bybit_perp = "AAVE/USDT"
 lighter = "AAVE"
 extended = "AAVE-USD"
 rise ="AAVE/USDC"
-bulk         = "AAVE-USD"
 phoenix = "AAVE"
 
 [assets.HYPE]
@@ -241,6 +247,7 @@ lighter = "US500"
 extended = "SPX500m-USD"
 bullet = "US500-USD"
 qfex = "US500-USD"
+bulk = "US500-USD"
 
 [asset_metadata.SP500]
 family = "traditional"
@@ -298,6 +305,7 @@ bybit_perp = "META/USDT"
 lighter = "META"
 extended = "META_24_5-USD"
 qfex = "META-USD"
+bulk = "META-USD"
 phoenix = "META"
 
 [asset_metadata.META]
@@ -343,6 +351,7 @@ bybit_perp = "AAPL/USDT"
 lighter = "AAPL"
 extended = "AAPL_24_5-USD"
 qfex = "AAPL-USD"
+bulk = "AAPL-USD"
 phoenix = "AAPL"
 
 [asset_metadata.AAPL]
@@ -405,15 +414,43 @@ label = "Circle"
 
 
 
-# -- tracked addresses -----------------------------------------------------------
+# -- tracked wallets ------------------------------------------------------------
+# Every fill of these accounts is stored from the venue's trade stream (venues
+# with stream_all_markets). Addresses sharing a label are shown as one. Names
+# come from public labels (cryexc.josedonato.com/hl-addresses): verify on-chain.
 
-[[fills]]
+[[wallets]]
 venue   = "hyperliquid"
-address = "0x677d831aef5328190852e24f13c46cac05f984e7"
-label   = "hlp"
+address = "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00"
+label   = "Wintermute"
+
+[[wallets]]
+venue   = "hyperliquid"
+address = "0x6355f7cf36b24044cd5b089a845113327d0ee58e"
+label   = "Flow Traders"
+
+[[wallets]]
+venue   = "hyperliquid"
+address = "0x0c4926daf1250b8da7b9fc339f304d923b94d346"
+label   = "Flow Traders"
+
+[[wallets]]
+venue   = "hyperliquid"
+address = "0xbb167e5a72c7a83e67ae68987bb787bf884c88e6"
+label   = "Flow Traders"
+
+[[wallets]]
+venue   = "hyperliquid"
+address = "0xa0acf83f7ef684a75533a6635fb6d6075320625b"
+label   = "Flow Traders"
+
+[[wallets]]
+venue   = "hyperliquid"
+address = "0x303729b53e97d3f43a1bd13e7f4c6bf77ae41e83"
+label   = "Flow Traders"
 
 # LLP — Lighter's protocol market-maker / insurance pool (public pool, no auth).
-[[fills]]
+[[wallets]]
 venue   = "lighter"
 address = "281474976710654"
-label   = "llp"
+label   = "LLP"

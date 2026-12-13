@@ -6,9 +6,10 @@ lists traditional assets only. Two independent processes sharing one
 TimescaleDB:
 
 * **scheduler** — async ingest: OHLCV bars, settled funding, OI/volume and
-  top-of-book snapshots, plus tracked-address fills, per `symbols.toml`, and
-  five-minute execution samples and order-book depth for BTC, ETH, SOL, gold
-  (XAU) and NVIDIA (NVDA).
+  top-of-book snapshots per `symbols.toml`; public trade streams (1-minute flow
+  for configured markets, tracked wallets' fills and large trades from every
+  Hyperliquid and Lighter market); and five-minute execution samples and
+  order-book depth for BTC, ETH, SOL, gold (XAU) and NVIDIA (NVDA).
 * **web** — Flask public analytics dashboard (price, bid–ask spread, and
   reported-volume/open-interest ratio charts; spot-perp basis; funding; flow;
   wallets; order-book depth heatmaps), execution-cost and margin calculators,
@@ -501,21 +502,33 @@ fee rate) and `fee_per_coin_usd`. These fee fields are **per coin**;
 fields null; unknown FX leaves the native values intact and the USD fields
 null. Ineligible or unavailable estimates return null for all four fields.
 
-Base taker fees are selected initially. Open **Fees & VIP tiers** to choose each
-venue's published native VIP/volume tier or account type; selections remain in
-page memory only.
-Official sources, verification dates and account/product caveats are available
-in the fee disclosure. RISEx's tiers come from its published fee page (rolling
-14-day volume, 3.00 down to 1.50 bps taker), since its account fee lookup needs
-a JWT. Extended's six tiers follow 30-day volume across all its markets (3.5
-down to 2.1 bps taker on crypto). A venue whose fee is unknown shows its
-estimates **before fees** and is never ranked as free.
+Base taker fees are selected initially. **Fees & VIP tiers** is one table, the
+same on the execution and margin pages (`src/web/static/js/fees.js`): a row per
+venue listing what is in view, with its tier menu, its token discount menu
+where it has one, and the taker fee they give for the chosen asset, the
+published rate struck through where a discount or the market's own setting
+changes it (hover for why). Tier names carry their threshold, e.g. `VIP 1
+($5M+, 5 BNB)`; hover a menu for what the threshold counts (each schedule's
+`tier_basis`). Each row links to the venue's own fee page, `[fees]`, and,
+where it lives elsewhere, its token discount's terms, `[discount]`; hover a
+link for the date its rates were checked here. The page shows no copied notes:
+venues change fees, so their current page is the one to read. The catalog's
+`notes` stay in `src/core/execution_fees.py` for whoever next checks a source.
+`[reset]` returns every row to base. Phones stack each row: name, fee and
+links, then the menus.
+Selections remain in page memory only. RISEx's tiers come from its published
+fee page (rolling 14-day volume, 3.00 down to 1.50 bps taker), since its
+account fee lookup needs a JWT. Extended's six tiers follow 30-day volume
+across all its markets (3.5 down to 2.1 bps taker on crypto). A venue whose fee
+is unknown shows its estimates **before fees** and is never ranked as free.
 
-**Token discounts**, in the same panel, take a share off whichever tier is
-chosen: one menu per program (`DISCOUNT_PROGRAMS` in
-`src/core/execution_fees.py`), each venue linked by its schedule's `discount`.
-Each fee line shows the rate after it, and the comparison, the cheapest-venue
-history and the margin page all use it. Defaults are no discount.
+**Token discounts** take a share off whichever tier is chosen. Each program
+(`DISCOUNT_PROGRAMS` in `src/core/execution_fees.py`) is one choice, linked to
+venues by their schedule's `discount`: HYPE staking shows on both Hyperliquid's
+and trade[XYZ]'s rows and changing either changes both. The comparison, the
+cheapest-venue history and the margin page all use it. Defaults are no
+discount; a discount a tier cannot get (LIT staking off Lighter Premium) shows
+disabled.
 
 | Program | Venues | Discount |
 | --- | --- | --- |
@@ -543,7 +556,7 @@ growth mode can change; samples from before it was stored, and any market
 whose metadata lacks it, are treated as fee unknown and never ranked.
 
 A venue that charges an asset class its own rate is priced at that rate, and
-tier menus show the chosen asset's: Binance's and Bybit's TradFi schedules
+the fee table shows the chosen asset's: Binance's and Bybit's TradFi schedules
 (4.0 and 2.75 bps at base), Extended's RWA table (1.5 bps at Tier 1), BULK's flat TradFi
 1.5 bps and QFEX's commodity, index and single-stock columns (5, 5 and 10 bps at
 Tier 5). QFEX accounts that had deposited by 24 August 2026 pay its lowest tier
@@ -889,6 +902,97 @@ This follows BULK's published calculator; its engine's correlation discount
 costs and ranking. Responses are never cached. The page needs no migration or
 scheduler change.
 
+## Trade streams, tracked wallets and large trades
+
+The scheduler keeps one public trade socket per venue with `stream` set in
+`symbols.toml`. What it keeps from each trade:
+
+| Kept | Where | From |
+| --- | --- | --- |
+| 1-minute flow (volume, taker split, large-trade count, OHLC) | `trades_1m` | configured markets |
+| Raw trades around funding settlements | `trades` | configured markets |
+| Every fill of a tracked wallet: its own side, maker or taker | `wallet_fills` | every subscribed market |
+| Trades of at least `large_trade_usd`, with both accounts | `large_trades` | every subscribed market |
+
+Everything else is read and dropped. Hyperliquid's and Lighter's public tapes
+name both accounts of every trade, so with `stream_all_markets = true` those
+sockets subscribe every listed perp (on Hyperliquid also the markets of the
+HIP-3 venues configured, trade[XYZ]'s), refreshed every six hours so new
+listings join. Binance and Bybit name no accounts and stream their configured
+markets only.
+
+Tracked wallets are `[[wallets]]` entries (`venue`, `address`, `label`);
+addresses sharing a label show as one wallet, as Flow Traders' five do. The
+scheduler refuses a wallet on a venue whose stream does not cover every market,
+since fills elsewhere would be missed. The labels come from public
+attributions (cryexc.josedonato.com/hl-addresses, community-sourced): check an
+address on-chain before relying on it.
+
+Each venue's limits shape its socket:
+
+* **Hyperliquid:** at most 1000 subscriptions per IP (311 with trade[XYZ]), and
+  it closes a connection it has sent nothing on for 60 seconds, so the client
+  pings every 50.
+* **Lighter:** 200 client messages a minute per IP, subscriptions and pings
+  included, so subscriptions go out every 0.34 s (about 75 s for 217 markets);
+  it closes a connection that has sent nothing for two minutes however busy
+  the tape, so the client pings every 60 s. Its `subscribed/trade` snapshot is
+  ignored: it replays old trades on every reconnect.
+
+A reconnect is followed by a REST backfill of each tracked wallet's fills from
+where `wallet_fills` ends, never more than an hour back (Hyperliquid serves an
+account's last 10,000 fills, read in up to five pages; Lighter's trades are
+read 100 at a time, up to ten pages). An outage longer than that, or a busier
+account, leaves a gap. Large trades are not backfilled.
+
+On one sample (2026-12-11) every Hyperliquid perp carried about 2,500 trades a
+minute, trade[XYZ]'s markets 3,400 and Lighter's 1,200: about 3.7 MiB a minute
+of frames and 2% of a core to parse. Wintermute filled about 120 times a
+minute and LLP about 80, so `wallet_fills` grows by a few hundred thousand rows
+a day. Trades of $100k or more ran from 2 to 17 a minute depending on the
+market.
+
+**Tools → Tracked wallets** shows each wallet, its addresses summed:
+
+* Net flow against price and share of venue volume, refreshed every two
+  minutes. The 7-day fill history (`GET /api/wallet-fills`) and the asset
+  list's fill counts come from one read of the last 7 days, made at most once
+  an hour per web worker; the live fills feed covers the last minutes.
+* **Maker / taker** (`GET /api/wallet-maker-taker`), every two minutes: the
+  share of filled notional that took liquidity over each trailing hour of the
+  last day, and the last hour against the day before it. A shift of 15 points
+  or more marks the wallet Taking more or Making more; an hour under $100K or
+  20 fills is Quiet. The comparison is with each wallet's own day because
+  baselines differ: on 2026-12-12 Wintermute's hourly share sat at 16–21%,
+  Flow Traders' near 98% and LLP's under 1%.
+* **Live fills** (`GET /api/wallet-feed?wallet=&min_usd=10000&limit=100`),
+  every 15 seconds: the newest individual fills of at least the chosen size
+  from the last day, with rows new since the previous refresh highlighted.
+  Wintermute alone filled about 3,700 times an hour on that sample, mostly
+  under $1k, so the feed starts at $10K (about 270 fills an hour across the
+  three wallets).
+* The newest large trades with each account's label or explorer link
+  (`GET /api/large-trades?hours=24&limit=100`), every minute, and **Top
+  accounts** (`GET /api/large-trade-accounts?hours=24&limit=25`): every
+  account, tracked or not, ranked by the notional of its large trades on either
+  side, with bought − sold, the share it traded as the aggressor and its
+  biggest markets. Only large trades count, so this is not an account's whole
+  volume. The ranking is cached for an hour, and a no-cache request does not
+  bypass it; `as_of` in the response says when it was computed, and the page
+  checks every ten minutes.
+
+The other refreshes skip the 30-second response cache, so each open page runs
+its own reads. On a week of synthetic data locally (2.5M fills, 175k large
+trades) the maker/taker day took about 0.3 s and the feed under 0.1 s; the
+7-day fill read (about 0.4 s) and the ranking (0.6 s over 7 days) run at most
+once an hour per web worker and query, so loading the page reads neither.
+
+`wallet_fills` and `large_trades` come from `migrations/018_wallet_fills_large_trades.sql`:
+apply it before the scheduler restarts, or every write of either fails. It also
+removes the retired `fills:` jobs from `job_runs`. Fills the old 30-second
+polling wrote stay in `trades` unread; the migration file has the statements to
+delete them when convenient.
+
 ## UI development
 
 Preview without a database using the built-in generated data:
@@ -1004,10 +1108,10 @@ column.
 
 Page scope is explicit: Flow thresholds filter only its detail table, which
 shows at most the latest 400 matching venue-minute rows; Wallets share meters
-cover 24h across all assets and summaries cover all recorded fills. Funding
+cover 24h across all assets and its fill history the last seven days. Funding
 history labels raw settlement values separately from smoothed chart lines.
 Flow lists only assets that a trade-streaming venue (`stream` in `symbols.toml`)
-lists, so indices like NDX and SP500 aren't offered. It opens on BTC unless a
+lists, so NDX isn't offered. It opens on BTC unless a
 different asset was saved; an asset or window with
 no trades shows "—" totals and says what to change. Every chart fits the whole
 selected window, including on phones, and axis numbers are grouped (107,000).

@@ -30,7 +30,7 @@ from core.symbols import SymbolRegistry
 from data_collection.execution_reader import ExecutionReader
 from storage.queries import ReadStorage
 from web import auth as auth_module
-from web.cache import ResponseCache
+from web.cache import Memo, ResponseCache
 from web.position_reader import PositionReader
 from web.views import api, execution, margin, pages, positions
 
@@ -114,23 +114,19 @@ def create_app(database_url: str | None = None) -> Flask:
     if mock:
         # UI testing with no database: storage.mock serves every read query with
         # deterministic realistic data; log in as mock@overseer.local / mock.
-        from storage.mock import MockStorage
+        from storage.mock import MOCK_WALLETS, MockStorage
         storage = MockStorage()
         app.logger.warning("MOCK MODE — serving generated data, no database")
-        from storage.mock import MOCK_FILLS
-        app.extensions["tracked_wallets"] = [
-            {"venue": "hyperliquid" if a.startswith("0x") else "lighter",
-             "address": a, "label": lbl}
-            for a, lbl in MOCK_FILLS.items()
-        ]
+        wallets = MOCK_WALLETS
     else:
         storage = ReadStorage(database_url or settings.database_url)
-        # tracked wallets ([[fills]] in symbols.toml) — the wallets page and
-        # fills-pulse labels come from here, not the database.
-        app.extensions["tracked_wallets"] = [
-            {"venue": e["venue"], "address": e["address"], "label": e["label"]}
-            for e in symbols_cfg.get("fills", [])
-        ]
+        wallets = symbols_cfg.get("wallets", [])
+    # Tracked wallets ([[wallets]] in symbols.toml): the wallets page and the
+    # large-trade labels come from here, not the database. Addresses sharing a
+    # label are one wallet on every page; lower case, as the streams store them.
+    app.extensions["tracked_wallets"] = [
+        {"venue": w["venue"], "address": w["address"].lower(), "label": w["label"]} for w in wallets
+    ]
     # Trade flow only exists where a venue streams trades (`stream` in
     # symbols.toml), so the Flow page offers only those assets.
     stream_venues = {
@@ -140,13 +136,14 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["flow_assets"] = [
         asset for asset in registry.assets() if registry.listings(asset).keys() & stream_venues
     ]
-    app.extensions["fills_labels"] = {
-        w["address"]: w["label"] for w in app.extensions["tracked_wallets"]
+    app.extensions["wallet_labels"] = {
+        (w["venue"], w["address"]): w["label"] for w in app.extensions["tracked_wallets"]
     }
     app.extensions["read_storage"] = storage
     app.extensions["position_reader"] = PositionReader()
     app.extensions["execution_reader"] = ExecutionReader()
     app.extensions["response_cache"] = ResponseCache(ttl_seconds=30)
+    app.extensions["fill_rollup"] = Memo(ttl_seconds=api.FILL_ROLLUP_TTL_SECONDS)
 
     auth_module.init_auth(app, storage)
     app.register_blueprint(pages.bp)

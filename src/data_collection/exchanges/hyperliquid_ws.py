@@ -11,7 +11,12 @@ from core.enums import Exchange, Side
 from core.models import Trade
 from data_collection.base import Capability
 from data_collection.exchanges.hyperliquid import HyperliquidScraper
+from data_collection.http import HttpClient
+from data_collection.ratelimit import RateLimiter
 from data_collection.streams import BaseExchangeStream
+
+INFO_URL = "https://api.hyperliquid.xyz/info"
+_PING = orjson.dumps({"method": "ping"})
 
 
 class HyperliquidTradesStream(BaseExchangeStream):
@@ -19,23 +24,45 @@ class HyperliquidTradesStream(BaseExchangeStream):
     ws_url: ClassVar[str] = "wss://api.hyperliquid.xyz/ws"
     capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
     kind: ClassVar[str] = "trades"
+    names_accounts: ClassVar[bool] = True
+    # Hyperliquid closes a connection it has sent nothing on for 60 seconds;
+    # a quiet market must not cost the socket (subscriptions stay within its
+    # 1000, and pings within its 2000 messages a minute).
+    keepalive_seconds: ClassVar[float | None] = 50.0
+
+    async def discover(self) -> None:
+        """Every listed perp on the native dex and on each HIP-3 dex in
+        `dexes`, when `all_markets`; configured symbols are always kept."""
+        if not self.all_markets:
+            return
+        http = HttpClient(limiter=RateLimiter.per_minute(1200, burst=60),
+                          default_headers={"User-Agent": "overseer/0.1"})
+        try:
+            names: list[str] = []
+            for dex in ("", *self.dexes):
+                request = {"type": "meta", "dex": dex} if dex else {"type": "meta"}
+                meta = await http.post_json(INFO_URL, json=request, weight=20)
+                names.extend(asset["name"] for asset in meta["universe"] if not asset.get("isDelisted"))
+        finally:
+            await http.aclose()
+        self.markets = tuple(dict.fromkeys((*self.symbols, *names)))
 
     def subscribe_frames(self) -> Sequence[bytes]:
         return [
-            orjson.dumps(
-                {"method": "subscribe",
-                 "subscription": {"type": "trades", "coin": coin}}
-            )
-            for coin in self.symbols
+            orjson.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": coin}})
+            for coin in self.markets
         ]
+
+    def keepalive_frames(self) -> Sequence[bytes]:
+        return (_PING,)
 
     def parse(self, payload: bytes) -> Sequence[Trade]:
         message = orjson.loads(payload)
         if message.get("channel") != "trades":
-            return ()                    
+            return ()
 
         data = message.get("data") or []
-        if isinstance(data, dict):        
+        if isinstance(data, dict):
             data = [data]
 
         out: list[Trade] = []
@@ -44,6 +71,7 @@ class HyperliquidTradesStream(BaseExchangeStream):
             tid = row.get("tid")
             if coin is None or tid is None:
                 continue
+            users = row.get("users") or (None, None)
             out.append(
                 Trade(
                     exchange=self.exchange,
@@ -54,6 +82,8 @@ class HyperliquidTradesStream(BaseExchangeStream):
                     amount=Decimal(str(row["sz"])),
                     side=Side.BUY if row.get("side") == "B" else Side.SELL,
                     ts=datetime.fromtimestamp(row["time"] / 1000, tz=timezone.utc),
+                    buyer=users[0].lower() if users[0] else None,
+                    seller=users[1].lower() if users[1] else None,
                 )
             )
         return out

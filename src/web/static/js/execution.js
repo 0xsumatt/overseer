@@ -21,14 +21,9 @@
   const schedules = config.fee_schedules || {};
   const holdLabels = Object.fromEntries((config.holds || []).map(([hours, text]) => [String(hours), text]));
   // A venue can charge each asset class its own rate (QFEX by class, Binance
-  // and others a separate traditional-asset schedule), so a tier's rate
-  // follows the chosen asset's class.
+  // and others a separate traditional-asset schedule), so fees follow the
+  // chosen asset's class.
   const assetClasses = Object.fromEntries((config.assets || []).map(item => [item.id, item.asset_class]));
-  const CLASS_NAMES = {crypto: 'crypto', commodity: 'commodities', index: 'indices', equity: 'equities'};
-  function tierRate(tier, assetClass = assetClasses[asset.value]) {
-    const rates = tier?.class_taker_bps || {};
-    return assetClass in rates ? rates[assetClass] : tier?.taker_bps;
-  }
   // Trade-size labels come from the template's notional_label macro, the one source.
   const sizeLabels = Object.fromEntries([...document.querySelectorAll('[data-execution-notional]')]
     .map(header => [header.dataset.executionNotional, header.querySelector('.execution-notional').textContent.trim()]));
@@ -46,11 +41,6 @@
       note: card.querySelector('[data-best-note]'), badge: card.querySelector('[data-best-badge]'),
       estimate: null, model: null, rendered: null};
   });
-  const feeChoices = Object.create(null);
-  // Token discounts are chosen per program: one HYPE stake serves Hyperliquid and trade[XYZ].
-  const programs = config.discount_programs || {};
-  const discountChoices = Object.fromEntries(Object.entries(programs).map(([id, program]) => [id, program.default_level]));
-  const discountFields = new Map();
   const rows = new Map();
   let generation = 0;
   let controller = null;
@@ -476,69 +466,10 @@
       if (view && !view.detail.contains(event.target)) closeBestDetail(view, false);
     });
   }
-  // The chosen token discount that lowers this venue's rate at its chosen
-  // tier (LIT staking counts for Lighter Premium only), or null.
-  function appliedDiscount(venueId) {
-    const link = schedules[venueId]?.discount;
-    if (!link || (link.tiers && !link.tiers.includes(feeChoices[venueId]))) return null;
-    const level = programs[link.program]?.levels.find(item => item.id === discountChoices[link.program]);
-    return level && Number(level.discount_pct) ? level : null;
-  }
-  // A tier's rate after the discount, rounded up as the venue rounds.
-  function discountedRate(venueId, rate) {
-    const level = appliedDiscount(venueId);
-    if (!level || !supplied(rate)) return rate;
-    const value = Number(rate) * (100 - Number(level.discount_pct)) / 100;
-    const unit = Number(schedules[venueId].discount.round_up_bps);
-    return unit ? Math.ceil(Number((value / unit).toFixed(6))) * unit : value;
-  }
-  function selectedFeeText(venueId, responseFee) {
-    const tier = schedules[venueId]?.tiers?.find(item => item.id === feeChoices[venueId]);
-    // A capture made with the current choices says what this market pays,
-    // trade[XYZ]'s growth mode included.
-    const captured = Boolean(responseFee) && responseFee.tier === feeChoices[venueId]
-      && (responseFee.discount?.level ?? null) === (appliedDiscount(venueId)?.id ?? null);
-    const rate = captured ? responseFee.taker_bps : tier ? discountedRate(venueId, tierRate(tier)) : responseFee?.taker_bps;
-    return supplied(rate) && Number.isFinite(Number(rate)) ? `${feeRate(rate)} fee` : 'Fee unknown';
-  }
-  // e.g. "Tier 0 (base) · HYPE staking: Gold (over 10,000 HYPE)".
+  // e.g. "Tier 0 (base) · HYPE staking: Gold (>10k HYPE)".
   function feeAssumption(fee) {
     const discount = fee?.discount ? ` · ${fee.discount.label}: ${fee.discount.level_label}` : '';
     return `${fee?.tier_label || 'Unknown'}${discount}`;
-  }
-  function tierOptionText(tier) {
-    const rate = tierRate(tier);
-    return `${tier.label} · ${supplied(rate) ? Fmt.feeBps(rate) : 'Fee unknown'}`;
-  }
-  // Tier menus and fee lines show the chosen asset's rates.
-  function syncFeeRates() {
-    for (const [venueId, row] of rows) {
-      const schedule = schedules[venueId];
-      for (const option of row.select.options) {
-        const tier = schedule?.tiers?.find(item => item.id === option.value);
-        if (tier) option.textContent = tierOptionText(tier);
-      }
-      row.select.title = row.select.selectedOptions[0]?.textContent || '';
-      row.feeRate.textContent = selectedFeeText(venueId);
-      row.venueFee.textContent = selectedFeeText(venueId);
-    }
-  }
-  // Every rate a tier publishes: one for all markets, or one per asset class,
-  // e.g. "crypto 5.0 bps · commodities, indices, equities 4.0 bps".
-  function tierRatesText(tier) {
-    const classes = tier.class_taker_bps || {};
-    if (!Object.keys(classes).length) return supplied(tier.taker_bps) ? `${Fmt.feeBps(tier.taker_bps)} taker` : UNKNOWN;
-    const groups = new Map();
-    const add = (rate, name) => {
-      const key = supplied(rate) ? Fmt.feeBps(rate) : UNKNOWN;
-      groups.set(key, [...(groups.get(key) || []), name]);
-    };
-    if (supplied(tier.taker_bps)) add(tier.taker_bps, CLASS_NAMES.crypto);
-    // Class order, not key order: the page config arrives with sorted keys.
-    for (const assetClass of Object.keys(CLASS_NAMES)) {
-      if (assetClass in classes) add(classes[assetClass], CLASS_NAMES[assetClass]);
-    }
-    return `${[...groups].map(([rate, names]) => `${names.join(', ')} ${rate}`).join(' · ')} taker`;
   }
   // Line 1: the venue's dot and display name, its product name the tooltip.
   // Line 2: fee and quote age, with [details] on the right. A hold's funding
@@ -569,7 +500,7 @@
     const bookBody = node('div', null, 'execution-book-body');
     bookDetails.append(bookBody);
     bookDetails.hidden = true;
-    const venueFee = node('span', selectedFeeText(venueId), 'execution-fee-rate');
+    const venueFee = node('span', fees.rateText(venueId), 'execution-fee-rate');
     const funding = node('div', null, 'execution-row-funding');
     funding.hidden = true;
     const meta = node('div', null, 'venue-meta');
@@ -577,37 +508,6 @@
     stats.append(venueFee, age);
     meta.append(stats, bookDetails);
     venueCell.append(heading, state, meta, funding);
-    const feeControl = node('label', null, 'field execution-fee-control');
-    feeControl.append(node('span', schedule?.label || venueId, 'field-label'));
-    const shell = node('span', null, 'select-shell');
-    const select = node('select', null, 'select select-polished execution-fee-select');
-    select.dataset.feeVenue = venueId;
-    select.setAttribute('aria-label', `${schedule?.label || venueId} native VIP or account type`);
-    for (const tier of schedule?.tiers || []) {
-      const option = node('option', tierOptionText(tier));
-      option.value = tier.id;
-      select.append(option);
-    }
-    if (schedule) {
-      feeChoices[venueId] = schedule.default_tier;
-      select.value = feeChoices[venueId];
-      select.addEventListener('change', () => {
-        feeChoices[venueId] = select.value;
-        row.feeRate.textContent = selectedFeeText(venueId);
-        row.venueFee.textContent = selectedFeeText(venueId);
-        select.title = select.selectedOptions[0]?.textContent || '';
-        capture();
-        loadHistory();
-      });
-    } else {
-      select.append(node('option', 'Public fee unavailable'));
-      select.disabled = true;
-    }
-    shell.append(select);
-    const feeNote = node('div', selectedFeeText(venueId), 'execution-fee-rate');
-    feeControl.append(shell, feeNote);
-    select.title = select.selectedOptions[0]?.textContent || '';
-    $('execution-fee-controls').append(feeControl);
     const cells = notionals.map(notional => {
       const cell = node('td', null, 'num execution-price-cell');
       cell.dataset.notional = notional;
@@ -615,77 +515,9 @@
     });
     tr.append(venueCell, ...cells);
     tbody.append(tr);
-    const row = {tr, name, named: false, identity, age, state, bookSummary, bookDetails, bookBody, select, feeControl, feeRate: feeNote, venueFee, funding, cells, venue: null, prices: [], stale: false};
+    const row = {tr, name, named: false, identity, age, state, bookSummary, bookDetails, bookBody, venueFee, funding, cells, venue: null, prices: [], stale: false};
     rows.set(venueId, row);
     return row;
-  }
-  function populateFeeSources() {
-    const container = $('execution-fee-sources');
-    for (const [venueId, schedule] of Object.entries(schedules)) {
-      const details = node('details', null, 'disclosure execution-fee-source');
-      details.dataset.venue = venueId;
-      details.append(node('summary', `${schedule.label} · checked ${schedule.checked_at || 'date unavailable'}`));
-      const body = node('div', null, 'disclosure-body');
-      body.append(sourceLink(schedule.source_url, 'Official fee schedule'));
-      const list = node('ul', null, 'execution-fee-notes');
-      for (const note of schedule.notes || []) list.append(node('li', note));
-      body.append(list);
-      const tiers = node('ul', null, 'execution-fee-notes');
-      for (const tier of schedule.tiers || []) {
-        tiers.append(node('li', `${tier.label}: ${tierRatesText(tier)}${tier.id === schedule.default_tier ? ' · default' : ''}`));
-      }
-      body.append(tiers);
-      details.append(body);
-      container.append(details);
-    }
-    for (const program of Object.values(programs)) {
-      const details = node('details', null, 'disclosure execution-fee-source');
-      details.append(node('summary', `${program.label} · checked ${program.checked_at || 'date unavailable'}`));
-      const body = node('div', null, 'disclosure-body');
-      body.append(sourceLink(program.source_url, 'Official discount terms'));
-      const list = node('ul', null, 'execution-fee-notes');
-      for (const note of program.notes || []) list.append(node('li', note));
-      body.append(list);
-      const levels = node('ul', null, 'execution-fee-notes');
-      for (const level of program.levels) {
-        levels.append(node('li', `${discountOptionText(level)}${level.id === program.default_level ? ' · default' : ''}`));
-      }
-      body.append(levels);
-      details.append(body);
-      container.append(details);
-    }
-  }
-  function discountOptionText(level) {
-    return Number(level.discount_pct) ? `${level.label} · ${level.discount_pct}% off` : level.label;
-  }
-  // One menu per token discount, below the venue tiers; it lowers every rate
-  // it applies to, so fee lines, the comparison and the history follow it.
-  function buildDiscountControls() {
-    for (const [programId, program] of Object.entries(programs)) {
-      const field = node('label', null, 'field execution-fee-control');
-      field.append(node('span', program.label, 'field-label'));
-      const shell = node('span', null, 'select-shell');
-      const select = node('select', null, 'select select-polished execution-fee-select');
-      select.setAttribute('aria-label', `${program.label} discount`);
-      for (const level of program.levels) {
-        const option = node('option', discountOptionText(level));
-        option.value = level.id;
-        select.append(option);
-      }
-      select.value = discountChoices[programId];
-      select.title = select.selectedOptions[0]?.textContent || '';
-      select.addEventListener('change', () => {
-        discountChoices[programId] = select.value;
-        select.title = select.selectedOptions[0]?.textContent || '';
-        syncFeeRates();
-        capture();
-        loadHistory();
-      });
-      shell.append(select);
-      field.append(shell, node('div', program.applies, 'execution-fee-rate'));
-      $('execution-discount-controls').append(field);
-      discountFields.set(programId, field);
-    }
   }
   function ageSeconds(venue) {
     const timestamp = Date.parse(venue.captured_at);
@@ -765,7 +597,7 @@
     });
   }
   function comparisonKey() {
-    return JSON.stringify([asset.value, trade.value, hold.value, feeChoices, discountChoices]);
+    return JSON.stringify([asset.value, trade.value, hold.value, fees.tiers, fees.discounts]);
   }
   function setCardState(view, state) {
     view.card.dataset.state = state;
@@ -859,15 +691,6 @@
       setText($('execution-price-heading'), `${buying ? 'Buy' : 'Sell'} price per ${asset.value || 'unit'} in USD after taker fees${funded}`);
       setText($('execution-cost-legend'), `Beneath: ${held ? 'cost' : 'one-way cost'} in bps (taker fee + book slippage${held ? ' + funding' : ''})`);
     }
-    let custom = 0;
-    for (const [venueId, row] of rows) {
-      if (!row.tr.hidden && feeChoices[venueId] !== schedules[venueId]?.default_tier) custom++;
-    }
-    const discounts = Object.entries(discountChoices).filter(([id, level]) => level !== programs[id]?.default_level).length;
-    setText($('execution-fee-summary'), [
-      custom ? `${custom} modified ${custom === 1 ? 'tier' : 'tiers'}` : 'Base tiers',
-      discounts ? `${discounts} ${discounts === 1 ? 'discount' : 'discounts'}` : null,
-    ].filter(Boolean).join(' · '));
     const key = comparisonKey();
     bestCards.forEach((view, index) => {
       if (snapshot) {
@@ -1151,8 +974,8 @@
       row.bookSummary.setAttribute('aria-label', `${labelFor(venue.identity)} quote and availability details`);
       row.identity.classList.remove('text-faint');
       row.identity.style.color = colorFor(venue.identity);
-      row.feeRate.textContent = selectedFeeText(venue.venue, venue.fee);
-      row.venueFee.textContent = selectedFeeText(venue.venue, venue.fee);
+      fees.setCaptured(venue.venue, venue.fee);
+      row.venueFee.textContent = fees.rateText(venue.venue);
       row.funding.hidden = !venue.funding;
       if (venue.funding) {
         // The hold's cost, on its own line; the rate it comes from is in the tooltip.
@@ -1164,14 +987,8 @@
       row.cells.forEach((cell, index) => renderPrice(cell, row.prices[index], venue));
       updateRowAge(row);
     }
-    for (const [venueId, row] of rows) {
-      row.tr.hidden = !visible.has(venueId);
-      row.feeControl.hidden = row.tr.hidden;
-    }
-    // A discount menu shows while a venue it serves lists this asset.
-    for (const [programId, field] of discountFields) {
-      field.hidden = ![...visible].some(venueId => schedules[venueId]?.discount?.program === programId);
-    }
+    for (const [venueId, row] of rows) row.tr.hidden = !visible.has(venueId);
+    fees.setVisible(visible);
     sortRows();
     if (!data.venues.length) {
       const empty = node('tr', null, 'execution-empty-row');
@@ -1215,7 +1032,7 @@
       row.age.removeAttribute('title');
       row.state.hidden = true;
       row.state.removeAttribute('title');
-      row.venueFee.textContent = selectedFeeText(row.tr.dataset.venue);
+      row.venueFee.textContent = fees.rateText(row.tr.dataset.venue);
       row.funding.hidden = true;
       row.bookDetails.hidden = true;
       for (const cell of row.cells) {
@@ -1347,7 +1164,7 @@
     controller = new AbortController();
     const signal = controller.signal;
     const request = {asset: asset.value, side: trade.value, hold_hours: Number(hold.value),
-      fees: {...feeChoices}, discounts: {...discountChoices}};
+      fees: {...fees.tiers}, discounts: {...fees.discounts}};
     try {
       const response = await fetch(config.endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
@@ -1399,16 +1216,6 @@
       ['Gap', 'num', `Median extra cost versus the cheapest venue, in bps, when this venue was not cheapest${roundTrip ? ', for the whole round trip' : ''}.`, 'bps'],
       ['Quoted', 'num', `Share of captures with a complete, fresh quote at this size${roundTrip ? ' on both sides' : ''}.`],
     ];
-  }
-  function historyFees() {
-    return Object.entries(feeChoices)
-      .filter(([venue, tier]) => tier !== schedules[venue]?.default_tier)
-      .map(([venue, tier]) => `${venue}:${tier}`).join(',');
-  }
-  function historyDiscounts() {
-    return Object.entries(discountChoices)
-      .filter(([program, level]) => level !== programs[program]?.default_level)
-      .map(([program, level]) => `${program}:${level}`).join(',');
   }
   function showHistoryEmpty(text) {
     historyGrid.replaceChildren();
@@ -1517,10 +1324,9 @@
       return;
     }
     const params = new URLSearchParams({asset: chosen, side: isRoundTrip(trade.value) ? 'round_trip' : trade.value, days: String(historyDays)});
-    const fees = historyFees();
-    if (fees) params.set('fees', fees);
-    const discounts = historyDiscounts();
-    if (discounts) params.set('discounts', discounts);
+    for (const [name, value] of Object.entries(fees.query())) {
+      if (value) params.set(name, value);
+    }
     historyGrid.setAttribute('aria-busy', 'true');
     try {
       const data = await Overseer.requestJSON(`${history.endpoint}?${params}`);
@@ -1544,9 +1350,17 @@
   bindPriceTooltip();
   bindBestDetails();
   tbody.replaceChildren();
+  // Every row's fee line follows the fee settings; a change recaptures.
+  const syncVenueFees = () => {
+    for (const [venueId, row] of rows) row.venueFee.textContent = fees.rateText(venueId);
+  };
+  const fees = FeeSettings.create({
+    container: $('execution-fee-controls'), summary: $('execution-fee-summary'), reset: $('execution-fee-reset'),
+    schedules, programs: config.discount_programs || {}, identities: config.venue_identities || {},
+    onChange: () => { syncVenueFees(); capture(); loadHistory(); },
+  });
+  fees.setClasses([assetClasses[asset.value]]);
   for (const venueId of Object.keys(schedules)) buildRow(venueId);
-  populateFeeSources();
-  buildDiscountControls();
   // Phones fold the toolbar behind one line, e.g. "BTC · buy · hold 24h".
   const syncFilters = Overseer.filtersFold(document.getElementById('execution-filters'), () => [
     asset.value,
@@ -1554,7 +1368,7 @@
     Number(hold.value) ? `hold ${holdLabels[hold.value] || `${hold.value}h`}` : null,
   ].filter(Boolean).join(' · '));
   // Fee labels first, so the capture they trigger is shown at the new rates.
-  asset.addEventListener('change', syncFeeRates);
+  asset.addEventListener('change', () => { fees.setClasses([assetClasses[asset.value]]); syncVenueFees(); });
   for (const control of [asset, trade, hold]) {
     control.addEventListener('change', () => { syncFilters(); capture(); loadHistory(); });
   }

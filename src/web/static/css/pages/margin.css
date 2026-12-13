@@ -5,8 +5,6 @@
   .margin-number-wide { @apply w-36; }
   .margin-pair-help { @apply self-center; }
 
-  .margin-fee-controls { @apply grid gap-3 sm:grid-cols-2 lg:grid-cols-4; }
-
   /* Fixed layout with each column sized for its longest unbreakable header
      word ("Maintenance"): 57.75rem in all, inside the 976px card at 1024px.
      A narrower card scrolls the table rather than clip a column. */

@@ -147,10 +147,75 @@ _WIDE_FUNDING.extend([
     ("phoenix", "CRCL", 1, 18.5, 100_000),
 ])
 
-MOCK_FILLS = {
-    "0x1b7e1a1e8f6a2c9d4e5f60718293a4b5c6d7e8f9": "hlp",
-    "281474976710654": "llp",
+# Two addresses share a label, so pages must show them as one wallet.
+MOCK_WALLETS = [
+    {"venue": "hyperliquid", "address": "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00", "label": "Wintermute"},
+    {"venue": "hyperliquid", "address": "0x6355f7cf36b24044cd5b089a845113327d0ee58e", "label": "Flow Traders"},
+    {"venue": "hyperliquid", "address": "0x0c4926daf1250b8da7b9fc339f304d923b94d346", "label": "Flow Traders"},
+    {"venue": "lighter", "address": "281474976710654", "label": "LLP"},
+]
+_MOCK_VENUE = {w["address"]: w["venue"] for w in MOCK_WALLETS}
+# Markets each venue's tracked wallets trade in the mock.
+_MOCK_WALLET_MARKETS = {
+    "hyperliquid": ("BTC", "ETH", "SOL", "HYPE", "xyz:NVDA"),
+    "lighter": ("BTC", "ETH", "XAU"),
 }
+# Untracked counterparties for the large-trade feed.
+_MOCK_HL_ACCOUNTS = [
+    "0x5b5d51203a0f9079f8aeb098a6523a13f298c060", "0x7fdafde5cfb5465924316eced2d3715494c517d1",
+    "0x2ea18c23f72a4b6172c55b411823cdc5bfa39ad6", "0x8cc94dc843e1ea7a19805e0cca43001123512b6a",
+]
+_MOCK_LIGHTER_ACCOUNTS = ["48213", "102944", "7731", "281474976710654"]
+# (exchange, symbol, base price) for mock large trades; xyz: symbols are HIP-3 TradeXYZ.
+_LARGE_TRADE_MARKETS = [
+    ("hyperliquid", "BTC", _BASES["BTC"]), ("hyperliquid", "ETH", _BASES["ETH"]),
+    ("hyperliquid", "SOL", _BASES["SOL"]), ("hyperliquid", "HYPE", _BASES["HYPE"]),
+    ("hyperliquid", "xyz:NVDA", 154.0), ("hyperliquid", "xyz:GOLD", 3_870.0),
+    ("hyperliquid", "kPEPE", 0.0182),
+    ("lighter", "BTC", _BASES["BTC"]), ("lighter", "ETH", _BASES["ETH"]), ("lighter", "XAU", 3_870.0),
+]
+# Per tracked label: fills an hour, average fill notional and the usual share
+# of filled notional that takes liquidity, near what the live wallets showed
+# (Wintermute mostly makes, Flow Traders' addresses take, LLP only makes).
+_MOCK_PROFILE = {
+    "Wintermute": (3_600, 1_900.0, 0.18),
+    "Flow Traders": (60, 800.0, 0.96),
+    "LLP": (3_500, 2_050.0, 0.01),
+}
+_MOCK_LABEL = {w["address"]: w["label"] for w in MOCK_WALLETS}
+# Wintermute takes far more over the last hour, so the page shows a shift.
+_MOCK_SHIFTED = ("Wintermute", 0.45)
+_MOCK_FILL_PRICES = {symbol: base for _, symbol, base in _LARGE_TRADE_MARKETS}
+
+
+def _mock_taker_share(address: str, ts: float, shifted_from: float) -> float:
+    label = _MOCK_LABEL[address]
+    if label == _MOCK_SHIFTED[0] and ts >= shifted_from:
+        return _MOCK_SHIFTED[1]
+    return _MOCK_PROFILE[label][2]
+
+
+def _mock_fill(address: str, slot: int, shifted_from: float) -> dict | None:
+    """The fill a tracked address makes in a 3-second slot, if any: kept at its
+    hourly rate, sized with a long tail."""
+    fills_per_hour, _, _ = _MOCK_PROFILE[_MOCK_LABEL[address]]
+    if (_u(f"fill:{address}:keep", slot) + 1) / 2 >= fills_per_hour / 1_200:
+        return None
+    venue = _MOCK_VENUE[address]
+    symbol = _pick(f"fill:{address}:market", slot, list(_MOCK_WALLET_MARKETS[venue]))
+    notional = 150 * 10 ** (3.7 * ((_u(f"fill:{address}:size", slot) + 1) / 2) ** 6)
+    price = Decimal(f"{_MOCK_FILL_PRICES[symbol] * (1 + 0.002 * _u(f'fill:{symbol}:px', slot)):.6g}")
+    amount = Decimal(f"{notional / float(price):.6g}")
+    ts = slot * 3 + 3 * (_u(f"fill:{address}:at", slot) + 1) / 2
+    taker = (_u(f"fill:{address}:role", slot) + 1) / 2 < _mock_taker_share(address, ts, shifted_from)
+    return {
+        "ts": datetime.fromtimestamp(ts, tz=UTC), "wallet": address, "exchange": venue,
+        "market_type": "perp", "symbol": symbol, "trade_id": f"{slot}{_MOCK_LABEL[address][:2]}",
+        "side": "buy" if _u(f"fill:{address}:side", slot) > 0 else "sell", "maker": not taker,
+        "price": price, "amount": amount, "notional": price * amount,
+    }
+
+
 _VENUES = [
     # venue_id        exchange       market_type  symbol pattern      funding_h
     ("binance_spot",  "binance",     "spot", "{a}/USDT", None),
@@ -170,6 +235,11 @@ def _u(seed: str, i: int) -> float:
     """Deterministic uniform in [-1, 1) from (seed, index)."""
     h = hashlib.blake2b(f"{seed}:{i}".encode(), digest_size=8).digest()
     return int.from_bytes(h, "big") / 2**63 - 1.0
+
+
+def _pick(seed: str, i: int, options: list):
+    """Deterministic choice from options by (seed, index)."""
+    return options[int((_u(seed, i) + 1) / 2 * len(options))]
 
 
 def _px(seed: str, base: float, i: int) -> float:
@@ -509,8 +579,6 @@ class MockStorage:
                 job(f"funding:{venue}:{symbol}", fetched=1, new=0, ago_s=420)
         for venue in ("binance_perp", "bybit_perp", "hyperliquid", "lighter", "extended"):
             job(f"liquidity:{venue}", fetched=5, new=5, ago_s=110)
-        job("fills:hyperliquid:hlp", fetched=87, new=81, ago_s=25)
-        job("fills:lighter:llp", fetched=100, new=96, ago_s=25)
         # two representative failures so the red path is visible
         for r in rows:
             if r["job_id"] == "ohlcv:extended:AAVE-USD:1m":
@@ -782,31 +850,23 @@ class MockStorage:
                     })
         return out
 
-    def fills_pulse(self) -> list[Row]:
-        now = datetime.now(UTC)
-        addr = list(MOCK_FILLS)
-        return [
-            {"wallet_address": addr[0], "fills_24h": 4218, "buys": 2190, "sells": 2028,
-             "last_ts": now - timedelta(seconds=18)},
-            {"wallet_address": addr[1], "fills_24h": 11804, "buys": 5710, "sells": 6094,
-             "last_ts": now - timedelta(seconds=6)},
-        ]
-
     def ingest_freshness(self) -> Row | None:
         now = datetime.now(UTC)
         return {"last_ts": now - timedelta(seconds=70), "age_seconds": 70.0}
 
     def wallet_flows(self, symbol: str, addresses: list[str], since) -> list[Row]:
-        base = _BASES.get(symbol, 100.0)
+        base = _HISTORY_BASES.get(symbol.split(":")[-1], 100.0)
         start = int(since.timestamp() // 300) * 300
         end = int(datetime.now(UTC).timestamp() // 300) * 300
         out: list[Row] = []
         for addr in addresses:
+            if symbol not in _MOCK_WALLET_MARKETS.get(_MOCK_VENUE.get(addr), ()):
+                continue
             for i, t in enumerate(range(start, end, 300)):
                 if _u(f"{addr}:{symbol}:gap", i) > 0.6:
                     continue                     # quiet bucket — no row, as live
                 out.append({
-                    "wallet_address": addr,
+                    "wallet": addr,
                     "bucket": datetime.fromtimestamp(t, tz=UTC),
                     "net": Decimal(f"{250_000 / base * _u(f'{addr}:{symbol}:flow', i):.4f}"),
                 })
@@ -814,10 +874,10 @@ class MockStorage:
         return out
 
     def wallet_volume_24h(self, addresses: list[str]) -> list[Row]:
-        return [{"wallet_address": a,
-                 "notional": Decimal("184000000") if a.startswith("0x") else Decimal("96000000"),
-                 "fills": 4218 if a.startswith("0x") else 11804}
-                for a in addresses]
+        return [{"wallet": a,
+                 "notional": Decimal(f"{60_000_000 + 130_000_000 * (_u(f'{a}:volume', 0) + 1) / 2:.0f}"),
+                 "fills": 2_000 + int(9_000 * (_u(f"{a}:fills", 0) + 1) / 2)}
+                for a in addresses if a in _MOCK_VENUE]
 
     def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:
         # same numbers as venue_volume()'s mock latest, keyed the way the real
@@ -829,15 +889,136 @@ class MockStorage:
     def wallet_fills(self, addresses: list[str], since: datetime) -> list[Row]:
         out = []
         for address in addresses:
-            for i, (sym, mt) in enumerate([("BTC", "perp"), ("ETH", "perp"), ("SOL", "perp")]):
+            venue = _MOCK_VENUE.get(address)
+            for i, sym in enumerate(_MOCK_WALLET_MARKETS.get(venue, ())):
                 for side in ("buy", "sell"):
                     out.append({
-                        "wallet_address": address, "symbol": sym, "market_type": mt, "side": side,
-                        "fills": 400 - i * 90 + (25 if side == "buy" else 0),
-                        "total_amount": Decimal(f"{120.5 - i * 30:.2f}"),
+                        "wallet": address, "exchange": venue, "symbol": sym, "market_type": "perp",
+                        "side": side,
+                        "fills": int(400 - i * 80 + 60 * _u(f"{address}:{sym}:{side}", 0)),
+                        "total_amount": Decimal(f"{(120.5 - i * 25) * (1.2 + _u(f'{address}:{sym}', 0)):.4f}"),
                     })
         out.sort(key=lambda r: r["fills"], reverse=True)
         return out
+
+    def large_trades(self, since: datetime, limit: int) -> list[Row]:
+        """One candidate trade per 3-minute slot, about two in three kept;
+        roughly one in three names a tracked account."""
+        step = 180
+        now = datetime.now(UTC)
+        tracked_hl = [w["address"] for w in MOCK_WALLETS if w["venue"] == "hyperliquid"]
+        out: list[Row] = []
+        for slot in range(int(now.timestamp() // step), int(since.timestamp() // step) - 1, -1):
+            ts = datetime.fromtimestamp(slot * step + int(60 * (_u("lt:offset", slot) + 1)), tz=UTC)
+            if ts > now or ts < since or _u("lt:keep", slot) > 0.35:
+                continue
+            exchange, symbol, base = _pick("lt:market", slot, _LARGE_TRADE_MARKETS)
+            pool = _MOCK_LIGHTER_ACCOUNTS if exchange == "lighter" else _MOCK_HL_ACCOUNTS
+            first = pool.index(_pick("lt:acct", slot, pool))
+            accounts = [pool[first], pool[(first + 1 + int(_u("lt:other", slot) > 0)) % len(pool)]]
+            if exchange == "hyperliquid" and _u("lt:tracked", slot) > 0.35:
+                accounts[int(_u("lt:which", slot) > 0)] = _pick("lt:tracked_pick", slot, tracked_hl)
+            price = Decimal(f"{base * (1 + 0.01 * _u('lt:px', slot)):.6g}")
+            amount = Decimal(f"{100_000 * math.exp(3.5 * (_u('lt:size', slot) + 1) / 2) / float(price):.6g}")
+            out.append({
+                "ts": ts, "exchange": exchange, "market_type": "perp", "symbol": symbol,
+                "side": "buy" if _u("lt:side", slot) > 0 else "sell",
+                "price": price, "amount": amount, "notional": price * amount,
+                "buyer": accounts[0], "seller": accounts[1],
+            })
+            if len(out) >= limit:
+                break
+        return out
+
+    def wallet_feed(self, addresses: list[str], since: datetime, min_notional: float,
+                    limit: int) -> list[Row]:
+        """Each address's fills, newest first, a 3-second slot at a time."""
+        now = datetime.now(UTC)
+        shifted_from = now.timestamp() - 3_600
+        out: list[Row] = []
+        for slot in range(int(now.timestamp() // 3), int(since.timestamp() // 3) - 1, -1):
+            for address in addresses:
+                fill = _mock_fill(address, slot, shifted_from) if address in _MOCK_LABEL else None
+                if fill and since <= fill["ts"] <= now and fill["notional"] >= Decimal(str(min_notional)):
+                    out.append(fill)
+            if len(out) >= limit:
+                break
+        out.sort(key=lambda r: (r["ts"], r["trade_id"]), reverse=True)
+        return out[:limit]
+
+    def wallet_taker_mix(self, addresses: list[str], since: datetime) -> list[Row]:
+        """15-minute buckets at each address's rate and usual taker share;
+        Wintermute's last hour takes far more."""
+        now = datetime.now(UTC).timestamp()
+        shifted_from = (int(now) // 900 - 3) * 900
+        out: list[Row] = []
+        for address in addresses:
+            if address not in _MOCK_LABEL:
+                continue
+            fills_per_hour, average, _ = _MOCK_PROFILE[_MOCK_LABEL[address]]
+            for start in range(int(since.timestamp()) // 900 * 900, int(now) + 1, 900):
+                i = start // 900
+                fills = int(fills_per_hour / 4 * (1 + 0.3 * _u(f"mix:{address}:fills", i)))
+                notional = fills * average * (1 + 0.2 * _u(f"mix:{address}:size", i))
+                share = _mock_taker_share(address, start, shifted_from) + 0.04 * _u(f"mix:{address}:share", i)
+                out.append({
+                    "wallet": address, "bucket": datetime.fromtimestamp(start, tz=UTC), "fills": fills,
+                    "notional": Decimal(f"{notional:.2f}"),
+                    "taker_notional": Decimal(f"{notional * min(max(share, 0.0), 1.0):.2f}"),
+                })
+        out.sort(key=lambda r: r["bucket"])
+        return out
+
+    def wallet_taking(self, addresses: list[str], since: datetime) -> list[Row]:
+        """Notional taken since `since`, mostly in each wallet's first market;
+        the shifted wallet mostly sells."""
+        now = datetime.now(UTC)
+        hours = max((now - since).total_seconds() / 3_600, 0.0)
+        out: list[Row] = []
+        for address in addresses:
+            if address not in _MOCK_LABEL:
+                continue
+            label = _MOCK_LABEL[address]
+            fills_per_hour, average, _ = _MOCK_PROFILE[label]
+            taken = fills_per_hour * average * _mock_taker_share(address, now.timestamp(), 0) * hours
+            markets = _MOCK_WALLET_MARKETS[_MOCK_VENUE[address]]
+            weights = [0.5 ** i * (1.2 + _u(f"take:{address}:{m}", 0)) for i, m in enumerate(markets)]
+            for market, weight in zip(markets, weights):
+                part = taken * weight / sum(weights)
+                sold = 0.8 if label == _MOCK_SHIFTED[0] else (_u(f"take:{address}:{market}:side", 0) + 1) / 2
+                for side, fraction in (("buy", 1 - sold), ("sell", sold)):
+                    if part * fraction >= 1:
+                        out.append({"wallet": address, "exchange": _MOCK_VENUE[address], "symbol": market,
+                                    "side": side, "notional": Decimal(f"{part * fraction:.2f}")})
+        return out
+
+    def large_trade_accounts(self, since: datetime, limit: int) -> list[Row]:
+        """The ranking large_trade_accounts' SQL builds, from this mock's large trades."""
+        markets: dict[tuple, dict] = {}
+        for t in self.large_trades(since, 1_000_000):
+            for account, bought in ((t["buyer"], True), (t["seller"], False)):
+                if account is None:
+                    continue
+                m = markets.setdefault((t["exchange"], account, t["symbol"]), {
+                    "trades": 0, "notional": Decimal(0), "bought": Decimal(0),
+                    "taker_notional": Decimal(0), "last_ts": t["ts"]})
+                m["trades"] += 1
+                m["notional"] += t["notional"]
+                m["bought"] += t["notional"] if bought else 0
+                m["taker_notional"] += t["notional"] if (t["side"] == "buy") == bought else 0
+                m["last_ts"] = max(m["last_ts"], t["ts"])
+        accounts: dict[tuple, Row] = {}
+        for (exchange, account, symbol), m in sorted(markets.items(), key=lambda kv: kv[1]["notional"],
+                                                     reverse=True):
+            a = accounts.setdefault((exchange, account), {
+                "exchange": exchange, "account": account, "trades": 0, "notional": Decimal(0),
+                "bought": Decimal(0), "taker_notional": Decimal(0), "last_ts": m["last_ts"], "markets": []})
+            for key in ("trades", "notional", "bought", "taker_notional"):
+                a[key] += m[key]
+            a["last_ts"] = max(a["last_ts"], m["last_ts"])
+            if len(a["markets"]) < 3:
+                a["markets"].append(symbol)
+        return sorted(accounts.values(), key=lambda a: (-a["notional"], a["account"]))[:limit]
 
     def execution_samples(self, asset: str, sides: list[str], since: datetime) -> list[Row]:
         """Five-minute pre-fee samples, as though collection began nine days ago."""

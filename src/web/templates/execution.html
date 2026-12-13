@@ -71,17 +71,11 @@
   <details id="execution-fee-settings" class="disclosure mb-6">
     <summary>Fees &amp; VIP tiers <span id="execution-fee-summary" class="section-count">Base tiers</span></summary>
     <div class="disclosure-body">
-      <p>Prices include each venue's base taker fee. Choose your tier to compare after-fee prices; eligibility is not verified and choices are not saved. Some venues charge commodities, indices or equities their own rates, and each menu shows the rate for the chosen asset. Schedules are public, static estimates checked on the dates shown, not a live account lookup.</p>
-      <div id="execution-fee-controls" class="execution-fee-controls"></div>
-      <div class="execution-fee-sources">
-        <h3 class="field-label">Token discounts</h3>
-        <p>Staking a venue's token, or paying fees in it, takes a share off the rate of whichever tier you choose. Each fee line shows the rate after it.</p>
-        <div id="execution-discount-controls" class="execution-fee-controls"></div>
+      <div class="fee-intro">
+        <p>Your tier and any token discount at each venue; every price and ranking here uses them. Rates are copied from each venue's public schedule, not read from your account, and choices are not saved. Venues change fees, so check the venue's own page, linked on its row, before relying on a rate.</p>
+        <button type="button" id="execution-fee-reset" class="bracket-btn" hidden>reset</button>
       </div>
-      <div id="execution-fee-disclosure" class="execution-fee-sources">
-        <h3 class="field-label">Official schedules</h3>
-        <div id="execution-fee-sources"></div>
-      </div>
+      <div id="execution-fee-controls" class="table-card overflow-x-auto scroll-thin" role="region" aria-label="Fee tiers and token discounts by venue, horizontally scrollable" tabindex="0"></div>
     </div>
   </details>
 
@@ -157,5 +151,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/venues.js') }}"></script>
+<script src="{{ url_for('static', filename='js/fees.js') }}"></script>
 <script src="{{ url_for('static', filename='js/execution.js') }}" defer></script>
 {% endblock %}

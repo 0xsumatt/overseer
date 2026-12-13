@@ -23,14 +23,22 @@ from core.execution_history import (
 )
 from core.positions import asset_id
 from data_collection.exchanges.registry import REGISTRY
+from web import maker_taker
 from web.volatility import rolling_volatility
 
 bp = Blueprint("api", __name__, url_prefix="/api")
 
 
+# Cached longer than the default, and served from cache even to a no-cache
+# request: the account ranking is the wallets page's heaviest read and only
+# changes meaningfully over hours.
+LONG_CACHE_SECONDS = {"api.large_trade_accounts": 3600}
+
+
 def _force_refresh() -> bool:
-    """A no-cache request must reach storage, then replace the cached response."""
-    return request.cache_control.no_cache
+    """A no-cache request must reach storage, then replace the cached response,
+    except on the endpoints in LONG_CACHE_SECONDS."""
+    return request.cache_control.no_cache and request.endpoint not in LONG_CACHE_SECONDS
 
 
 @bp.before_request
@@ -46,7 +54,8 @@ def _cache_successful_response(response: Response) -> Response:
     if request.method != "GET" or response.headers.get("X-Overseer-Cache") == "HIT":
         return response
     key = f"{request.endpoint}:{request.full_path}"
-    return current_app.extensions["response_cache"].put(key, response)
+    return current_app.extensions["response_cache"].put(
+        key, response, ttl_seconds=LONG_CACHE_SECONDS.get(request.endpoint))
 
 
 def _store():
@@ -325,17 +334,6 @@ def venue_volume():
                     "total": f(r["total"])} for r in data["series"]],
     })
 
-@bp.get("/fills-pulse")
-def fills_pulse():
-    labels = current_app.extensions.get("fills_labels", {})
-    rows = _store().fills_pulse()
-    return jsonify([
-        {"label": labels.get(r["wallet_address"], r["wallet_address"][:10] + "…"),
-         "fills_24h": r["fills_24h"], "buys": r["buys"], "sells": r["sells"],
-         "last_ts": r["last_ts"].isoformat()}
-        for r in rows
-    ])
-
 @bp.get("/funding-history")
 def funding_history():
     exchange = request.args.get("exchange", "")
@@ -521,47 +519,260 @@ def freshness():
 def wallet_share():
     """Each tracked wallet's 24h fill notional vs its venue's 24h volume
     (the venue_volume daily sweep — the WHOLE venue, not just tracked symbols)
-    — feeds the share meters on the wallets page."""
+    — feeds the share meters on the wallets page. Addresses sharing a label
+    are summed into one wallet."""
     wallets = current_app.extensions.get("tracked_wallets", [])
     if not wallets:
         return jsonify([])
     store = _store()
-    wal = {r["wallet_address"]: r
-           for r in store.wallet_volume_24h([w["address"] for w in wallets])}
+    wal = {r["wallet"]: r for r in store.wallet_volume_24h([w["address"] for w in wallets])}
     ven = {ex: float(v) for ex, v in
-           store.venue_volume_latest([w["venue"] for w in wallets]).items()}
-    out = []
+           store.venue_volume_latest(sorted({w["venue"] for w in wallets})).items()}
+    groups: dict[tuple[str, str], dict] = {}
     for w in wallets:
+        group = groups.setdefault((w["label"], w["venue"]), {
+            "label": w["label"], "venue": w["venue"], "addresses": 0,
+            "fills_24h": 0, "wallet_notional_24h": 0.0,
+        })
         row = wal.get(w["address"])
-        wallet_notional = float(row["notional"]) if row else 0.0
-        venue_notional = ven.get(w["venue"])
+        group["addresses"] += 1
+        if row:
+            group["fills_24h"] += row["fills"]
+            group["wallet_notional_24h"] += float(row["notional"])
+    out = []
+    for group in groups.values():
+        venue_notional = ven.get(group["venue"])
         out.append({
-            "label": w["label"], "venue": w["venue"],
-            "fills_24h": row["fills"] if row else 0,
-            "wallet_notional_24h": wallet_notional,
+            **group,
             "venue_notional_24h": venue_notional,
-            "share_pct": (wallet_notional / venue_notional * 100)
-                         if venue_notional else None,
+            "share_pct": group["wallet_notional_24h"] / venue_notional * 100 if venue_notional else None,
         })
     return jsonify(out)
 
 
 @bp.get("/wallet-flows")
 def wallet_flows():
-    """Per-wallet 5m net flow for one symbol, keyed by wallet label — the
-    wallets page cumulates into position-drift lines."""
+    """Per-wallet 5m net flow for one symbol, keyed by wallet label (its
+    addresses summed) — the wallets page cumulates into position-drift lines."""
     symbol = request.args.get("symbol", "")
     hours = min(float(request.args.get("hours", 48)), 24 * 14)
     wallets = current_app.extensions.get("tracked_wallets", [])
     labels = {w["address"]: w["label"] for w in wallets}
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     rows = _store().wallet_flows(symbol, list(labels), since) if wallets else []
-    out: dict[str, list] = {label: [] for label in labels.values()}
+    buckets: dict[str, dict[int, float]] = {label: {} for label in labels.values()}
     for r in rows:
-        label = labels.get(r["wallet_address"], r["wallet_address"])
-        out.setdefault(label, []).append(
-            {"time": int(r["bucket"].timestamp()), "net": float(r["net"])})
-    return jsonify(out)
+        series = buckets.setdefault(labels.get(r["wallet"], r["wallet"]), {})
+        time = int(r["bucket"].timestamp())
+        series[time] = series.get(time, 0.0) + float(r["net"])
+    return jsonify({label: [{"time": time, "net": net} for time, net in sorted(series.items())]
+                    for label, series in buckets.items()})
+
+
+# Fill history and the asset list's counts cover the longest flow-chart window,
+# read at most once an hour: they change little within one, and the live fills
+# feed covers the last minutes.
+FILL_HISTORY_DAYS = 7
+FILL_ROLLUP_TTL_SECONDS = 3600
+
+
+def fill_rollup(wallets: list[dict]) -> tuple[datetime, list]:
+    """The tracked wallets' fills per wallet, market and side over the last
+    FILL_HISTORY_DAYS days, and when they were read: at most once an hour per
+    process, shared by the fill history and the wallets page's asset list."""
+    addresses = tuple(w["address"] for w in wallets)
+
+    def read() -> tuple[datetime, list]:
+        now = datetime.now(timezone.utc)
+        since = now - timedelta(days=FILL_HISTORY_DAYS)
+        return now, _store().wallet_fills(list(addresses), since) if addresses else []
+
+    return current_app.extensions["fill_rollup"].get(addresses, read)
+
+
+def wallet_groups(wallets: list[dict]) -> dict[str, dict]:
+    """One entry per label, in config order: addresses sharing a label are one
+    wallet."""
+    groups: dict[str, dict] = {}
+    for w in wallets:
+        group = groups.setdefault(w["label"], {"label": w["label"], "venue": w["venue"], "addresses": []})
+        group["addresses"].append(w["address"])
+    return groups
+
+
+@bp.get("/wallet-fills")
+def wallet_fills():
+    """Each tracked wallet's fills and base-unit totals per market and side
+    over the last FILL_HISTORY_DAYS days, most active first, its addresses
+    summed: the wallets page's fill history. Read at most hourly
+    (fill_rollup); `as_of` says when."""
+    wallets = current_app.extensions.get("tracked_wallets", [])
+    as_of, rows = fill_rollup(wallets)
+    label_of = {w["address"]: w["label"] for w in wallets}
+    totals: dict[str, dict[tuple, dict]] = {label: {} for label in label_of.values()}
+    for r in rows:
+        total = totals[label_of[r["wallet"]]].setdefault(
+            (r["exchange"], r["symbol"], r["side"]),
+            {"symbol": r["symbol"], "side": r["side"], "fills": 0, "total_amount": 0})
+        total["fills"] += r["fills"]
+        total["total_amount"] += r["total_amount"]
+    return jsonify(days=FILL_HISTORY_DAYS, as_of=int(as_of.timestamp()), wallets=[
+        {"label": label, "venue": group["venue"], "addresses": len(group["addresses"]),
+         "rows": [{**t, "total_amount": float(t["total_amount"])}
+                  for t in sorted(totals[label].values(), key=lambda t: t["fills"], reverse=True)]}
+        for label, group in wallet_groups(wallets).items()
+    ])
+
+
+
+LARGE_TRADE_MAX_HOURS = 24 * 7
+LARGE_TRADE_MAX_LIMIT = 500
+
+
+def _explorer_url(exchange: str, account: str) -> str | None:
+    if exchange == "hyperliquid":
+        return f"https://app.hyperliquid.xyz/explorer/address/{account}"
+    if exchange == "lighter":
+        return f"https://app.lighter.xyz/explorer/accounts/{account}"
+    return None
+
+
+@bp.get("/large-trades")
+def large_trades():
+    """The newest trades at or above each venue's large-trade threshold, with
+    both accounts: a tracked wallet's label where one is a party."""
+    try:
+        hours = min(max(int(request.args.get("hours", 24)), 1), LARGE_TRADE_MAX_HOURS)
+        limit = min(max(int(request.args.get("limit", 100)), 1), LARGE_TRADE_MAX_LIMIT)
+    except ValueError:
+        return jsonify(error="hours and limit must be whole numbers"), 400
+    registry = current_app.extensions["symbols"]
+    labels = current_app.extensions.get("wallet_labels", {})
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+
+    def party(exchange: str, account: str | None) -> dict | None:
+        if account is None:
+            return None
+        return {"account": account, "label": labels.get((exchange, account)),
+                "url": _explorer_url(exchange, account)}
+
+    trades = []
+    for r in _store().large_trades(since, limit):
+        venue = registry.venue_identity(r["exchange"], r["symbol"])
+        trades.append({
+            "time": int(r["ts"].timestamp()),
+            "exchange": r["exchange"], "market_type": r["market_type"],
+            "venue": venue.key, "venue_label": venue.label,
+            "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
+            "side": r["side"], "price": float(r["price"]), "amount": float(r["amount"]),
+            "notional": float(r["notional"]),
+            "buyer": party(r["exchange"], r["buyer"]), "seller": party(r["exchange"], r["seller"]),
+        })
+    return jsonify(hours=hours, limit=limit, trades=trades)
+
+
+FEED_HOURS = 24
+FEED_MAX_LIMIT = 200
+FEED_MAX_MIN_USD = 10_000_000
+
+
+@bp.get("/wallet-feed")
+def wallet_feed():
+    """Tracked wallets' newest fills of at least `min_usd` in the last day,
+    newest first, or one wallet's (`wallet`: its label): the live feed."""
+    wallets = current_app.extensions.get("tracked_wallets", [])
+    label = request.args.get("wallet") or None
+    try:
+        min_usd = float(request.args.get("min_usd", 10_000))
+        limit = min(max(int(request.args.get("limit", 100)), 1), FEED_MAX_LIMIT)
+    except ValueError:
+        return jsonify(error="min_usd and limit must be numbers"), 400
+    if not math.isfinite(min_usd):
+        return jsonify(error="min_usd must be a finite number"), 400
+    min_usd = min(max(min_usd, 0.0), FEED_MAX_MIN_USD)
+    if label is not None and all(w["label"] != label for w in wallets):
+        return jsonify(error=f"unknown wallet {label!r}"), 400
+    chosen = [w["address"] for w in wallets if label is None or w["label"] == label]
+    since = datetime.now(timezone.utc) - timedelta(hours=FEED_HOURS)
+    rows = _store().wallet_feed(chosen, since, min_usd, limit) if chosen else []
+    registry = current_app.extensions["symbols"]
+    labels = {w["address"]: w["label"] for w in wallets}
+    fills = []
+    for r in rows:
+        venue = registry.venue_identity(r["exchange"], r["symbol"])
+        fills.append({
+            "id": f'{r["exchange"]}:{r["trade_id"]}:{r["wallet"]}',
+            "time": r["ts"].timestamp(),
+            "label": labels.get(r["wallet"], r["wallet"]), "account": r["wallet"],
+            "exchange": r["exchange"], "venue": venue.key, "venue_label": venue.label,
+            "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
+            "side": r["side"], "maker": r["maker"],
+            "price": float(r["price"]), "amount": float(r["amount"]), "notional": float(r["notional"]),
+        })
+    return jsonify(wallet=label, min_usd=min_usd, limit=limit, hours=FEED_HOURS, fills=fills)
+
+
+@bp.get("/wallet-maker-taker")
+def wallet_maker_taker():
+    """Per tracked wallet, its addresses summed: the share of its filled
+    notional that took liquidity over each trailing hour of the last day, its
+    last hour against the day before, and the markets it took liquidity in
+    during that hour, most first."""
+    wallets = current_app.extensions.get("tracked_wallets", [])
+    now = datetime.now(timezone.utc)
+    addresses = [w["address"] for w in wallets]
+    store = _store()
+    mix_rows = store.wallet_taker_mix(addresses, maker_taker.window_start(now)) if wallets else []
+    taking_rows = store.wallet_taking(addresses, maker_taker.recent_start(now)) if wallets else []
+    labels = {w["address"]: w["label"] for w in wallets}
+    buckets: dict[str, dict[int, maker_taker.Mix]] = {label: {} for label in labels.values()}
+    for r in mix_rows:
+        mix = buckets[labels[r["wallet"]]].setdefault(int(r["bucket"].timestamp()), maker_taker.Mix())
+        mix.add(maker_taker.Mix(r["fills"], float(r["notional"]), float(r["taker_notional"])))
+    taking: dict[str, dict[tuple, dict]] = {label: {} for label in labels.values()}
+    for r in taking_rows:
+        market = taking[labels[r["wallet"]]].setdefault(
+            (r["exchange"], r["symbol"]), {"symbol": r["symbol"], "bought": 0.0, "sold": 0.0})
+        market["bought" if r["side"] == "buy" else "sold"] += float(r["notional"])
+    out = []
+    for label, group in wallet_groups(wallets).items():
+        markets = sorted(taking[label].values(), key=lambda m: m["bought"] + m["sold"], reverse=True)
+        out.append({"label": label, "venue": group["venue"], "addresses": len(group["addresses"]),
+                    **maker_taker.summarize(buckets[label], now), "taking": markets[:3]})
+    return jsonify(bucket_minutes=int(maker_taker.BUCKET.total_seconds() // 60),
+                   shift_points=maker_taker.SHIFT_POINTS,
+                   min_hour_notional=maker_taker.MIN_HOUR_NOTIONAL,
+                   min_hour_fills=maker_taker.MIN_HOUR_FILLS, wallets=out)
+
+
+ACCOUNT_RANK_MAX_LIMIT = 100
+
+
+@bp.get("/large-trade-accounts")
+def large_trade_accounts():
+    """Accounts ranked by the notional of their large trades in the last
+    `hours`, on either side: who moves size, tracked or not. Computed at most
+    hourly (LONG_CACHE_SECONDS); `as_of` says when."""
+    try:
+        hours = min(max(int(request.args.get("hours", 24)), 1), LARGE_TRADE_MAX_HOURS)
+        limit = min(max(int(request.args.get("limit", 25)), 1), ACCOUNT_RANK_MAX_LIMIT)
+    except ValueError:
+        return jsonify(error="hours and limit must be whole numbers"), 400
+    labels = current_app.extensions.get("wallet_labels", {})
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=hours)
+    accounts = []
+    for rank, r in enumerate(_store().large_trade_accounts(since, limit), start=1):
+        notional, bought = float(r["notional"]), float(r["bought"])
+        accounts.append({
+            "rank": rank, "exchange": r["exchange"], "account": r["account"],
+            "label": labels.get((r["exchange"], r["account"])),
+            "url": _explorer_url(r["exchange"], r["account"]),
+            "trades": r["trades"], "notional": notional, "bought": bought, "sold": notional - bought,
+            "taker_pct": float(r["taker_notional"]) / notional * 100 if notional else None,
+            "markets": list(r["markets"]), "last_time": int(r["last_ts"].timestamp()),
+        })
+    return jsonify(hours=hours, limit=limit, as_of=int(now.timestamp()), accounts=accounts)
 
 
 @bp.get("/execution-history")

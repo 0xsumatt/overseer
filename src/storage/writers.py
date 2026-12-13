@@ -12,8 +12,8 @@ import asyncpg
 from core.depth import DepthSnapshot
 from core.enums import Exchange, MarketType, Timeframe
 from core.execution_history import ExecutionSample
-from core.models import (OHLCV, FundingRate, LeverageStats, LiquiditySnapshot,
-                         OrderBookSnapshot, Trade, TradeFlow, VenueTvl, VenueVolume)
+from core.models import (OHLCV, FundingRate, LargeTrade, LeverageStats, LiquiditySnapshot,
+                         OrderBookSnapshot, Trade, TradeFlow, VenueTvl, VenueVolume, WalletFill)
 
 log = logging.getLogger("overseer.storage")
 
@@ -43,11 +43,38 @@ _TRADE_COLS: tuple[_Col, ...] = (
     ("price",          "numeric",     lambda r: r.price),
     ("amount",         "numeric",     lambda r: r.amount),
     ("side",           "text",        lambda r: r.side.value),
-    ("wallet_address", "text",        lambda r: r.wallet_address),
 )
 # ts joins the conflict key because a hypertable's unique index must contain the
 # partitioning column; dedup-safe since a trade_id maps to exactly one ts.
 _TRADE_CONFLICT = ("exchange", "market_type", "symbol", "trade_id", "ts")
+
+_WALLET_FILL_COLS: tuple[_Col, ...] = (
+    ("exchange",    "text",        lambda r: r.exchange.value),
+    ("market_type", "text",        lambda r: r.market_type.value),
+    ("symbol",      "text",        lambda r: r.symbol),
+    ("trade_id",    "text",        lambda r: r.trade_id),
+    ("wallet",      "text",        lambda r: r.wallet),
+    ("ts",          "timestamptz", lambda r: r.ts),
+    ("side",        "text",        lambda r: r.side.value),
+    ("maker",       "bool",        lambda r: r.maker),
+    ("price",       "numeric",     lambda r: r.price),
+    ("amount",      "numeric",     lambda r: r.amount),
+)
+_WALLET_FILL_CONFLICT = ("exchange", "symbol", "trade_id", "wallet", "ts")
+
+_LARGE_TRADE_COLS: tuple[_Col, ...] = (
+    ("exchange",    "text",        lambda r: r.exchange.value),
+    ("market_type", "text",        lambda r: r.market_type.value),
+    ("symbol",      "text",        lambda r: r.symbol),
+    ("trade_id",    "text",        lambda r: r.trade_id),
+    ("ts",          "timestamptz", lambda r: r.ts),
+    ("side",        "text",        lambda r: r.side.value),
+    ("price",       "numeric",     lambda r: r.price),
+    ("amount",      "numeric",     lambda r: r.amount),
+    ("buyer",       "text",        lambda r: r.buyer),
+    ("seller",      "text",        lambda r: r.seller),
+)
+_LARGE_TRADE_CONFLICT = ("exchange", "symbol", "trade_id", "ts")
 
 
 
@@ -239,6 +266,12 @@ class Storage:
     async def write_trades(self, records: Sequence[Trade]) -> int:
         return await self._bulk_upsert("trades", _TRADE_COLS, _TRADE_CONFLICT, records)
 
+    async def write_wallet_fills(self, records: Sequence[WalletFill]) -> int:
+        return await self._bulk_upsert("wallet_fills", _WALLET_FILL_COLS, _WALLET_FILL_CONFLICT, records)
+
+    async def write_large_trades(self, records: Sequence[LargeTrade]) -> int:
+        return await self._bulk_upsert("large_trades", _LARGE_TRADE_COLS, _LARGE_TRADE_CONFLICT, records)
+
     async def _bulk_upsert(
         self,
         table: str,
@@ -292,23 +325,12 @@ class Storage:
             exchange.value, market_type.value, symbol, interval.value,
         )
 
-    async def latest_trade_ts(
-        self, exchange: Exchange, market_type: MarketType, symbol: str
-    ) -> datetime | None:
+    async def latest_wallet_fill_ts(self, exchange: Exchange, wallet: str) -> datetime | None:
+        """Where a tracked account's stored fills end: the backfill's start
+        after the stream reconnects."""
         return await self.pool.fetchval(
-            "SELECT max(ts) FROM trades "
-            "WHERE exchange=$1 AND market_type=$2 AND symbol=$3",
-            exchange.value, market_type.value, symbol,
-        )
-
-    async def latest_fill_ts(
-        self, exchange: Exchange, wallet_address: str
-    ) -> datetime | None:
-        """Resume point for a tracked address's fills (spans all its symbols).
-        Hits the partial wallet index, since it filters on a non-null wallet."""
-        return await self.pool.fetchval(
-            "SELECT max(ts) FROM trades WHERE exchange=$1 AND wallet_address=$2",
-            exchange.value, wallet_address,
+            "SELECT max(ts) FROM wallet_fills WHERE exchange=$1 AND wallet=$2",
+            exchange.value, wallet,
         )
 
 

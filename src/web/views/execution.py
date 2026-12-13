@@ -193,8 +193,7 @@ def quote():
             depth={"bid_levels": len(book.bids) if book else 0, "ask_levels": len(book.asks) if book else 0},
             fee={"tier": tier["id"], "tier_label": tier["label"], "taker_bps": rates[venue],
                  "discount": execution_fees.applied_discount(venue, tier, discounts),
-                 "source_url": schedule["source_url"], "checked_at": schedule["checked_at"],
-                 "notes": schedule["notes"]},
+                 "source_url": schedule["source_url"], "checked_at": schedule["checked_at"]},
             funding=funding.get(venue) if funding is not None else None,
         )
         rows.append(row)

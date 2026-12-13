@@ -456,22 +456,6 @@ class ReadStorage:
             (bucket, symbols, hours, limit),
         )
 
-    def fills_pulse(self) -> list[Row]:
-        """24h activity per tracked account — the MM pulse widget."""
-        return self._fetch(
-            """
-            SELECT wallet_address,
-                   count(*)                                   AS fills_24h,
-                   count(*) FILTER (WHERE side = 'buy')        AS buys,
-                   count(*) FILTER (WHERE side = 'sell')       AS sells,
-                   max(ts)                                     AS last_ts
-            FROM trades
-            WHERE wallet_address IS NOT NULL
-              AND ts >= now() - interval '24 hours'
-            GROUP BY 1
-            """
-        )
-
     # -- venue-wide volume (daily sweep) ----------------------------------------
 
     def venue_volume(self, days: int = 30) -> dict:
@@ -554,16 +538,17 @@ class ReadStorage:
         )
 
     def wallet_fills(self, addresses: list[str], since: datetime) -> list[Row]:
-        """Fills and base-unit totals per tracked wallet, market and side since
-        `since`, most active first: the wallets page coin selector and fill
-        history. Bounded because an all-time rollup reads every fill ever stored."""
+        """Fills and base-unit totals per tracked wallet, market and side (the
+        wallet's own) since `since`, most active first: the wallets page coin
+        selector and fill history. Bounded because an all-time rollup reads
+        every fill ever stored."""
         return self._fetch(
             """
-            SELECT wallet_address, symbol, market_type, side,
+            SELECT wallet, exchange, symbol, market_type, side,
                    count(*) AS fills, sum(amount) AS total_amount
-            FROM trades
-            WHERE wallet_address = ANY(%s) AND ts >= %s
-            GROUP BY 1, 2, 3, 4
+            FROM wallet_fills
+            WHERE wallet = ANY(%s) AND ts >= %s
+            GROUP BY 1, 2, 3, 4, 5
             ORDER BY fills DESC
             """,
             (addresses, since),
@@ -577,10 +562,10 @@ class ReadStorage:
         fills simply doesn't emit a row."""
         return self._fetch(
             """
-            SELECT wallet_address, time_bucket('5 minutes', ts) AS bucket,
+            SELECT wallet, time_bucket('5 minutes', ts) AS bucket,
                    sum(CASE WHEN side = 'buy' THEN amount ELSE -amount END) AS net
-            FROM trades
-            WHERE symbol = %s AND wallet_address = ANY(%s) AND ts >= %s
+            FROM wallet_fills
+            WHERE symbol = %s AND wallet = ANY(%s) AND ts >= %s
             GROUP BY 1, 2 ORDER BY 2
             """,
             (symbol, addresses, since),
@@ -590,11 +575,105 @@ class ReadStorage:
         """Quote notional each tracked wallet filled in the last 24h — the
         numerator for the wallet-share meters."""
         return self._fetch(
-            "SELECT wallet_address, sum(price * amount) AS notional, count(*) AS fills "
-            "FROM trades "
-            "WHERE wallet_address = ANY(%s) AND ts >= now() - interval '24 hours' "
+            "SELECT wallet, sum(price * amount) AS notional, count(*) AS fills "
+            "FROM wallet_fills "
+            "WHERE wallet = ANY(%s) AND ts >= now() - interval '24 hours' "
             "GROUP BY 1",
             (addresses,),
+        )
+
+    def large_trades(self, since: datetime, limit: int) -> list[Row]:
+        """Trades at or above each venue's large-trade threshold since `since`,
+        newest first."""
+        return self._fetch(
+            """
+            SELECT ts, exchange, market_type, symbol, side, price, amount,
+                   price * amount AS notional, buyer, seller
+            FROM large_trades
+            WHERE ts >= %s
+            ORDER BY ts DESC
+            LIMIT %s
+            """,
+            (since, limit),
+        )
+
+    def wallet_feed(self, addresses: list[str], since: datetime, min_notional: float,
+                    limit: int) -> list[Row]:
+        """Tracked wallets' newest fills of at least `min_notional` since
+        `since`, newest first: the wallets page's live feed. `since` bounds the
+        scan when few fills are that large."""
+        return self._fetch(
+            """
+            SELECT ts, wallet, exchange, market_type, symbol, trade_id, side, maker,
+                   price, amount, price * amount AS notional
+            FROM wallet_fills
+            WHERE wallet = ANY(%s) AND ts >= %s AND price * amount >= %s
+            ORDER BY ts DESC, trade_id DESC
+            LIMIT %s
+            """,
+            (addresses, since, min_notional, limit),
+        )
+
+    def wallet_taker_mix(self, addresses: list[str], since: datetime) -> list[Row]:
+        """Each tracked wallet's fills and filled notional per 15 minutes since
+        `since`, and the part that took liquidity. Fills whose role is unknown
+        are left out of both notionals."""
+        return self._fetch(
+            """
+            SELECT wallet, time_bucket('15 minutes', ts) AS bucket, count(*) AS fills,
+                   coalesce(sum(price * amount) FILTER (WHERE maker IS NOT NULL), 0) AS notional,
+                   coalesce(sum(price * amount) FILTER (WHERE NOT maker), 0) AS taker_notional
+            FROM wallet_fills
+            WHERE wallet = ANY(%s) AND ts >= %s
+            GROUP BY 1, 2 ORDER BY 2
+            """,
+            (addresses, since),
+        )
+
+    def wallet_taking(self, addresses: list[str], since: datetime) -> list[Row]:
+        """Notional each tracked wallet took liquidity for since `since`, per
+        market and side: where it crossed the spread."""
+        return self._fetch(
+            """
+            SELECT wallet, exchange, symbol, side, sum(price * amount) AS notional
+            FROM wallet_fills
+            WHERE wallet = ANY(%s) AND ts >= %s AND NOT maker
+            GROUP BY 1, 2, 3, 4
+            """,
+            (addresses, since),
+        )
+
+    def large_trade_accounts(self, since: datetime, limit: int) -> list[Row]:
+        """Accounts ranked by the notional of their large trades since `since`,
+        on either side: per account its trades, the notional it bought and
+        took liquidity for, its latest trade and its three biggest markets."""
+        return self._fetch(
+            """
+            WITH parties AS (
+                SELECT exchange, buyer AS account, symbol, ts, price * amount AS notional,
+                       true AS bought, side = 'buy' AS took
+                FROM large_trades WHERE ts >= %s AND buyer IS NOT NULL
+                UNION ALL
+                SELECT exchange, seller, symbol, ts, price * amount, false, side = 'sell'
+                FROM large_trades WHERE ts >= %s AND seller IS NOT NULL
+            ), markets AS (
+                SELECT exchange, account, symbol, count(*) AS trades,
+                       sum(notional) AS notional,
+                       coalesce(sum(notional) FILTER (WHERE bought), 0) AS bought,
+                       coalesce(sum(notional) FILTER (WHERE took), 0) AS taker_notional,
+                       max(ts) AS last_ts
+                FROM parties GROUP BY 1, 2, 3
+            )
+            SELECT exchange, account, sum(trades)::int AS trades, sum(notional) AS notional,
+                   sum(bought) AS bought, sum(taker_notional) AS taker_notional,
+                   max(last_ts) AS last_ts,
+                   (array_agg(symbol ORDER BY notional DESC))[1:3] AS markets
+            FROM markets
+            GROUP BY 1, 2
+            ORDER BY notional DESC, account
+            LIMIT %s
+            """,
+            (since, since, limit),
         )
 
     def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:
