@@ -166,6 +166,20 @@ _MOCK_HL_ACCOUNTS = [
     "0x2ea18c23f72a4b6172c55b411823cdc5bfa39ad6", "0x8cc94dc843e1ea7a19805e0cca43001123512b6a",
 ]
 _MOCK_LIGHTER_ACCOUNTS = ["48213", "102944", "7731", "281474976710654"]
+# Owners accounts:lighter would have looked up: 102944 shares a Hyperliquid
+# counterparty's address, 7731 is not looked up yet, and LLP, a pool, reports
+# the zero address.
+_MOCK_LIGHTER_OWNERS = {
+    "48213": "0x3f5ce5fbfe3e9af3971dd833d26ba9b5c936f0be",
+    "102944": "0x8cc94dc843e1ea7a19805e0cca43001123512b6a",
+    "281474976710654": "0x0000000000000000000000000000000000000000",
+}
+
+
+def _mock_owner(exchange: str, account: str) -> str | None:
+    return _MOCK_LIGHTER_OWNERS.get(account) if exchange == "lighter" else None
+
+
 # (exchange, symbol, base price) for mock large trades; xyz: symbols are HIP-3 TradeXYZ.
 _LARGE_TRADE_MARKETS = [
     ("hyperliquid", "BTC", _BASES["BTC"]), ("hyperliquid", "ETH", _BASES["ETH"]),
@@ -925,6 +939,8 @@ class MockStorage:
                 "side": "buy" if _u("lt:side", slot) > 0 else "sell",
                 "price": price, "amount": amount, "notional": price * amount,
                 "buyer": accounts[0], "seller": accounts[1],
+                "buyer_address": _mock_owner(exchange, accounts[0]),
+                "seller_address": _mock_owner(exchange, accounts[1]),
             })
             if len(out) >= limit:
                 break
@@ -1012,7 +1028,8 @@ class MockStorage:
                                                      reverse=True):
             a = accounts.setdefault((exchange, account), {
                 "exchange": exchange, "account": account, "trades": 0, "notional": Decimal(0),
-                "bought": Decimal(0), "taker_notional": Decimal(0), "last_ts": m["last_ts"], "markets": []})
+                "bought": Decimal(0), "taker_notional": Decimal(0), "last_ts": m["last_ts"], "markets": [],
+                "address": _mock_owner(exchange, account)})
             for key in ("trades", "notional", "bought", "taker_notional"):
                 a[key] += m[key]
             a["last_ts"] = max(a["last_ts"], m["last_ts"])

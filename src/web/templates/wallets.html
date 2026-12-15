@@ -101,13 +101,13 @@
         <table class="data-table">
           <thead>
             <tr>
-              <th scope="col">Time</th><th scope="col">Wallet</th><th scope="col">Market</th>
+              <th scope="col">Time</th><th scope="col">Wallet</th><th scope="col">Venue</th><th scope="col">Market</th>
               <th scope="col">Side</th><th scope="col">Role</th><th scope="col" class="num">Notional</th>
               <th scope="col" class="num">Size</th><th scope="col" class="num">Price</th>
             </tr>
           </thead>
           <tbody id="feed-body" class="font-mono">
-            <tr><td colspan="8" class="empty-cell">Loading fills…</td></tr>
+            <tr><td colspan="9" class="empty-cell">Loading fills…</td></tr>
           </tbody>
         </table>
       </div>
@@ -214,7 +214,9 @@
         Rows that arrived since the previous refresh are highlighted.</p>
       <p>Large trades are trades of at least each venue's threshold ($100K by default) between any two accounts.
         The aggressor is the side that took liquidity. Tracked wallets show by label; other accounts link to the
-        venue's explorer.</p>
+        venue's explorer. A Lighter account shows the Ethereum address that owns it, as Hyperliquid accounts do, once
+        the scheduler has looked it up (usually within minutes); hover for the account number. Public pools have no
+        owner and keep their number.</p>
       <p>Top accounts ranks every account, tracked or not, by the notional of its large trades on either side.
         Net is bought − sold; Taker is the share it traded as the aggressor. Only large trades count, so this is
         not an account's whole volume. The ranking is recomputed at most once an hour; the time beside its title

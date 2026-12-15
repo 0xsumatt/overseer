@@ -333,6 +333,41 @@ class Storage:
             exchange.value, wallet,
         )
 
+    async def unresolved_lighter_accounts(self, since: datetime, limit: int) -> list[str]:
+        """Lighter accounts in large trades since `since` whose owner has not
+        been looked up yet, most recently seen first."""
+        rows = await self.pool.fetch(
+            """
+            SELECT account FROM (
+                SELECT buyer AS account, ts FROM large_trades
+                WHERE exchange = 'lighter' AND ts >= $1 AND buyer IS NOT NULL
+                UNION ALL
+                SELECT seller, ts FROM large_trades
+                WHERE exchange = 'lighter' AND ts >= $1 AND seller IS NOT NULL
+            ) parties
+            WHERE NOT EXISTS (SELECT 1 FROM lighter_accounts a WHERE a.account_index = parties.account)
+            GROUP BY account
+            ORDER BY max(ts) DESC
+            LIMIT $2
+            """,
+            since, limit,
+        )
+        return [r["account"] for r in rows]
+
+    async def write_lighter_accounts(self, rows: Sequence[tuple[str, str | None]]) -> None:
+        """Store (account_index, l1_address) pairs; an account's owner never
+        changes, so a repeat keeps the first."""
+        if not rows:
+            return
+        await self.pool.execute(
+            """
+            INSERT INTO lighter_accounts (account_index, l1_address)
+            SELECT * FROM unnest($1::text[], $2::text[])
+            ON CONFLICT (account_index) DO NOTHING
+            """,
+            *map(list, zip(*rows)),
+        )
+
 
     async def write_funding(self, records: Sequence[FundingRate]) -> int:
         return await self._bulk_upsert("funding_rates", _FUNDING_COLS, _FUNDING_CONFLICT, records)

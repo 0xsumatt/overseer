@@ -27,6 +27,7 @@ from scheduler.jobs import (
     post_digest,
     run_execution_history,
     run_funding,
+    run_lighter_accounts,
     run_liquidity,
     run_ohlcv,
     run_orderbook,
@@ -309,6 +310,17 @@ async def main() -> None:
                            backfill=backfill),
                 name=stream.stream_id,
             )
+        )
+
+    # Lighter's large trades name accounts by index: look their owners up a
+    # few at a time, so the wallets page can show addresses.
+    if any(t.venue == "lighter" and t.large_trade_usd for t in stream_targets):
+        if "lighter" not in scrapers:
+            scrapers["lighter"] = REGISTRY["lighter"]()
+        sched.add_job(
+            run_lighter_accounts, trigger=IntervalTrigger(seconds=300, jitter=30),
+            args=[scrapers["lighter"], storage, notifier, state],
+            id="accounts:lighter", name="accounts:lighter", replace_existing=True,
         )
 
     try:

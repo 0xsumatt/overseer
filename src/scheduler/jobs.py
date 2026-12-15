@@ -321,6 +321,44 @@ async def run_tvl(
     await check_tvl_drops(storage, notifier, state, drop_pct, window_hours)
 
 
+# Lighter's large trades name accounts by index; the owners' addresses are
+# looked up a few a run, inside the scraper's 48 requests a minute shared with
+# every other Lighter job. A week back covers the account ranking's window.
+LIGHTER_ACCOUNTS_PER_RUN = 10
+LIGHTER_ACCOUNTS_LOOKBACK = timedelta(days=7)
+
+
+async def resolve_lighter_accounts(scraper, storage: Storage) -> JobOutcome:
+    """Look up the owners of Lighter accounts seen in large trades. An account
+    Lighter does not know is stored without one, so it is not asked again; a
+    failed lookup is retried next run."""
+    job_id = "accounts:lighter"
+    ran_at = datetime.now(timezone.utc)
+    resolved: list[tuple[str, str | None]] = []
+    errors: list[str] = []
+    try:
+        pending = await storage.unresolved_lighter_accounts(
+            ran_at - LIGHTER_ACCOUNTS_LOOKBACK, LIGHTER_ACCOUNTS_PER_RUN)
+        for account in pending:
+            try:
+                resolved.append((account, await scraper.fetch_account_address(account)))
+            except Exception as exc:
+                errors.append(f"{account}: {exc!r}")
+        await storage.write_lighter_accounts(resolved)
+    except Exception as exc:
+        log.exception("lighter account lookup failed")
+        return JobOutcome(job_id, "fail", len(resolved), 0, repr(exc), ran_at)
+    if errors and not resolved:
+        return JobOutcome(job_id, "fail", 0, 0, "; ".join(errors[:3]), ran_at)
+    return JobOutcome(job_id, "ok", len(pending), len(resolved),
+                      f"partial: {'; '.join(errors[:3])}" if errors else None, ran_at)
+
+
+async def run_lighter_accounts(scraper, storage, notifier, state) -> None:
+    outcome = await resolve_lighter_accounts(scraper, storage)
+    _record_and_alert(outcome, storage, notifier, state)
+
+
 async def capture_execution_history(
     reader, storage: Storage, registry: SymbolRegistry, asset: str
 ) -> JobOutcome:

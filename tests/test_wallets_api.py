@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from storage.mock import MOCK_WALLETS
+from storage.mock import _MOCK_LIGHTER_OWNERS, MOCK_WALLETS
 from web import create_app
 
 LABELS = list(dict.fromkeys(w["label"] for w in MOCK_WALLETS))
@@ -88,6 +88,19 @@ def test_large_trades_newest_first_with_venues_labels_and_explorers(client):
     assert next(t for t in trades if t["symbol"] == "xyz:NVDA")["asset"] == "NVDA"
     assert next(t for t in trades if t["exchange"] == "lighter")["venue"] == "lighter"
     assert next(t for t in trades if t["symbol"] == "kPEPE")["asset"] is None
+
+
+def test_lighter_accounts_carry_their_owner_address_once_looked_up(client):
+    # A pool's zero address names no one, so it is left out like an account
+    # not looked up yet; Hyperliquid accounts are addresses already.
+    owners = {account: address for account, address in _MOCK_LIGHTER_OWNERS.items() if int(address, 16)}
+    trades = client.get("/api/large-trades?hours=168&limit=500").get_json()["trades"]
+    parties = [(t["exchange"], p) for t in trades for p in (t["buyer"], t["seller"])]
+    assert any(p["address"] for exchange, p in parties if exchange == "lighter")
+    for exchange, p in parties:
+        assert p["address"] == (owners.get(p["account"]) if exchange == "lighter" else None)
+    for a in client.get("/api/large-trade-accounts?hours=168&limit=100").get_json()["accounts"]:
+        assert a["address"] == (owners.get(a["account"]) if a["exchange"] == "lighter" else None)
 
 
 @pytest.mark.parametrize("query,hours,limit", [

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -8,7 +9,7 @@ from typing import ClassVar
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, WalletFill
 from data_collection.base import BaseExchangeScraper, Capability
-from data_collection.http import HttpClient
+from data_collection.http import HttpClient, HttpError
 from data_collection.ratelimit import RateLimiter
 
 _RESOLUTIONS: dict[Timeframe, str] = {
@@ -291,6 +292,27 @@ class LighterScraper(BaseExchangeScraper):
             amount=self._dec(t["size"]),
             ts=_from_ts_flexible(t["timestamp"]),
         )
+
+    # Lighter's answer for an account index it does not know.
+    _NOT_FOUND: ClassVar[int] = 29404
+
+    async def fetch_account_address(self, account: str) -> str | None:
+        """The Ethereum (L1) address that owns account `account`, lower case,
+        or None when Lighter has no such account. Public pools such as LLP have
+        no owner and report the zero address, which is returned as is."""
+        try:
+            payload = await self.http.get_json(
+                f"{self.base_url}/api/v1/account", params={"by": "index", "value": account})
+        except HttpError as exc:
+            try:
+                code = json.loads(exc.body).get("code") if exc.status == 400 else None
+            except (ValueError, AttributeError):
+                code = None
+            if code == self._NOT_FOUND:
+                return None
+            raise
+        accounts = payload.get("accounts") or []
+        return str(accounts[0]["l1_address"]).lower() if accounts else None
 
     async def fetch_venue_volume(self) -> dict:
         markets = await self._market_map(refresh=True)

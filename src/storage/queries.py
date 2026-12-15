@@ -584,14 +584,17 @@ class ReadStorage:
 
     def large_trades(self, since: datetime, limit: int) -> list[Row]:
         """Trades at or above each venue's large-trade threshold since `since`,
-        newest first."""
+        newest first, with each Lighter account's owner address once known."""
         return self._fetch(
             """
-            SELECT ts, exchange, market_type, symbol, side, price, amount,
-                   price * amount AS notional, buyer, seller
-            FROM large_trades
-            WHERE ts >= %s
-            ORDER BY ts DESC
+            SELECT t.ts, t.exchange, t.market_type, t.symbol, t.side, t.price, t.amount,
+                   t.price * t.amount AS notional, t.buyer, t.seller,
+                   b.l1_address AS buyer_address, s.l1_address AS seller_address
+            FROM large_trades t
+            LEFT JOIN lighter_accounts b ON t.exchange = 'lighter' AND b.account_index = t.buyer
+            LEFT JOIN lighter_accounts s ON t.exchange = 'lighter' AND s.account_index = t.seller
+            WHERE t.ts >= %s
+            ORDER BY t.ts DESC
             LIMIT %s
             """,
             (since, limit),
@@ -646,7 +649,8 @@ class ReadStorage:
     def large_trade_accounts(self, since: datetime, limit: int) -> list[Row]:
         """Accounts ranked by the notional of their large trades since `since`,
         on either side: per account its trades, the notional it bought and
-        took liquidity for, its latest trade and its three biggest markets."""
+        took liquidity for, its latest trade, its three biggest markets and, on
+        Lighter, its owner's address once known."""
         return self._fetch(
             """
             WITH parties AS (
@@ -663,15 +667,20 @@ class ReadStorage:
                        coalesce(sum(notional) FILTER (WHERE took), 0) AS taker_notional,
                        max(ts) AS last_ts
                 FROM parties GROUP BY 1, 2, 3
+            ), ranked AS (
+                SELECT exchange, account, sum(trades)::int AS trades, sum(notional) AS notional,
+                       sum(bought) AS bought, sum(taker_notional) AS taker_notional,
+                       max(last_ts) AS last_ts,
+                       (array_agg(symbol ORDER BY notional DESC))[1:3] AS markets
+                FROM markets
+                GROUP BY 1, 2
+                ORDER BY notional DESC, account
+                LIMIT %s
             )
-            SELECT exchange, account, sum(trades)::int AS trades, sum(notional) AS notional,
-                   sum(bought) AS bought, sum(taker_notional) AS taker_notional,
-                   max(last_ts) AS last_ts,
-                   (array_agg(symbol ORDER BY notional DESC))[1:3] AS markets
-            FROM markets
-            GROUP BY 1, 2
-            ORDER BY notional DESC, account
-            LIMIT %s
+            SELECT r.*, a.l1_address AS address
+            FROM ranked r
+            LEFT JOIN lighter_accounts a ON r.exchange = 'lighter' AND a.account_index = r.account
+            ORDER BY r.notional DESC, r.account
             """,
             (since, since, limit),
         )

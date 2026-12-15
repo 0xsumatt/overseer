@@ -10,6 +10,7 @@ import pytest
 from core.enums import Exchange, MarketType, Side
 from core.models import Trade, WalletFill
 from data_collection.exchanges.lighter import LighterScraper
+from data_collection.http import HttpError
 from data_collection.exchanges.lighter_ws import LighterTradesStream
 from data_collection.exchanges.registry import STREAM_REGISTRY
 
@@ -17,7 +18,8 @@ LLP = "281474976710654"
 
 
 class FakeHTTP:
-    """Answers each GET with the next queued body and records the request."""
+    """Answers each GET with the next queued body, or raises it if it is an
+    exception, and records the request."""
 
     def __init__(self, *bodies: Any) -> None:
         self.bodies = list(bodies)
@@ -25,7 +27,10 @@ class FakeHTTP:
 
     async def get_json(self, url: str, *, params: dict[str, str] | None = None, **_: Any) -> Any:
         self.calls.append((url, dict(params or {})))
-        return self.bodies.pop(0)
+        body = self.bodies.pop(0)
+        if isinstance(body, Exception):
+            raise body
+        return body
 
 
 def book(market_id: int, symbol: str, *, market_type: str = "perp", status: str = "active") -> dict:
@@ -201,3 +206,27 @@ async def test_fetch_wallet_fills_stops_at_page_cap_and_without_cursor() -> None
     last = FakeHTTP(page(0, None), page(1, "never"))
     assert len(await LighterScraper(last).fetch_wallet_fills(LLP, since)) == 1
     assert len(last.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_fetch_account_address_lowercases_the_owner_and_knows_unknown_accounts() -> None:
+    found = {"code": 200, "total": 1, "accounts": [
+        {"index": 702389, "l1_address": "0xe1788ABB11767079339d5adCA5a746E67AD790d4"}]}
+    unknown = HttpError(400, "client error", '{"code":29404,"message":"not found"}')
+    http = FakeHTTP(found, unknown)
+    scraper = LighterScraper(http)
+
+    assert await scraper.fetch_account_address("702389") == "0xe1788abb11767079339d5adca5a746e67ad790d4"
+    assert await scraper.fetch_account_address("999999999999") is None
+    assert http.calls[0] == (f"{LighterScraper.base_url}/api/v1/account", {"by": "index", "value": "702389"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    HttpError(400, "client error", '{"code":21100,"message":"invalid"}'),
+    HttpError(400, "client error", "<html>bad gateway</html>"),
+    HttpError(500, "server error", ""),
+])
+async def test_fetch_account_address_raises_other_errors(error) -> None:
+    with pytest.raises(HttpError):
+        await LighterScraper(FakeHTTP(error)).fetch_account_address("1")

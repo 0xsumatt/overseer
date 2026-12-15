@@ -11,12 +11,16 @@ const escapeHtml = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCode
 // 0x5b5d…c060 for an address; a Lighter account index is short enough to show whole.
 const shortAccount = account => (account.length > 14 ? `${account.slice(0, 6)}…${account.slice(-4)}` : account);
 
+// A Lighter account shows its owner's address once the scheduler has looked it
+// up, as a Hyperliquid address shows, so one owner reads the same on both; the
+// account index stays in the hover and the explorer link.
 function party(p) {
   if (!p) return `<span class="text-faint">${Fmt.DASH}</span>`;
   const text = p.label
     ? `<span class="wallet-tracked">${escapeHtml(p.label)}</span>`
-    : escapeHtml(shortAccount(p.account));
-  const title = escapeHtml(p.label ? `${p.label} · ${p.account}` : p.account);
+    : escapeHtml(shortAccount(p.address || p.account));
+  const id = p.address ? `${p.address} · account ${p.account}` : p.account;
+  const title = escapeHtml(p.label ? `${p.label} · ${id}` : id);
   return p.url
     ? `<a class="wallet-account" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" title="${title}">${text}</a>`
     : `<span title="${title}">${text}</span>`;
@@ -164,9 +168,10 @@ if (feedBody) {
     return `
     <tr class="feed-row${fresh ? ' feed-new' : ''}">
       <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(f.time)}">${Fmt.time(f.time)}</td>
+      <td class="whitespace-nowrap text-body" title="${escapeHtml(f.account)}">${escapeHtml(f.label)}</td>
       <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
             style="--swatch:${colorFor(f.venue)}"></span>
-        <span class="ml-2 align-middle text-body" title="${escapeHtml(`${f.venue_label} · ${f.account}`)}">${escapeHtml(f.label)}</span></td>
+        <span class="ml-2 align-middle text-body">${escapeHtml(f.venue_label || labelFor(f.venue))}</span></td>
       <td class="whitespace-nowrap text-body">${market}</td>
       <td class="${f.side === 'buy' ? 'text-long' : 'text-short'}">${f.side}</td>
       <td class="${f.maker === false ? 'text-phosphor' : 'text-dim'}">${roleText(f.maker)}</td>
@@ -187,7 +192,7 @@ if (feedBody) {
       const hint = data.min_usd > 0 ? ' Choose a smaller minimum size.' : '';
       feedBody.innerHTML = data.fills.length
         ? data.fills.map(f => feedRow(f, feedSeen !== null && !feedSeen.has(f.id))).join('')
-        : `<tr><td colspan="8" class="empty-cell">No fills of at least ${Fmt.usdCompact(data.min_usd)}${
+        : `<tr><td colspan="9" class="empty-cell">No fills of at least ${Fmt.usdCompact(data.min_usd)}${
             data.wallet ? ` by ${escapeHtml(data.wallet)}` : ''} in the last ${data.hours}h.${hint}</td></tr>`;
       feedSeen = new Set(data.fills.map(f => f.id));
       // The tint paints first, then fades as the class goes; with reduced

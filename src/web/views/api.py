@@ -637,6 +637,15 @@ def _explorer_url(exchange: str, account: str) -> str | None:
     return None
 
 
+_ZERO_ADDRESS = "0x" + "0" * 40
+
+
+def _owner(address: str | None) -> str | None:
+    """A Lighter account's owner address, once looked up (accounts:lighter).
+    Public pools such as LLP report the zero address, which names no one."""
+    return address if address and address != _ZERO_ADDRESS else None
+
+
 @bp.get("/large-trades")
 def large_trades():
     """The newest trades at or above each venue's large-trade threshold, with
@@ -650,11 +659,11 @@ def large_trades():
     labels = current_app.extensions.get("wallet_labels", {})
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
 
-    def party(exchange: str, account: str | None) -> dict | None:
+    def party(exchange: str, account: str | None, address: str | None) -> dict | None:
         if account is None:
             return None
-        return {"account": account, "label": labels.get((exchange, account)),
-                "url": _explorer_url(exchange, account)}
+        return {"account": account, "address": _owner(address),
+                "label": labels.get((exchange, account)), "url": _explorer_url(exchange, account)}
 
     trades = []
     for r in _store().large_trades(since, limit):
@@ -666,7 +675,8 @@ def large_trades():
             "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
             "side": r["side"], "price": float(r["price"]), "amount": float(r["amount"]),
             "notional": float(r["notional"]),
-            "buyer": party(r["exchange"], r["buyer"]), "seller": party(r["exchange"], r["seller"]),
+            "buyer": party(r["exchange"], r["buyer"], r["buyer_address"]),
+            "seller": party(r["exchange"], r["seller"], r["seller_address"]),
         })
     return jsonify(hours=hours, limit=limit, trades=trades)
 
@@ -765,7 +775,7 @@ def large_trade_accounts():
     for rank, r in enumerate(_store().large_trade_accounts(since, limit), start=1):
         notional, bought = float(r["notional"]), float(r["bought"])
         accounts.append({
-            "rank": rank, "exchange": r["exchange"], "account": r["account"],
+            "rank": rank, "exchange": r["exchange"], "account": r["account"], "address": _owner(r["address"]),
             "label": labels.get((r["exchange"], r["account"])),
             "url": _explorer_url(r["exchange"], r["account"]),
             "trades": r["trades"], "notional": notional, "bought": bought, "sold": notional - bought,

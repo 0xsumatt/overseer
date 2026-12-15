@@ -993,6 +993,18 @@ removes the retired `fills:` jobs from `job_runs`. Fills the old 30-second
 polling wrote stay in `trades` unread; the migration file has the statements to
 delete them when convenient.
 
+Lighter's public trades name accounts only by number, so the `accounts:lighter`
+job looks up the Ethereum address that owns each account seen in a large trade
+in the last week, ten every five minutes, inside the Lighter scraper's shared
+48 requests a minute. It keeps each answer in `lighter_accounts`
+(`migrations/019_lighter_accounts.sql`; an owner never changes, and an account
+Lighter does not know is kept without one so it is not asked again). Large
+trades and Top accounts then show a Lighter account by its owner's address,
+the same form as a Hyperliquid address, so an owner trading on both reads the
+same; the account number stays in the hover and the explorer link. Public
+pools such as LLP report the zero address and keep their number. Apply 019
+before the scheduler restarts and the web reloads.
+
 ## UI development
 
 Preview without a database using the built-in generated data:
