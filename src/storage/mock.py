@@ -200,6 +200,51 @@ _MOCK_LABEL = {w["address"]: w["label"] for w in MOCK_WALLETS}
 # Wintermute takes far more over the last hour, so the page shows a shift.
 _MOCK_SHIFTED = ("Wintermute", 0.45)
 _MOCK_FILL_PRICES = {symbol: base for _, symbol, base in _LARGE_TRADE_MARKETS}
+# Tracked wallets' open positions in the mock (signed base units, near what the
+# live accounts held) and account equity; None where the venue reports none
+# per market (a Hyperliquid unified account). Sizes drift over a six-hour
+# cycle, and the second Flow Traders address is flat from 00:00 to 03:00 UTC.
+_MOCK_POSITIONS = {
+    "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00": {
+        "BTC": -369.3, "ETH": -11_691.0, "SOL": -202_791.0, "HYPE": 120_000.0, "xyz:NVDA": -15_000.0},
+    "0x6355f7cf36b24044cd5b089a845113327d0ee58e": {"BTC": 12.5, "ETH": -140.0},
+    "0x0c4926daf1250b8da7b9fc339f304d923b94d346": {"SOL": 2_500.0},
+    "281474976710654": {"ETH": -434.2, "BTC": 0.93, "XAU": -80.0},
+}
+_MOCK_EQUITY = {
+    "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00": 33_321_173.0,
+    "0x6355f7cf36b24044cd5b089a845113327d0ee58e": None,
+    "0x0c4926daf1250b8da7b9fc339f304d923b94d346": 1_250_000.0,
+    "281474976710654": 88_508_263.0,
+}
+_MOCK_SNAPSHOT_SECONDS = 300
+
+
+def _mock_position_size(address: str, symbol: str, ts: int) -> float:
+    if address.startswith("0x0c49") and ts % 86_400 < 3 * 3_600:
+        return 0.0
+    base = _MOCK_POSITIONS[address][symbol]
+    phase = (_u(f"pos:{address}:{symbol}", 0) + 1) * math.pi
+    return base * (1 + 0.15 * math.sin(2 * math.pi * ts / 21_600 + phase) + 0.01 * _u(f"pos:{symbol}", ts // 300))
+
+
+def _mock_position_rows(address: str, ts: int) -> list[Row]:
+    rows = []
+    for symbol in _MOCK_POSITIONS[address]:
+        size = _mock_position_size(address, symbol, ts)
+        if not size:
+            continue
+        mark = _MOCK_FILL_PRICES[symbol] * (1 + 0.004 * math.sin(ts / 3_600))
+        entry = _MOCK_FILL_PRICES[symbol] * (1 + 0.02 * _u(f"entry:{address}:{symbol}", 0))
+        rows.append({
+            "exchange": _MOCK_VENUE[address], "wallet": address,
+            "ts": datetime.fromtimestamp(ts, tz=UTC), "symbol": symbol,
+            "size": Decimal(f"{size:.6f}"), "mark_price": Decimal(f"{mark:.6g}"),
+            "entry_price": Decimal(f"{entry:.6g}"),
+            "unrealized_pnl": Decimal(f"{(mark - entry) * size:.2f}"),
+        })
+    return rows
+
 
 
 def _mock_taker_share(address: str, ts: float, shifted_from: float) -> float:
@@ -796,7 +841,7 @@ class MockStorage:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         out: list[Row] = []
 
-        for venue, exchange, pattern, fh in self._FLOW_VENUES:
+        for _venue, exchange, pattern, fh in self._FLOW_VENUES:
             period = fh * 60                      # settlement cadence, minutes
             for asset, base in _BASES.items():
                 sym = pattern.format(a=asset)
@@ -1036,6 +1081,72 @@ class MockStorage:
             if len(a["markets"]) < 3:
                 a["markets"].append(symbol)
         return sorted(accounts.values(), key=lambda a: (-a["notional"], a["account"]))[:limit]
+
+    def wallet_accounts_between(self, addresses: list[str], since: datetime,
+                                until: datetime) -> list[Row]:
+        """Each address's newest five-minute snapshot in the range."""
+        ts = int(min(until, datetime.now(UTC)).timestamp()) // _MOCK_SNAPSHOT_SECONDS * _MOCK_SNAPSHOT_SECONDS
+        if ts < since.timestamp():
+            return []
+        return [{"exchange": _MOCK_VENUE[a], "wallet": a, "ts": datetime.fromtimestamp(ts, tz=UTC),
+                 "equity": None if _MOCK_EQUITY[a] is None else Decimal(str(_MOCK_EQUITY[a])),
+                 "positions": len(_mock_position_rows(a, ts))}
+                for a in addresses if a in _MOCK_POSITIONS]
+
+    def wallet_positions_at(self, snapshots: list[tuple[str, str, datetime]]) -> list[Row]:
+        return [row for _, wallet, ts in snapshots if wallet in _MOCK_POSITIONS
+                for row in _mock_position_rows(wallet, int(ts.timestamp()))]
+
+    def wallet_position_history(self, symbol: str, addresses: list[str], since: datetime) -> list[Row]:
+        step = _MOCK_SNAPSHOT_SECONDS
+        end = int(datetime.now(UTC).timestamp()) // step * step
+        out: list[Row] = []
+        for ts in range(-(-int(since.timestamp()) // step) * step, end + 1, step):
+            for address in addresses:
+                if address in _MOCK_POSITIONS:
+                    size = _mock_position_size(address, symbol, ts) if symbol in _MOCK_POSITIONS[address] else 0.0
+                    out.append({"wallet": address, "ts": datetime.fromtimestamp(ts, tz=UTC),
+                                "size": Decimal(f"{size:.6f}")})
+        return out
+
+    # (exchange, canonical symbol, base price) for mock liquidations.
+    _LIQUIDATION_MARKETS = [
+        ("binance", "BTC/USDT", _BASES["BTC"]), ("binance", "ETH/USDT", _BASES["ETH"]),
+        ("binance", "SOL/USDT", _BASES["SOL"]), ("binance", "PEPE/USDT", 0.0000182),
+        ("bybit", "BTC/USDT", _BASES["BTC"]), ("bybit", "ETH/USDT", _BASES["ETH"]),
+        ("bybit", "HYPE/USDT", _BASES["HYPE"]),
+        ("lighter", "BTC", _BASES["BTC"]), ("lighter", "ETH", _BASES["ETH"]), ("lighter", "XAU", 3_870.0),
+        ("bulk", "BTC-USD", _BASES["BTC"]), ("bulk", "SOL-USD", _BASES["SOL"]),
+    ]
+
+    def liquidations(self, since: datetime, min_notional: float, limit: int) -> list[Row]:
+        """Liquidations as stored, from $100k: about three an hour, a long tail
+        of sizes up to ~$5M; Lighter's name the liquidated account."""
+        step = 120
+        now = datetime.now(UTC)
+        out: list[Row] = []
+        for slot in range(int(now.timestamp() // step), int(since.timestamp() // step) - 1, -1):
+            ts = datetime.fromtimestamp(slot * step + int(20 * (_u("liq:at", slot) + 1)), tz=UTC)
+            if ts > now or ts < since:
+                continue
+            exchange, symbol, base = _pick("liq:market", slot, self._LIQUIDATION_MARKETS)
+            if _u("liq:keep", slot) < 0.8:
+                continue
+            notional = 100_000 * 10 ** (1.7 * ((_u("liq:size", slot) + 1) / 2) ** 3)
+            if notional < min_notional:
+                continue
+            price = Decimal(f"{base * (1 + 0.01 * _u('liq:px', slot)):.6g}")
+            account = _pick("liq:acct", slot, _MOCK_LIGHTER_ACCOUNTS[:3]) if exchange == "lighter" else None
+            out.append({
+                "ts": ts, "exchange": exchange, "symbol": symbol,
+                "side": "long" if _u("liq:side", slot) > -0.2 else "short",
+                "price": price, "amount": Decimal(f"{notional / float(price):.6g}"),
+                "notional": price * Decimal(f"{notional / float(price):.6g}"),
+                "account": account, "address": _mock_owner(exchange, account) if account else None,
+            })
+            if len(out) >= limit:
+                break
+        return out
 
     def execution_samples(self, asset: str, sides: list[str], since: datetime) -> list[Row]:
         """Five-minute pre-fee samples, as though collection began nine days ago."""

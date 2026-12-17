@@ -9,9 +9,9 @@ from core.enums import Exchange
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
 
-# What each venue's TVL measures. Exchange reserves (Binance, Bybit) and Hylo's
-# SOL collateral move with prices; the perp DEXs hold mostly USDC, so a fall
-# there is money leaving. DefiLlama lists only volume for Bullet and QFEX.
+# What each venue's TVL measures. Exchange reserves (Binance, Bybit) move with
+# prices; the perp DEXs hold mostly USDC, so a fall there is money leaving.
+# DefiLlama lists only volume for Bullet and QFEX.
 DEFILLAMA_TVL: dict[Exchange, str] = {
     Exchange.BINANCE: "binance-cex",
     Exchange.BYBIT: "bybit",
@@ -20,7 +20,6 @@ DEFILLAMA_TVL: dict[Exchange, str] = {
     Exchange.EXTENDED: "extended-perps",
     Exchange.BULK: "bulk",
     Exchange.RISE: "risex",
-    Exchange.HYLO: "hylo-protocol",
     Exchange.PHOENIX: "phoenix-perp",
 }
 

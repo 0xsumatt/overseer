@@ -19,7 +19,7 @@ from core.execution_history import HISTORY_ASSETS, HISTORY_NOTIONALS, HISTORY_WI
 from data_collection.exchanges.registry import REGISTRY
 from scheduler.targets import load_targets
 from web import maker_taker
-from web.views.api import FILL_HISTORY_DAYS, fill_rollup, wallet_groups
+from web.views.api import FILL_HISTORY_DAYS, LIQUIDATION_DEFAULT_USD, fill_rollup, wallet_groups
 from web.views.execution import execution_assets
 
 bp = Blueprint("pages", __name__)
@@ -138,8 +138,20 @@ def wallets():
     # Each wallet's fill history loads from /api/wallet-fills on the page's timer.
     mix_rule = {"points": f"{maker_taker.SHIFT_POINTS:g}", "min_notional": maker_taker.MIN_HOUR_NOTIONAL,
                 "min_fills": maker_taker.MIN_HOUR_FILLS}
+    # Nothing below the stored floor exists, so the size filter starts there.
+    floor = current_app.extensions.get("liquidation_floor") or LIQUIDATION_DEFAULT_USD
+    sizes = [floor, *(size for size in LIQUIDATION_SIZES if size > floor)]
     return render_template("wallets.html", wallets=list(wallet_groups(tracked).values()),
-                           symbols=symbols, fill_days=FILL_HISTORY_DAYS, mix_rule=mix_rule)
+                           symbols=symbols, fill_days=FILL_HISTORY_DAYS, mix_rule=mix_rule,
+                           liquidation_sizes=[(size, _usd_label(size)) for size in sizes])
+
+
+LIQUIDATION_SIZES = (250_000, 500_000, 1_000_000, 5_000_000)
+
+
+def _usd_label(value: float) -> str:
+    """$100K, $2.5M: the short form the page's size filters use."""
+    return f"${value / 1e6:g}M" if value >= 1e6 else f"${value / 1e3:g}K"
 
 
 @bp.get("/positions")

@@ -14,7 +14,9 @@ orderbook = true
 funding = "all"
 liquidity = true
 stream=true
-
+# Binance's own liquidation stream, every market (its largest per second).
+# Only $100k and up is kept: smaller ones are everyday noise, not sell-offs.
+liquidation_usd = 100000
 
 [venues.hyperliquid]
 intervals = ["1m"]
@@ -43,6 +45,8 @@ orderbook = true
 funding = "all"
 liquidity = "all"
 stream = true
+# Bybit's own liquidation stream, every linear perp; kept from $100k.
+liquidation_usd = 100000
 
 [venues.lighter]
 intervals = ["1m"]
@@ -52,6 +56,8 @@ liquidity = "all"
 stream = true
 stream_all_markets = true
 large_trade_usd = 100000
+# Liquidation trades from the same stream, merged per forced order; from $100k.
+liquidation_usd = 100000
 
 [venues.extended]
 intervals = ["1m"]
@@ -63,7 +69,8 @@ liquidity = "all"
 intervals = ["1m"]
 funding = true
 liquidity = true
-
+# BULK's global liquidator feed (no trade stream needed); kept from $100k.
+liquidation_usd = 100000
 
 [venues.rise]
 intervals = ["1m"]

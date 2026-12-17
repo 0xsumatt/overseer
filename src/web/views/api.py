@@ -681,6 +681,46 @@ def large_trades():
     return jsonify(hours=hours, limit=limit, trades=trades)
 
 
+LIQUIDATION_MAX_LIMIT = 500
+# The filter's default where no venue sets liquidation_usd.
+LIQUIDATION_DEFAULT_USD = 100_000
+
+
+@bp.get("/liquidations")
+def liquidations():
+    """Liquidations of at least `min_usd` in the last `hours`, newest first,
+    from the venues that publish them, with the liquidated account where the
+    venue names it (Lighter). `side` is the liquidated position's."""
+    try:
+        hours = min(max(int(request.args.get("hours", 24)), 1), LARGE_TRADE_MAX_HOURS)
+        limit = min(max(int(request.args.get("limit", 100)), 1), LIQUIDATION_MAX_LIMIT)
+        min_usd = float(request.args.get(
+            "min_usd", current_app.extensions.get("liquidation_floor") or LIQUIDATION_DEFAULT_USD))
+    except ValueError:
+        return jsonify(error="hours, limit and min_usd must be numbers"), 400
+    if not math.isfinite(min_usd):
+        return jsonify(error="min_usd must be a finite number"), 400
+    min_usd = max(min_usd, 0.0)
+    registry = current_app.extensions["symbols"]
+    labels = current_app.extensions.get("wallet_labels", {})
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    out = []
+    for r in _store().liquidations(since, min_usd, limit):
+        venue = registry.venue_identity(r["exchange"], r["symbol"])
+        account = r["account"]
+        out.append({
+            "time": int(r["ts"].timestamp()), "exchange": r["exchange"],
+            "venue": venue.key, "venue_label": venue.label,
+            "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
+            "side": r["side"], "price": float(r["price"]), "amount": float(r["amount"]),
+            "notional": float(r["notional"]),
+            "account": None if account is None else {
+                "account": account, "address": _owner(r["address"]),
+                "label": labels.get((r["exchange"], account)), "url": _explorer_url(r["exchange"], account)},
+        })
+    return jsonify(hours=hours, limit=limit, min_usd=min_usd, liquidations=out)
+
+
 FEED_HOURS = 24
 FEED_MAX_LIMIT = 200
 FEED_MAX_MIN_USD = 10_000_000
@@ -783,6 +823,135 @@ def large_trade_accounts():
             "markets": list(r["markets"]), "last_time": int(r["last_ts"].timestamp()),
         })
     return jsonify(hours=hours, limit=limit, as_of=int(now.timestamp()), accounts=accounts)
+
+
+# The positions section compares the newest snapshot with the one about an
+# hour before it; snapshots come every five minutes, so one falls in the slack.
+POSITION_CHANGE = timedelta(hours=1)
+POSITION_CHANGE_SLACK = timedelta(minutes=15)
+
+
+def _position_rows(rows, label_of: dict, registry, prior: dict | None) -> dict[str, list[dict]]:
+    """Positions per label, its addresses summed per venue market, with the
+    change from `prior` ((wallet, exchange, symbol) -> size), which is None
+    when a label has no snapshot from about an hour before."""
+    markets: dict[str, dict[tuple[str, str], dict]] = {}
+    for r in rows:
+        size = float(r["size"])
+        m = markets.setdefault(label_of[r["wallet"]], {}).setdefault((r["exchange"], r["symbol"]), {
+            "exchange": r["exchange"], "symbol": r["symbol"], "size": 0.0, "mark": None,
+            "cost": 0.0, "entry_known": True, "signs": set(), "unrealized_pnl": 0.0, "wallets": set()})
+        m["size"] += size
+        m["signs"].add(size > 0)
+        m["wallets"].add(r["wallet"])
+        if r["mark_price"] is not None:
+            m["mark"] = float(r["mark_price"])
+        if r["entry_price"] is None:
+            m["entry_known"] = False
+        else:
+            m["cost"] += size * float(r["entry_price"])
+        m["unrealized_pnl"] += float(r["unrealized_pnl"] or 0)
+    out: dict[str, list[dict]] = {}
+    for label, by_market in markets.items():
+        for (exchange, symbol), m in by_market.items():
+            venue = registry.venue_identity(exchange, symbol)
+            mark = m["mark"]
+            change = None
+            if prior is not None:
+                before = sum(size for (wallet, ex, sym), size in prior.items()
+                             if ex == exchange and sym == symbol and label_of.get(wallet) == label)
+                change = m["size"] - before
+            out.setdefault(label, []).append({
+                "exchange": exchange, "venue": venue.key, "venue_label": venue.label,
+                "symbol": symbol, "asset": registry.asset_for(symbol),
+                "size": m["size"], "mark": mark,
+                # Addresses on opposite sides have no single entry price.
+                "entry": m["cost"] / m["size"] if m["entry_known"] and len(m["signs"]) == 1 and m["size"] else None,
+                "notional": m["size"] * mark if mark is not None else None,
+                "unrealized_pnl": m["unrealized_pnl"],
+                "change_size": change,
+                "change_notional": change * mark if change is not None and mark is not None else None,
+            })
+    return out
+
+
+@bp.get("/wallet-positions")
+def wallet_positions():
+    """Each tracked wallet's open positions in its newest snapshot, its
+    addresses summed, with exposure totals and the change from the snapshot
+    about an hour earlier; markets closed since then show at zero."""
+    wallets = current_app.extensions.get("tracked_wallets", [])
+    registry = current_app.extensions["symbols"]
+    store = _store()
+    now = datetime.now(timezone.utc)
+    addresses = [w["address"] for w in wallets]
+    latest = store.wallet_accounts_between(addresses, now - timedelta(days=1), now) if wallets else []
+    earlier = store.wallet_accounts_between(
+        addresses, now - POSITION_CHANGE - POSITION_CHANGE_SLACK, now - POSITION_CHANGE) if wallets else []
+    rows_now = store.wallet_positions_at([(r["exchange"], r["wallet"], r["ts"]) for r in latest])
+    rows_then = store.wallet_positions_at([(r["exchange"], r["wallet"], r["ts"]) for r in earlier])
+    label_of = {w["address"]: w["label"] for w in wallets}
+    had_then = {r["wallet"] for r in earlier}
+    prior = {(r["wallet"], r["exchange"], r["symbol"]): float(r["size"]) for r in rows_then}
+    current = _position_rows(rows_now, label_of, registry, prior)
+    # Markets a wallet held an hour ago and has since closed.
+    closed = _position_rows(rows_then, label_of, registry, None)
+    out = []
+    for label, group in wallet_groups(wallets).items():
+        accounts = [r for r in latest if r["wallet"] in group["addresses"]]
+        comparable = bool(accounts) and all(a["wallet"] in had_then for a in accounts)
+        rows = current.get(label, [])
+        if not comparable:
+            for row in rows:
+                row["change_size"] = row["change_notional"] = None
+        else:
+            held = {(row["exchange"], row["symbol"]) for row in rows}
+            for row in closed.get(label, []):
+                if (row["exchange"], row["symbol"]) not in held:
+                    rows.append({**row, "size": 0.0, "notional": 0.0, "entry": None, "unrealized_pnl": 0.0,
+                                 "change_size": -row["size"],
+                                 "change_notional": -row["notional"] if row["notional"] is not None else None})
+        notionals = [row["notional"] for row in rows if row["notional"] is not None]
+        long = sum(n for n in notionals if n > 0)
+        short = -sum(n for n in notionals if n < 0)
+        # Hyperliquid's unified accounts report no equity: sum what is reported,
+        # and give leverage only when every account holding positions reported.
+        reported = [a["equity"] for a in accounts if a["equity"] is not None]
+        equity = float(sum(reported)) if reported else None
+        backed = all(a["equity"] is not None for a in accounts if a["positions"])
+        out.append({
+            "label": label, "venue": group["venue"], "addresses": len(group["addresses"]),
+            "as_of": int(min(a["ts"] for a in accounts).timestamp()) if accounts else None,
+            "equity": equity, "equity_partial": len(reported) < len(accounts),
+            "long": long, "short": short, "net": long - short, "gross": long + short,
+            "leverage": (long + short) / equity if equity and backed else None,
+            "unrealized_pnl": sum(row["unrealized_pnl"] for row in rows),
+            "positions": sum(1 for row in rows if row["size"]),
+            "rows": sorted(rows, key=lambda row: abs(row["notional"] or 0), reverse=True),
+        })
+    return jsonify(change_hours=POSITION_CHANGE.total_seconds() / 3600, wallets=out)
+
+
+@bp.get("/wallet-position-history")
+def wallet_position_history():
+    """Each tracked wallet's position in one market at every snapshot of the
+    window, its addresses summed per five minutes: the chart's position lines."""
+    symbol = request.args.get("symbol", "")
+    try:
+        hours = min(max(float(request.args.get("hours", 48)), 1.0), 24 * 14)
+    except ValueError:
+        return jsonify(error="hours must be a number"), 400
+    wallets = current_app.extensions.get("tracked_wallets", [])
+    labels = {w["address"]: w["label"] for w in wallets}
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows = _store().wallet_position_history(symbol, list(labels), since) if wallets else []
+    series: dict[str, dict[int, float]] = {label: {} for label in labels.values()}
+    for r in rows:
+        points = series[labels[r["wallet"]]]
+        time = int(r["ts"].timestamp()) // 300 * 300
+        points[time] = points.get(time, 0.0) + float(r["size"])
+    return jsonify({label: [{"time": time, "size": size} for time, size in sorted(points.items())]
+                    for label, points in series.items()})
 
 
 @bp.get("/execution-history")

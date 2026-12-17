@@ -66,7 +66,6 @@ class RiseScraper(BaseExchangeScraper):
     base_url: ClassVar[str] = "https://api.rise.trade"
     market_type: ClassVar[MarketType] = MarketType.PERP       # perp-only venue
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
-    supports_wide_liquidity: ClassVar[bool] = True
     capabilities: ClassVar[frozenset[Capability]] = frozenset(
         {
             Capability.OHLCV,
@@ -297,12 +296,6 @@ class RiseScraper(BaseExchangeScraper):
                 )
             )
         return out
-
-  
-
-    async def list_perp_symbols(self) -> list[str]:
-        markets = await self._market_map(refresh=True)
-        return [name for name, m in markets.items() if self._is_live(m)]
 
     async def fetch_venue_volume(self) -> dict:
         markets = await self._market_map(refresh=True)

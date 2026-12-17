@@ -8,7 +8,10 @@ Hyperliquid's hourly, so the two venues' capture windows rarely coincide.
 
 Contract:
 
-    endpoint   wss://fstream.binance.com/ws
+    endpoint   wss://fstream.binance.com/market/ws
+               (the bare /ws path still accepts connections and subscriptions
+               but has sent no market data since Binance retired its legacy
+               URLs on 2026-04-23; checked 2026-12-15)
     subscribe  {"method":"SUBSCRIBE","params":["btcusdt@aggTrade",...],"id":1}
                one frame covers every symbol, unlike Hyperliquid's per-coin form
     ack        {"result":null,"id":1}
@@ -56,7 +59,7 @@ from data_collection.streams import BaseExchangeStream
 
 class BinanceFuturesTradesStream(BaseExchangeStream):
     exchange: ClassVar[Exchange] = Exchange.BINANCE
-    ws_url: ClassVar[str] = "wss://fstream.binance.com/ws"
+    ws_url: ClassVar[str] = "wss://fstream.binance.com/market/ws"
     capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
     kind: ClassVar[str] = "trades"
 

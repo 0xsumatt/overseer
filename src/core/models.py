@@ -21,6 +21,9 @@ class Trade:
     # addresses in lower case, Lighter account indexes as decimal strings).
     buyer: str | None = None
     seller: str | None = None
+    # A forced close, where the venue's tape says so (Lighter). The liquidated
+    # account is the taker: the buyer when `side` is BUY (a short closed).
+    liquidation: bool = False
 
     # natural key for idempotent upserts
     @property
@@ -31,6 +34,31 @@ class Trade:
     def notional(self) -> Decimal:
         """Quote notional; USD for the dollar-quoted venues that name accounts."""
         return self.price * self.amount
+
+
+@dataclass(frozen=True, slots=True)
+class Liquidation:
+    """One forced close of a position as the venue publishes it. `side` is the
+    liquidated position's, "long" or "short"; `price` the fill price, or the
+    bankruptcy price where that is all the venue gives (Bybit); `account` the
+    liquidated account where the venue names it."""
+
+    exchange: Exchange
+    symbol: str
+    liquidation_id: str          # the venue's event key, unique per symbol
+    ts: datetime
+    side: str
+    price: Decimal
+    amount: Decimal
+    account: str | None = None
+
+    @property
+    def notional(self) -> Decimal:
+        return self.price * self.amount
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.exchange, self.symbol, self.liquidation_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +101,34 @@ class LargeTrade:
     @property
     def key(self) -> tuple[str, str, str]:
         return (self.exchange, self.symbol, self.trade_id)
+
+
+@dataclass(frozen=True, slots=True)
+class WalletPosition:
+    """One open perp position of a tracked account in a snapshot. `size` is
+    signed base units: positive long, negative short."""
+
+    exchange: Exchange
+    wallet: str
+    symbol: str
+    ts: datetime
+    size: Decimal
+    mark_price: Decimal | None
+    entry_price: Decimal | None
+    unrealized_pnl: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class WalletAccount:
+    """A tracked account's snapshot summary: written even when it holds no
+    positions, so a flat account reads as flat rather than missing. `equity`
+    is None where the venue reports none per market (shared-balance modes)."""
+
+    exchange: Exchange
+    wallet: str
+    ts: datetime
+    equity: Decimal | None
+    positions: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,65 +265,8 @@ class TradeFlow:
     close: Decimal
 
     @property
-    def large_imbalance(self) -> Decimal | None:
-        """Directional imbalance among LARGE trades only. Diverging from the
-        all-trades imbalance is the interesting case: retail leaning one way
-        while size leans the other."""
-        total = self.large_buy_volume + self.large_sell_volume
-        if not total:
-            return None
-        return (self.large_buy_volume - self.large_sell_volume) / total
-
-    @property
-    def imbalance(self) -> Decimal | None:
-        """(buys - sells) / volume, in [-1, 1]. Positive when takers are
-        lifting offers — the directional-pressure signal that shows flow
-        building ahead of a funding settlement."""
-        if not self.volume:
-            return None
-        return (self.buy_volume - self.sell_volume) / self.volume
-
-    @property
     def key(self) -> tuple[str, str, str, datetime]:
         return (self.exchange, self.market_type, self.symbol, self.bucket)
-
-
-@dataclass(frozen=True, slots=True)
-class LeverageStats:
-    """Pool TVL + effective leverage for one leveraged token, per bar.
-
-    NAV is not here — it arrives as OHLC and is stored in `ohlcv` under
-    market_type = LEVERAGED_TOKEN. Both fields are optional because they come
-    from two separate endpoints whose bar alignment is not yet confirmed; a
-    record is emitted when either side has a value.
-    """
-
-    exchange: Exchange
-    symbol: str                  # token symbol, e.g. "xBTC"
-    interval: Timeframe
-    ts: datetime                 # bar open time, UTC
-    total_value: Decimal | None  # collateral pool TVL, quote notional
-    leverage: Decimal | None     # ASSET TVL / xASSET market cap
-
-    @property
-    def collateral_ratio(self) -> Decimal | None:
-        """CR implied by effective leverage.
-
-        Both are ratios on the same two quantities: with pool value C and
-        stablecoin liability D, leverage L = C / (C - D) and CR = C / D, so
-        CR = L / (L - 1). Sanity check against Hylo's published target — 3x
-        leverage gives 1.5, i.e. the 150% CR they aim for.
-
-        None below L <= 1, where the identity breaks down: that means the pool
-        carries no stablecoin liability at all, so there is no ratio to report.
-        """
-        if self.leverage is None or self.leverage <= 1:
-            return None
-        return self.leverage / (self.leverage - 1)
-
-    @property
-    def key(self) -> tuple[str, str, str, datetime]:
-        return (self.exchange, self.symbol, self.interval, self.ts)
 
 
 @dataclass(frozen=True, slots=True)

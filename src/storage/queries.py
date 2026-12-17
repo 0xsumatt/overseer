@@ -685,6 +685,68 @@ class ReadStorage:
             (since, since, limit),
         )
 
+    def wallet_accounts_between(self, addresses: list[str], since: datetime,
+                                until: datetime) -> list[Row]:
+        """Each tracked account's newest snapshot summary between `since` and
+        `until`: the positions section reads the latest, and the one about an
+        hour earlier for the change."""
+        return self._fetch(
+            """
+            SELECT DISTINCT ON (exchange, wallet) exchange, wallet, ts, equity, positions
+            FROM wallet_accounts
+            WHERE wallet = ANY(%s) AND ts >= %s AND ts <= %s
+            ORDER BY exchange, wallet, ts DESC
+            """,
+            (addresses, since, until),
+        )
+
+    def wallet_positions_at(self, snapshots: list[tuple[str, str, datetime]]) -> list[Row]:
+        """The open positions of the given (exchange, wallet, ts) snapshots."""
+        if not snapshots:
+            return []
+        exchanges, wallets, stamps = map(list, zip(*snapshots))
+        return self._fetch(
+            """
+            SELECT p.exchange, p.wallet, p.ts, p.symbol, p.size, p.mark_price, p.entry_price,
+                   p.unrealized_pnl
+            FROM wallet_positions p
+            JOIN unnest(%s::text[], %s::text[], %s::timestamptz[]) AS s(exchange, wallet, ts)
+              ON p.exchange = s.exchange AND p.wallet = s.wallet AND p.ts = s.ts
+            """,
+            (exchanges, wallets, stamps),
+        )
+
+    def wallet_position_history(self, symbol: str, addresses: list[str], since: datetime) -> list[Row]:
+        """Each tracked account's position in `symbol` at every snapshot since
+        `since`, oldest first: zero where the snapshot holds none of it."""
+        return self._fetch(
+            """
+            SELECT a.wallet, a.ts, coalesce(p.size, 0) AS size
+            FROM wallet_accounts a
+            LEFT JOIN wallet_positions p
+              ON p.exchange = a.exchange AND p.wallet = a.wallet AND p.ts = a.ts AND p.symbol = %s
+            WHERE a.wallet = ANY(%s) AND a.ts >= %s
+            ORDER BY a.ts
+            """,
+            (symbol, addresses, since),
+        )
+
+    def liquidations(self, since: datetime, min_notional: float, limit: int) -> list[Row]:
+        """Liquidations of at least `min_notional` since `since`, newest first,
+        with a Lighter account's owner address once known."""
+        return self._fetch(
+            """
+            SELECT l.ts, l.exchange, l.symbol, l.side, l.price, l.amount,
+                   l.price * l.amount AS notional, l.account, a.l1_address AS address
+            FROM liquidations l
+            LEFT JOIN lighter_accounts a ON l.exchange = 'lighter' AND a.account_index = l.account
+            WHERE l.ts >= %s AND l.price * l.amount >= %s
+            ORDER BY l.ts DESC
+            LIMIT %s
+            """,
+            (since, min_notional, limit),
+        )
+
     def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:
         """Latest daily-sweep total per exchange, keyed — the wallet-share
         denominator. A venue with no sweep yet is simply absent from the dict

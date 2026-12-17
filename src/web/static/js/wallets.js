@@ -1,13 +1,20 @@
 // Tracked wallets page. colorFor / labelFor / chartOptions / legendReadout /
 // fixedFormatter / rowAt come from venues.js.
 (() => {
-document.querySelectorAll('[data-fills-scroll], [data-large-scroll], [data-feed-scroll], [data-accounts-scroll]')
+document.querySelectorAll('[data-fills-scroll], [data-large-scroll], [data-feed-scroll], [data-accounts-scroll], [data-positions-scroll], [data-liq-scroll]')
   .forEach(box => Overseer.scrollFade(box));
 const walletState = Overseer.pageState();
 const walletFilters = Overseer.filterState('wallets');
 
 // ---- large trades: any account, at or above the venue's threshold ----------
 const escapeHtml = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+// A price below 1 keeps four significant digits (0.00001820, not 0.0000).
+const priceText = value => {
+  if (value == null) return Fmt.DASH;
+  const magnitude = Math.abs(value);
+  return magnitude >= 1 || magnitude === 0 ? fixedFormatter([value])(value)
+    : Fmt.number(value, Math.min(10, 3 - Math.floor(Math.log10(magnitude))));
+};
 // 0x5b5d…c060 for an address; a Lighter account index is short enough to show whole.
 const shortAccount = account => (account.length > 14 ? `${account.slice(0, 6)}…${account.slice(-4)}` : account);
 
@@ -40,7 +47,7 @@ function largeRow(t) {
       <td class="${t.side === 'buy' ? 'text-long' : 'text-short'}">${t.side}</td>
       <td class="num text-body">${Fmt.usdCompact(t.notional)}</td>
       <td class="num text-dim">${fixedFormatter([t.amount])(t.amount)}</td>
-      <td class="num text-dim">${fixedFormatter([t.price])(t.price)}</td>
+      <td class="num text-dim">${priceText(t.price)}</td>
       <td class="whitespace-nowrap">${party(t.buyer)}</td>
       <td class="whitespace-nowrap">${party(t.seller)}</td>
     </tr>`;
@@ -61,6 +68,50 @@ async function loadLarge({ forceRefresh = false } = {}) {
   }
 }
 Overseer.poll(loadLarge, 60);
+
+// ---- large liquidations: every venue that publishes them -------------------
+function liquidationRow(l) {
+  const market = l.asset && l.asset !== l.symbol
+    ? `${escapeHtml(l.symbol)} <span class="text-faint">${escapeHtml(l.asset)}</span>`
+    : escapeHtml(l.symbol);
+  return `
+    <tr>
+      <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(l.time)}">${Fmt.time(l.time)}</td>
+      <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
+            style="--swatch:${colorFor(l.venue)}"></span>
+        <span class="ml-2 align-middle text-body">${escapeHtml(l.venue_label || labelFor(l.venue))}</span></td>
+      <td class="whitespace-nowrap text-body">${market}</td>
+      <td class="${l.side === 'long' ? 'text-long' : 'text-short'}">${l.side}</td>
+      <td class="num text-body">${Fmt.usdCompact(l.notional)}</td>
+      <td class="num text-dim">${fixedFormatter([l.amount])(l.amount)}</td>
+      <td class="num text-dim">${priceText(l.price)}</td>
+      <td class="whitespace-nowrap">${party(l.account)}</td>
+    </tr>`;
+}
+
+let liquidationRequest = 0;
+async function loadLiquidations({ forceRefresh = false } = {}) {
+  const request = ++liquidationRequest;
+  const minUsd = document.getElementById('liq-min').value;
+  try {
+    const data = await Overseer.requestJSON(
+      `/api/liquidations?${new URLSearchParams({ hours: 24, min_usd: minUsd, limit: 100 })}`, { forceRefresh });
+    if (request !== liquidationRequest) return;
+    document.getElementById('liq-body').innerHTML = data.liquidations.length
+      ? data.liquidations.map(liquidationRow).join('')
+      : `<tr><td colspan="8" class="empty-cell">No liquidations of at least ${Fmt.usdCompact(data.min_usd)}
+           in the last ${data.hours}h. Choose a smaller minimum size.</td></tr>`;
+    walletState.ready('liquidations');
+  } catch (error) {
+    if (request === liquidationRequest) walletState.error('Large liquidations', loadLiquidations, 'liquidations');
+  }
+}
+walletFilters.restoreSelect(document.getElementById('liq-min'));
+document.getElementById('liq-min').addEventListener('change', event => {
+  walletFilters.set('liq-min', event.target.value);
+  loadLiquidations();
+});
+Overseer.poll(loadLiquidations, 60);
 
 // ---- fill history: each wallet's fills per market and side ----------------
 // Computed at most hourly on the server, like the ranking below; the live
@@ -151,6 +202,92 @@ document.getElementById('accounts-hours').addEventListener('change', event => {
 });
 Overseer.poll(loadAccounts, 600);
 
+// ---- positions: each wallet's open perps in its newest snapshot ------------
+const positionsBody = document.getElementById('positions-body');
+if (positionsBody) {
+  const POSITION_ROWS = 100;
+  const tone = value => (value > 0 ? 'text-long' : value < 0 ? 'text-short' : 'text-dim');
+  const signedUsd = value => Fmt.usdCompact(value, { sign: true });
+  let positionsData = null;
+
+  const positionCard = w => `
+    <div class="kpi flex flex-col gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="legend-swatch" data-shape="dot" style="--swatch:${colorFor(w.venue)}"></span>
+        <span class="font-mono text-data font-medium text-body">${escapeHtml(w.label.toUpperCase())}</span>
+        <span class="font-mono text-label text-dim">${labelFor(w.venue)}</span>
+      </div>
+      <p class="kpi-value ${tone(w.net)}">${signedUsd(w.net)}<span class="ml-2 text-data text-dim">net</span></p>
+      <p class="meta-line"><span>long ${Fmt.usdCompact(w.long)}</span><span>short ${Fmt.usdCompact(w.short)}</span>
+        <span>unrealised ${signedUsd(w.unrealized_pnl)}</span></p>
+      <p class="meta-line"><span${w.equity_partial ? ' title="Some addresses report no equity (Hyperliquid unified accounts)"' : ''}>equity ${
+        w.equity == null ? Fmt.DASH : `${w.equity_partial ? '≥ ' : ''}${Fmt.usdCompact(w.equity)}`}</span>${
+        w.leverage == null ? '' : `<span>${Fmt.number(w.leverage, w.leverage < 1 ? 2 : 1)}× gross</span>`}<span>${
+        Fmt.number(w.positions, 0)} position${w.positions === 1 ? '' : 's'}</span><span>${
+        w.as_of ? `as of ${Fmt.time(w.as_of, { seconds: false })}` : 'no snapshot yet'}</span></p>
+    </div>`;
+
+  const positionRow = r => {
+    const market = r.asset && r.asset !== r.symbol
+      ? `${escapeHtml(r.symbol)} <span class="text-faint">${escapeHtml(r.asset)}</span>`
+      : escapeHtml(r.symbol);
+    const price = priceText;
+    return `
+    <tr>
+      <td class="whitespace-nowrap text-body">${escapeHtml(r.label)}</td>
+      <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
+            style="--swatch:${colorFor(r.venue)}"></span>
+        <span class="ml-2 align-middle text-body">${escapeHtml(r.venue_label || labelFor(r.venue))}</span></td>
+      <td class="whitespace-nowrap text-body">${market}</td>
+      <td class="${tone(r.size)}">${r.size > 0 ? 'long' : r.size < 0 ? 'short' : 'closed'}</td>
+      <td class="num text-dim">${price(Math.abs(r.size))}</td>
+      <td class="num text-body">${r.notional == null ? Fmt.DASH : Fmt.usdCompact(Math.abs(r.notional))}</td>
+      <td class="num text-dim">${price(r.entry)}</td>
+      <td class="num text-dim">${price(r.mark)}</td>
+      <td class="num ${tone(r.unrealized_pnl)}">${signedUsd(r.unrealized_pnl)}</td>
+      <td class="num ${tone(r.change_notional ?? 0)}" title="Bought (+) or sold (−) since the snapshot an hour earlier">${
+        r.change_notional == null ? Fmt.DASH : signedUsd(r.change_notional)}</td>
+    </tr>`;
+  };
+
+  const renderPositions = () => {
+    if (!positionsData) return;
+    const wallet = document.getElementById('positions-wallet').value;
+    const byChange = document.getElementById('positions-sort').value === 'change';
+    const rows = positionsData.wallets.filter(w => !wallet || w.label === wallet)
+      .flatMap(w => w.rows.map(r => ({ ...r, label: w.label })));
+    const weight = r => Math.abs((byChange ? r.change_notional : r.notional) ?? 0);
+    rows.sort((a, b) => weight(b) - weight(a));
+    positionsBody.innerHTML = rows.length
+      ? rows.slice(0, POSITION_ROWS).map(positionRow).join('')
+      : `<tr><td colspan="10" class="empty-cell">${positionsData.wallets.some(w => w.as_of)
+          ? 'No open positions.' : 'No position snapshot yet: the first comes within five minutes of the scheduler starting.'}</td></tr>`;
+    document.getElementById('positions-scope').textContent = rows.length > POSITION_ROWS
+      ? `Open perps · ${POSITION_ROWS} of ${Fmt.number(rows.length, 0)} shown` : 'Open perps · a snapshot every 5 minutes';
+  };
+
+  const loadPositions = async ({ forceRefresh = false } = {}) => {
+    try {
+      positionsData = await Overseer.requestJSON('/api/wallet-positions', { forceRefresh });
+      document.getElementById('positions-cards').innerHTML = positionsData.wallets.map(positionCard).join('');
+      renderPositions();
+      walletState.ready('positions');
+    } catch (error) {
+      walletState.error('Positions', loadPositions, 'positions');
+    }
+  };
+
+  for (const id of ['positions-wallet', 'positions-sort']) {
+    const select = document.getElementById(id);
+    walletFilters.restoreSelect(select);
+    select.addEventListener('change', event => {
+      walletFilters.set(id, event.target.value);
+      renderPositions();
+    });
+  }
+  Overseer.poll(loadPositions, 120);
+}
+
 // ---- live fills: tracked wallets' newest fills of at least a chosen size ----
 const feedBody = document.getElementById('feed-body');
 if (feedBody) {
@@ -177,7 +314,7 @@ if (feedBody) {
       <td class="${f.maker === false ? 'text-phosphor' : 'text-dim'}">${roleText(f.maker)}</td>
       <td class="num text-body">${Fmt.usdCompact(f.notional)}</td>
       <td class="num text-dim">${fixedFormatter([f.amount])(f.amount)}</td>
-      <td class="num text-dim">${fixedFormatter([f.price])(f.price)}</td>
+      <td class="num text-dim">${priceText(f.price)}</td>
     </tr>`;
   };
 
@@ -254,20 +391,27 @@ async function loadWallets({ forceRefresh = false } = {}) {
   const request = ++walletRequest;
   const symbol = document.getElementById('wsym').value;
   const hours = document.getElementById('whours').value;
+  // Position plots each wallet's snapshot size; net flow cumulates its fills
+  // from the window start, so it shows drift rather than inventory.
+  const positions = document.getElementById('wseries').value === 'position';
   // price context comes from hyperliquid, whose bare-coin symbols match the
   // wallet venues' convention (HL + lighter both call it just "BTC")
   const pxQs = new URLSearchParams({ exchange: 'hyperliquid', market_type: 'perp',
                                      symbol, interval: '1m', hours, limit: 5000 });
-  walletState.loading('Loading wallet flows');
+  walletState.loading(positions ? 'Loading wallet positions' : 'Loading wallet flows');
   try {
     const [flows, candles] = await Promise.all([
       Overseer.requestJSON(
-        `/api/wallet-flows?${new URLSearchParams({ symbol, hours })}`,
+        `/api/${positions ? 'wallet-position-history' : 'wallet-flows'}?${new URLSearchParams({ symbol, hours })}`,
         { forceRefresh },
       ),
       Overseer.requestJSON(`/api/candles?${pxQs}`, { forceRefresh }),
     ]);
     if (request !== walletRequest) return;
+    document.getElementById('wchart-name').textContent = positions ? 'Position vs price' : 'Net flow vs price';
+    document.getElementById('wchart-unit').textContent = positions
+      ? 'Position: signed base units, + long, − short, left axis'
+      : 'Flow: buys − sells, base units, left axis';
     document.getElementById('wchart-scope').textContent =
       `${symbol} · ${document.getElementById('whours').selectedOptions[0].textContent}`;
     handles.forEach(h => chart.removeSeries(h));
@@ -293,12 +437,12 @@ async function loadWallets({ forceRefresh = false } = {}) {
         color: style.color, lineStyle: style.lineStyle, lineWidth: 2, priceScaleId: 'left',
         priceFormat: FLOW_FORMAT, lastValueVisible: false, priceLineVisible: false,
       });
-      const rows = pts.map(p => ({ time: p.time, value: (cum += p.net) }));
+      const rows = pts.map(p => ({ time: p.time, value: positions ? p.size : (cum += p.net) }));
       line.setData(rows);
       handles.push(line);
       // The swatch mirrors the line it stands for, so the legend still
       // identifies a series when two wallets share a venue hue.
-      entries.push({ label: `${label.toUpperCase()} net flow ${labelFor(WALLET_VENUE[label])}`,
+      entries.push({ label: `${label.toUpperCase()} ${positions ? 'position' : 'net flow'} ${labelFor(WALLET_VENUE[label])}`,
                      color: style.color, shape: style.lineStyle !== 0 ? 'dash' : 'line', unit: 'flow', rows });
     });
     // One precision per unit group: the flows share a formatter, price has its own.
@@ -314,11 +458,13 @@ async function loadWallets({ forceRefresh = false } = {}) {
     })));
     chart.timeScale().fitContent();
     const hasFlow = Object.values(flows).some(points => points.length);
-    if (candles.length || hasFlow) walletState.ready();
+    if (hasFlow || (candles.length && !positions)) walletState.ready();
+    else if (positions) walletState.empty(`No position snapshots for ${symbol} in this window. ` +
+      'They start when the scheduler first reads positions; choose another asset or Net flow.');
     else walletState.empty(`No wallet flows or prices for ${symbol} in this window. ` +
       'Choose another asset or a longer window.');
   } catch (error) {
-    if (request === walletRequest) walletState.error('Wallet flow', loadWallets);
+    if (request === walletRequest) walletState.error(positions ? 'Wallet positions' : 'Wallet flow', loadWallets);
   }
 }
 
@@ -464,17 +610,14 @@ async function loadMix({ forceRefresh = false } = {}) {
   }
 }
 
-for (const id of ['wsym', 'whours']) {
-  walletFilters.restoreSelect(document.getElementById(id));
+for (const id of ['wsym', 'whours', 'wseries']) {
+  const select = document.getElementById(id);
+  walletFilters.restoreSelect(select);
+  select.addEventListener('change', event => {
+    walletFilters.set(id, event.target.value);
+    loadWallets();
+  });
 }
-document.getElementById('wsym').addEventListener('change', event => {
-  walletFilters.set('wsym', event.target.value);
-  loadWallets();
-});
-document.getElementById('whours').addEventListener('change', event => {
-  walletFilters.set('whours', event.target.value);
-  loadWallets();
-});
 Overseer.poll(loadWallets, 120);
 Overseer.poll(loadShare, 120);
 Overseer.poll(loadMix, 120);

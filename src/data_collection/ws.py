@@ -18,10 +18,9 @@ class WsHealth:
     """Point-in-time view of a connection, for the heartbeat translator."""
 
     connected: bool
-    frames: int                    
+    frames: int
     reconnects: int
-    seconds_since_frame: float | None    
-    seconds_since_payload: float | None  
+    seconds_since_payload: float | None
     last_error: str | None
 
 
@@ -36,9 +35,6 @@ class _Listener(WSListener):
 
     def on_ws_frame(self, transport: WSTransport, frame: WSFrame) -> None:
         client = self._client
-        now = time.monotonic()
-        client._last_frame_at = now
-
         msg_type = frame.msg_type
         if msg_type == WSMsgType.CLOSE:
             with contextlib.suppress(Exception):
@@ -46,15 +42,13 @@ class _Listener(WSListener):
                 transport.disconnect()
             return
         if msg_type not in (WSMsgType.TEXT, WSMsgType.BINARY):
-            return                   
+            return
 
         client._frames += 1
-        client._last_payload_at = now
+        client._last_payload_at = time.monotonic()
         try:
             client._on_payload(frame.get_payload_as_bytes())
         except Exception:
-           
-            client._parse_errors += 1
             log.exception("%s: payload handler raised", client.name)
 
     def on_ws_disconnected(self, transport: WSTransport) -> None:
@@ -104,9 +98,7 @@ class WsClient:
 
         self._connected = False
         self._frames = 0
-        self._parse_errors = 0
         self._reconnects = 0
-        self._last_frame_at: float | None = None
         self._last_payload_at: float | None = None
         self._last_error: str | None = None
         self._transport: WSTransport | None = None
@@ -117,7 +109,6 @@ class WsClient:
     def _on_connected(self, transport: WSTransport) -> None:
         self._connected = True
         self._transport = transport
-        self._last_frame_at = time.monotonic()
         log.info("%s: connected", self.name)
 
     def _on_disconnected(self) -> None:
@@ -133,9 +124,6 @@ class WsClient:
             connected=self._connected,
             frames=self._frames,
             reconnects=self._reconnects,
-            seconds_since_frame=(
-                None if self._last_frame_at is None else now - self._last_frame_at
-            ),
             seconds_since_payload=(
                 None if self._last_payload_at is None else now - self._last_payload_at
             ),

@@ -12,8 +12,9 @@ import asyncpg
 from core.depth import DepthSnapshot
 from core.enums import Exchange, MarketType, Timeframe
 from core.execution_history import ExecutionSample
-from core.models import (OHLCV, FundingRate, LargeTrade, LeverageStats, LiquiditySnapshot,
-                         OrderBookSnapshot, Trade, TradeFlow, VenueTvl, VenueVolume, WalletFill)
+from core.models import (OHLCV, FundingRate, LargeTrade, Liquidation, LiquiditySnapshot,
+                         OrderBookSnapshot, Trade, TradeFlow, VenueTvl, VenueVolume, WalletAccount,
+                         WalletFill, WalletPosition)
 
 log = logging.getLogger("overseer.storage")
 
@@ -76,6 +77,39 @@ _LARGE_TRADE_COLS: tuple[_Col, ...] = (
 )
 _LARGE_TRADE_CONFLICT = ("exchange", "symbol", "trade_id", "ts")
 
+_WALLET_POSITION_COLS: tuple[_Col, ...] = (
+    ("exchange",       "text",        lambda r: r.exchange.value),
+    ("wallet",         "text",        lambda r: r.wallet),
+    ("symbol",         "text",        lambda r: r.symbol),
+    ("ts",             "timestamptz", lambda r: r.ts),
+    ("size",           "numeric",     lambda r: r.size),
+    ("mark_price",     "numeric",     lambda r: r.mark_price),
+    ("entry_price",    "numeric",     lambda r: r.entry_price),
+    ("unrealized_pnl", "numeric",     lambda r: r.unrealized_pnl),
+)
+_WALLET_POSITION_CONFLICT = ("exchange", "wallet", "symbol", "ts")
+
+_WALLET_ACCOUNT_COLS: tuple[_Col, ...] = (
+    ("exchange",  "text",        lambda r: r.exchange.value),
+    ("wallet",    "text",        lambda r: r.wallet),
+    ("ts",        "timestamptz", lambda r: r.ts),
+    ("equity",    "numeric",     lambda r: r.equity),
+    ("positions", "int",         lambda r: r.positions),
+)
+_WALLET_ACCOUNT_CONFLICT = ("exchange", "wallet", "ts")
+
+_LIQUIDATION_COLS: tuple[_Col, ...] = (
+    ("exchange",       "text",        lambda r: r.exchange.value),
+    ("symbol",         "text",        lambda r: r.symbol),
+    ("liquidation_id", "text",        lambda r: r.liquidation_id),
+    ("ts",             "timestamptz", lambda r: r.ts),
+    ("side",           "text",        lambda r: r.side),
+    ("price",          "numeric",     lambda r: r.price),
+    ("amount",         "numeric",     lambda r: r.amount),
+    ("account",        "text",        lambda r: r.account),
+)
+_LIQUIDATION_CONFLICT = ("exchange", "symbol", "liquidation_id", "ts")
+
 
 
 _FUNDING_COLS: tuple[_Col, ...] = (
@@ -130,16 +164,6 @@ _VENUE_TVL_COLS: tuple[_Col, ...] = (
     ("tvl_usd",  "numeric",     lambda r: r.tvl_usd),
 )
 _VENUE_TVL_CONFLICT = ("exchange", "ts")
-
-_LEV_STATS_COLS: tuple[_Col, ...] = (
-    ("exchange",    "text",        lambda r: r.exchange.value),
-    ("symbol",      "text",        lambda r: r.symbol),
-    ("interval",    "text",        lambda r: r.interval.value),
-    ("ts",          "timestamptz", lambda r: r.ts),
-    ("total_value", "numeric",     lambda r: r.total_value),
-    ("leverage",    "numeric",     lambda r: r.leverage),
-)
-_LEV_STATS_CONFLICT = ("exchange", "symbol", "interval", "ts")
 
 _FLOW_COLS: tuple[_Col, ...] = (
     ("exchange",    "text",        lambda r: r.exchange.value),
@@ -272,6 +296,17 @@ class Storage:
     async def write_large_trades(self, records: Sequence[LargeTrade]) -> int:
         return await self._bulk_upsert("large_trades", _LARGE_TRADE_COLS, _LARGE_TRADE_CONFLICT, records)
 
+    async def write_wallet_positions(self, records: Sequence[WalletPosition]) -> int:
+        return await self._bulk_upsert(
+            "wallet_positions", _WALLET_POSITION_COLS, _WALLET_POSITION_CONFLICT, records)
+
+    async def write_wallet_accounts(self, records: Sequence[WalletAccount]) -> int:
+        return await self._bulk_upsert(
+            "wallet_accounts", _WALLET_ACCOUNT_COLS, _WALLET_ACCOUNT_CONFLICT, records)
+
+    async def write_liquidations(self, records: Sequence[Liquidation]) -> int:
+        return await self._bulk_upsert("liquidations", _LIQUIDATION_COLS, _LIQUIDATION_CONFLICT, records)
+
     async def _bulk_upsert(
         self,
         table: str,
@@ -334,8 +369,8 @@ class Storage:
         )
 
     async def unresolved_lighter_accounts(self, since: datetime, limit: int) -> list[str]:
-        """Lighter accounts in large trades since `since` whose owner has not
-        been looked up yet, most recently seen first."""
+        """Lighter accounts in large trades or liquidations since `since` whose
+        owner has not been looked up yet, most recently seen first."""
         rows = await self.pool.fetch(
             """
             SELECT account FROM (
@@ -344,6 +379,9 @@ class Storage:
                 UNION ALL
                 SELECT seller, ts FROM large_trades
                 WHERE exchange = 'lighter' AND ts >= $1 AND seller IS NOT NULL
+                UNION ALL
+                SELECT account, ts FROM liquidations
+                WHERE exchange = 'lighter' AND ts >= $1 AND account IS NOT NULL
             ) parties
             WHERE NOT EXISTS (SELECT 1 FROM lighter_accounts a WHERE a.account_index = parties.account)
             GROUP BY account
@@ -468,25 +506,6 @@ class Storage:
         # one. Overwriting would let a partial replay clobber a good row.
         return await self._bulk_upsert(
             "trades_1m", _FLOW_COLS, _FLOW_CONFLICT, records
-        )
-
-    async def write_leverage_stats(self, records: Sequence[LeverageStats]) -> int:
-        # update=True so a re-fetch can correct a bar. Safe against half-erasing
-        # a row: the adapter fetches both series in one call and raises if
-        # either fails, so a NULL here means genuine timestamp misalignment,
-        # which is stable across fetches rather than intermittent.
-        return await self._bulk_upsert(
-            "leveraged_token_stats", _LEV_STATS_COLS, _LEV_STATS_CONFLICT,
-            records, update=True,
-        )
-
-    async def latest_leverage_stats_ts(
-        self, exchange: Exchange, symbol: str, interval: Timeframe
-    ) -> datetime | None:
-        return await self.pool.fetchval(
-            "SELECT max(ts) FROM leveraged_token_stats "
-            "WHERE exchange=$1 AND symbol=$2 AND interval=$3",
-            exchange.value, symbol, interval.value,
         )
 
     async def latest_funding_rows(self, since: datetime) -> list[asyncpg.Record]:

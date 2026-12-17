@@ -30,6 +30,8 @@ class LighterTradesStream(BaseExchangeStream):
     capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
     kind: ClassVar[str] = "trades"
     names_accounts: ClassVar[bool] = True
+    # Liquidations arrive in `liquidation_trades` and typed in `trades`.
+    reports_liquidations: ClassVar[bool] = True
     # 200 client messages a minute per IP, subscriptions and {"type":"ping"}
     # included: one subscribe per 0.34 s stays under it with room for pings.
     send_interval: ClassVar[float] = 0.34
@@ -87,7 +89,10 @@ class LighterTradesStream(BaseExchangeStream):
         if message.get("type") != "update/trade":
             return ()
         out: dict[str, Trade] = {}
-        for row in (message.get("trades") or []) + (message.get("liquidation_trades") or []):
+        # A live liquidation comes in both lists, typed "liquidation" in each.
+        rows = [(row, False) for row in message.get("trades") or []]
+        rows += [(row, True) for row in message.get("liquidation_trades") or []]
+        for row, listed in rows:
             symbol = self._symbols.get(row.get("market_id"))
             if symbol is None:
                 continue
@@ -104,5 +109,6 @@ class LighterTradesStream(BaseExchangeStream):
                 ts=datetime.fromtimestamp(row["timestamp"] / 1000, tz=timezone.utc),
                 buyer=str(row["bid_account_id"]),
                 seller=str(row["ask_account_id"]),
+                liquidation=listed or row.get("type") == "liquidation",
             )
         return list(out.values())

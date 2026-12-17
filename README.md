@@ -913,13 +913,43 @@ The scheduler keeps one public trade socket per venue with `stream` set in
 | Raw trades around funding settlements | `trades` | configured markets |
 | Every fill of a tracked wallet: its own side, maker or taker | `wallet_fills` | every subscribed market |
 | Trades of at least `large_trade_usd`, with both accounts | `large_trades` | every subscribed market |
+| Liquidations of at least `liquidation_usd` | `liquidations` | every market of the venues below |
 
 Everything else is read and dropped. Hyperliquid's and Lighter's public tapes
 name both accounts of every trade, so with `stream_all_markets = true` those
 sockets subscribe every listed perp (on Hyperliquid also the markets of the
 HIP-3 venues configured, trade[XYZ]'s), refreshed every six hours so new
 listings join. Binance and Bybit name no accounts and stream their configured
-markets only.
+markets only. Binance's trade stream uses `wss://fstream.binance.com/market/ws`:
+the bare `/ws` path still accepts subscriptions but has sent no market data since
+Binance retired its legacy URLs on 2026-04-23 (found 2026-12-15, when
+`stream:binance_perp:trades` had been receiving nothing).
+
+**Liquidations** of at least `liquidation_usd` ($100k on every venue as
+configured) are stored; smaller ones are everyday noise, while large ones mark
+sell-offs and squeezes. The sources, checked live on 2026-12-15 (BULK
+2026-12-16):
+
+| Venue | Source | Caveat |
+| --- | --- | --- |
+| Binance | `!forceOrder@arr` on `/market/ws`, every market (`stream:binance_perp:liquidations`) | only the largest liquidation per market each second, about a second late; COIN-M rows skipped |
+| Bybit | `allLiquidation.{symbol}` for every linear perp, 10 topics a subscribe (`stream:bybit_perp:liquidations`) | `p` is the bankruptcy price, not the fill |
+| Lighter | liquidation trades in its trade stream, merged per forced order | names the liquidated account (the taker) |
+| BULK | the global `liquidator` topic on `wss://mainnet-ws1.bulk.trade` (`stream:bulk:liquidations`) | the protocol liquidator's handled amount (`responseAmount`), which can be less than the position; ADL summaries not stored; may be silent for days, so no silence alert |
+| Hyperliquid | none | its public trades carry no liquidation flag, and no public feed exists; a node's fill output would be the source |
+| RISEx, QFEX | none | their docs describe no liquidation feed |
+
+BULK's liquidator topic sent nothing in a ten-minute probe (BULK traded 243
+times across 27 markets in that time), so its fields follow BULK's docs, not
+observed events: a negative amount is the liquidator selling, which disposes of
+a liquidated long. Every BULK liquidator event is logged
+(`overseer.liquidations`) until real events confirm that.
+
+Side is stored as the liquidated position's (`long`/`short`): Binance reports
+the forced order's side and Bybit the position's, so they are mapped opposite
+ways. On a quiet sample Binance sent about 39 liquidations a minute and Bybit
+15 across all markets, all under $100k: on a calm day the feed can be empty for
+hours.
 
 Tracked wallets are `[[wallets]]` entries (`venue`, `address`, `label`);
 addresses sharing a label show as one wallet, as Flow Traders' five do. The
@@ -954,10 +984,16 @@ market.
 
 **Tools → Tracked wallets** shows each wallet, its addresses summed:
 
-* Net flow against price and share of venue volume, refreshed every two
-  minutes. The 7-day fill history (`GET /api/wallet-fills`) and the asset
-  list's fill counts come from one read of the last 7 days, made at most once
-  an hour per web worker; the live fills feed covers the last minutes.
+* Net flow or **Position** against price (the Show switch) and share of
+  venue volume, refreshed every two minutes. The 7-day fill history
+  (`GET /api/wallet-fills`) and the asset list's fill counts come from one read
+  of the last 7 days, made at most once an hour per web worker; the live fills
+  feed covers the last minutes.
+* **Positions** (`GET /api/wallet-positions`; chart lines from
+  `GET /api/wallet-position-history?symbol=BTC&hours=48`), every two minutes:
+  each wallet's open perps in its newest snapshot, its addresses summed per
+  market, with net and gross exposure at the mark, unrealised profit, equity
+  and the change since the snapshot an hour earlier (sortable).
 * **Maker / taker** (`GET /api/wallet-maker-taker`), every two minutes: the
   share of filled notional that took liquidity over each trailing hour of the
   last day, and the last hour against the day before it. A shift of 15 points
@@ -980,6 +1016,10 @@ market.
   volume. The ranking is cached for an hour, and a no-cache request does not
   bypass it; `as_of` in the response says when it was computed, and the page
   checks every ten minutes.
+* **Large liquidations** (`GET /api/liquidations?hours=24&min_usd=100000&limit=100`),
+  every minute: liquidations from the venues above at or above the chosen size
+  (from the stored floor, $100K, up to $5M), newest first, with Lighter's liquidated account
+  by label or owner address.
 
 The other refreshes skip the 30-second response cache, so each open page runs
 its own reads. On a week of synthetic data locally (2.5M fills, 175k large
@@ -1004,6 +1044,24 @@ the same form as a Hyperliquid address, so an owner trading on both reads the
 same; the account number stays in the hover and the explorer link. Public
 pools such as LLP report the zero address and keep their number. Apply 019
 before the scheduler restarts and the web reloads.
+
+The `positions:hyperliquid` and `positions:lighter` jobs snapshot every
+tracked wallet's open perpetual positions every five minutes into
+`wallet_positions` and `wallet_accounts` (`migrations/020_wallet_positions.sql`),
+through the same public account reads as the Positions tool, on each venue
+scraper's rate limiter. A Hyperliquid account takes one request per perp DEX
+(native and ten HIP-3 DEXes as of 2026-12-15) plus two: about 30 seconds for the
+six tracked addresses. An account row is written even when flat, so a flat
+wallet reads as zero rather than missing; equity is NULL for Hyperliquid's
+unified accounts, which report none per DEX. On the first live snapshot
+Wintermute held 132 positions ($101M gross, $87.5M net short, $48.5M equity)
+and LLP 210 ($10M gross). Neither venue serves position history, so the
+Position chart starts with the first snapshot. Apply 020 before the scheduler
+restarts and the web reloads.
+
+`liquidations` comes from `migrations/021_liquidations.sql`; apply it before the
+scheduler restarts and the web reloads, like 020. The accounts:lighter job also
+looks up the owners of liquidated Lighter accounts.
 
 ## UI development
 

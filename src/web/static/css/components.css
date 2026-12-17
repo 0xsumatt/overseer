@@ -302,7 +302,6 @@
     background-color: var(--swatch, currentColor);
   }
   .chip[aria-pressed="false"] .chip-swatch { @apply opacity-30; }
-  .chip-value { @apply tabular-nums text-faint; }
   /* A chip can wrap a checkbox, for multiple choice inside a form: checked
      reads exactly like pressed. */
   .chip:has(> input:checked) { @apply border-line-strong bg-panel2 text-body; }

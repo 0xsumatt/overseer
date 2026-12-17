@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% block title %}wallets · overseer{% endblock %}
 {% block content %}
-{{ ui.page_header('Tracked wallets', 'Follow cumulative wallet flow against market price, and every large trade.') }}
+{{ ui.page_header('Tracked wallets', 'Follow wallet positions and flow against market price, and every large trade.') }}
 
 {% if symbols %}
 <div class="toolbar">
@@ -26,6 +26,15 @@
       </select>
     </span>
   </label>
+  <label class="field" for="wseries">
+    <span class="field-label">Show</span>
+    <span class="select-shell">
+      <select id="wseries" class="select select-polished">
+        <option value="flow" selected>Net flow</option>
+        <option value="position">Position</option>
+      </select>
+    </span>
+  </label>
 </div>
 {% endif %}
 
@@ -41,14 +50,14 @@
 {% else %}
   <section class="chart-card" aria-labelledby="wchart-title">
     <div class="panel-header">
-      <h2 id="wchart-title" class="panel-title">Net flow vs price<span id="wchart-scope" class="panel-subtitle"></span></h2>
+      <h2 id="wchart-title" class="panel-title"><span id="wchart-name">Net flow vs price</span><span id="wchart-scope" class="panel-subtitle"></span></h2>
     </div>
     <div id="wlegend" class="legend px-3 pt-2 sm:px-4"></div>
     <div class="wallets-chart-box h-[20rem] sm:h-[26rem]">
       <div id="wchart" class="absolute inset-0"></div>
     </div>
     <p class="meta-line mx-3 mb-3 sm:mx-4">
-      <span>Flow: buys − sells, base units, left axis</span><span>Price: right axis</span>
+      <span id="wchart-unit">Flow: buys − sells, base units, left axis</span><span>Price: right axis</span>
     </p>
   </section>
 
@@ -73,6 +82,48 @@
 {% endif %}
 
 {% if wallets %}
+  <section aria-labelledby="positions-title">
+    <h2 id="positions-title" class="section-label">Positions <span id="positions-scope" class="section-count">Open perps · a snapshot every 5 minutes</span></h2>
+    <div id="positions-cards" class="kpi-grid {{ 'kpi-grid-3' if wallets | length >= 3 else 'kpi-grid-2' }}"></div>
+    <div class="toolbar mb-3 mt-4">
+      <label class="field" for="positions-wallet">
+        <span class="field-label">Wallet</span>
+        <span class="select-shell">
+          <select id="positions-wallet" class="select select-sm select-polished">
+            <option value="">All</option>
+            {% for wallet in wallets %}<option value="{{ wallet.label }}">{{ wallet.label }}</option>{% endfor %}
+          </select>
+        </span>
+      </label>
+      <label class="field" for="positions-sort">
+        <span class="field-label">Sort by</span>
+        <span class="select-shell">
+          <select id="positions-sort" class="select select-sm select-polished">
+            <option value="notional" selected>Size</option>
+            <option value="change">1h change</option>
+          </select>
+        </span>
+      </label>
+    </div>
+    <div class="table-card">
+      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-positions-scroll>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Wallet</th><th scope="col">Venue</th><th scope="col">Market</th>
+              <th scope="col">Side</th><th scope="col" class="num">Size</th><th scope="col" class="num">Notional</th>
+              <th scope="col" class="num">Entry</th><th scope="col" class="num">Mark</th>
+              <th scope="col" class="num">Unrealised</th><th scope="col" class="num">1h change</th>
+            </tr>
+          </thead>
+          <tbody id="positions-body" class="font-mono">
+            <tr><td colspan="10" class="empty-cell">Loading positions…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <section aria-labelledby="feed-title">
     <h2 id="feed-title" class="section-label">Live fills <span class="section-count">Newest first · refreshes every 15s</span></h2>
     <div class="toolbar mb-3">
@@ -130,6 +181,37 @@
           </thead>
           <tbody id="large-body" class="font-mono">
             <tr><td colspan="9" class="empty-cell">Loading large trades…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="liq-title">
+    <h2 id="liq-title" class="section-label">Large liquidations <span id="liq-scope" class="section-count">Last 24h · newest first</span></h2>
+    <div class="toolbar mb-3">
+      <label class="field" for="liq-min">
+        <span class="field-label">Min size</span>
+        <span class="select-shell">
+          <select id="liq-min" class="select select-sm select-polished">
+            {% for size, label in liquidation_sizes %}<option value="{{ size }}"{% if loop.first %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </span>
+      </label>
+    </div>
+    <div class="table-card">
+      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-liq-scroll>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th><th scope="col">Venue</th><th scope="col">Market</th>
+              <th scope="col">Liquidated</th><th scope="col" class="num">Notional</th>
+              <th scope="col" class="num">Size</th><th scope="col" class="num">Price</th>
+              <th scope="col">Account</th>
+            </tr>
+          </thead>
+          <tbody id="liq-body" class="font-mono">
+            <tr><td colspan="8" class="empty-cell">Loading liquidations…</td></tr>
           </tbody>
         </table>
       </div>
@@ -200,7 +282,14 @@
         venues is streamed, so tracked wallets' fills and large trades arrive in real time. After a stream reconnects,
         missed fills are backfilled from the venue's REST API; the backfill is bounded, so a long outage can leave a gap.</p>
       <p>Net flow is cumulative buys − sells in base units from the start of the selected window, so it shows
-        drift from the window-start position, not absolute inventory. Price is the Hyperliquid perpetual close.</p>
+        drift from the window-start position, not absolute inventory. Position, from Show, plots the wallet's actual
+        position from its snapshots instead. Price is the Hyperliquid perpetual close.</p>
+      <p>Positions are read from each venue's public account data every five minutes: open perpetual positions
+        only, not spot holdings. Net is long − short notional at the mark price; equity is the venue's own account
+        value, shown only when every address of a wallet reports one (Hyperliquid's unified accounts do not). The
+        1h change is how much was bought (+) or sold (−) since the snapshot an hour earlier, at today's mark;
+        markets closed since then show at zero. Neither venue keeps position history, so it starts with the first
+        snapshot.</p>
       <p>Addresses sharing a label are one wallet: their fills are summed everywhere on this page. Line colour
         follows each wallet's venue; two wallets on the same venue are told apart by line style.</p>
       <p>Wallet share compares a wallet's 24h filled notional with its venue's 24h volume, taken from the daily
@@ -217,6 +306,13 @@
         venue's explorer. A Lighter account shows the Ethereum address that owns it, as Hyperliquid accounts do, once
         the scheduler has looked it up (usually within minutes); hover for the account number. Public pools have no
         owner and keep their number.</p>
+      <p>Large liquidations come from Binance's and Bybit's public liquidation streams, BULK's liquidator feed and
+        the liquidation trades in Lighter's, each kept from {{ liquidation_sizes[0][1] }}: smaller ones are everyday
+        noise, while large ones mark sell-offs and squeezes. Liquidated is the position closed: a long is sold off, a
+        short bought back. Binance publishes only the largest liquidation per market each second, so its rows are a
+        lower bound; Bybit gives the bankruptcy price rather than the fill price; BULK reports what its liquidator
+        handled, which can be less than the position; only Lighter names the account. Hyperliquid, RISEx and QFEX
+        publish no liquidation feed.</p>
       <p>Top accounts ranks every account, tracked or not, by the notional of its large trades on either side.
         Net is bought − sold; Taker is the share it traded as the aggressor. Only large trades count, so this is
         not an account's whole volume. The ranking is recomputed at most once an hour; the time beside its title

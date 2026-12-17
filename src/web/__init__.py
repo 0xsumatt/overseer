@@ -139,6 +139,11 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["wallet_labels"] = {
         (w["venue"], w["address"]): w["label"] for w in app.extensions["tracked_wallets"]
     }
+    # Liquidations are stored from each venue's liquidation_usd, so the page's
+    # size filter starts at the lowest of them.
+    floors = [section["liquidation_usd"] for section in symbols_cfg.get("venues", {}).values()
+              if "liquidation_usd" in section]
+    app.extensions["liquidation_floor"] = min(floors) if floors else None
     app.extensions["read_storage"] = storage
     app.extensions["position_reader"] = PositionReader()
     app.extensions["execution_reader"] = ExecutionReader()

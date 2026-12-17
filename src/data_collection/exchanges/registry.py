@@ -5,13 +5,17 @@ from data_collection.exchanges.binance_ws import BinanceFuturesTradesStream
 from data_collection.exchanges.bybit_ws import BybitPerpTradesStream
 from data_collection.exchanges.hyperliquid_ws import HyperliquidTradesStream
 from data_collection.exchanges.lighter_ws import LighterTradesStream
+from data_collection.exchanges.liquidations_ws import (
+    BinanceLiquidationStream,
+    BulkLiquidationStream,
+    BybitLiquidationStream,
+)
 from data_collection.streams import BaseExchangeStream
 from data_collection.exchanges.binance import BinanceFuturesScraper, BinanceSpotScraper
 from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bullet import BulletScraper
 from data_collection.exchanges.bybit import BybitPerpScraper, BybitSpotScraper
 from data_collection.exchanges.extended import ExtendedScraper
-from data_collection.exchanges.hylo import HyloScraper
 from data_collection.exchanges.hyperliquid import (
     HyperliquidIoScraper,
     HyperliquidScraper,
@@ -37,7 +41,6 @@ REGISTRY: dict[str, type[BaseExchangeScraper]] = {
     "bullet": BulletScraper,      
     "qfex": QfexScraper,
     "phoenix": PhoenixScraper,
-    "hylo": HyloScraper,
 }
 
 STREAM_REGISTRY: dict[str, type[BaseExchangeStream]] = {
@@ -45,4 +48,14 @@ STREAM_REGISTRY: dict[str, type[BaseExchangeStream]] = {
     "bybit_perp": BybitPerpTradesStream,
     "binance_perp": BinanceFuturesTradesStream,
     "lighter": LighterTradesStream,
+}
+
+# Venues with a liquidation stream of their own (`liquidation_usd` in
+# symbols.toml). Lighter's liquidations come in its trade stream instead
+# (`reports_liquidations`). Hyperliquid publishes none (its nodes' fill output
+# would be the source), and RISEx and QFEX document none.
+LIQUIDATION_STREAM_REGISTRY: dict[str, type[BaseExchangeStream]] = {
+    "binance_perp": BinanceLiquidationStream,
+    "bybit_perp": BybitLiquidationStream,
+    "bulk": BulkLiquidationStream,
 }

@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Protocol
 
 from core.enums import Side
-from core.models import LargeTrade, Trade, WalletFill
+from core.models import LargeTrade, Liquidation, Trade, WalletFill
 from data_collection.streams import BaseExchangeStream
 from data_collection.ws import WsClient
 from scheduler.jobs import JobOutcome, _record_and_alert
@@ -68,6 +68,28 @@ def route(
     return mine, fills, large
 
 
+def liquidations(records: Sequence[Trade | Liquidation], min_usd: Decimal) -> list[Liquidation]:
+    """Liquidations of at least `min_usd`: a liquidation stream's own records,
+    and liquidation trades (Lighter) merged per liquidated account, market and
+    moment, since one forced order can fill against several makers. The
+    liquidated account is the taker; its forced buy closes a short."""
+    out = [r for r in records if isinstance(r, Liquidation)]
+    forced: dict[tuple, list[Trade]] = {}
+    for r in records:
+        if isinstance(r, Trade) and r.liquidation:
+            account = r.buyer if r.side == Side.BUY else r.seller
+            forced.setdefault((r.exchange, r.symbol, account, r.ts, r.side), []).append(r)
+    for (exchange, symbol, account, ts, side), fills in forced.items():
+        amount = sum(f.amount for f in fills)
+        out.append(Liquidation(
+            exchange=exchange, symbol=symbol,
+            liquidation_id=min((f.trade_id for f in fills), key=lambda t: (len(t), t)),
+            ts=ts, side="short" if side == Side.BUY else "long",
+            price=sum(f.notional for f in fills) / amount, amount=amount, account=account,
+        ))
+    return [r for r in out if r.notional >= min_usd]
+
+
 class CaptureGate(Protocol):
     """Decides which records are worth keeping — see scheduler/capture.py.
 
@@ -112,20 +134,22 @@ async def run_stream(
     gate: CaptureGate | None = None,
     wallets: Collection[str] = (),
     large_trade_usd: Decimal | None = None,
+    liquidation_usd: Decimal | None = None,
     backfill: Backfill | None = None,
     heartbeat_seconds: float = 30.0,
-    silence_seconds: float | None = 600.0,
     max_rows: int = 1000,
     max_seconds: float = 2.0,
 ) -> None:
-    """One venue's trade stream. Configured markets feed the 1-minute flow and
-    the settlement tape; every subscribed market (all of them, where
-    `stream.all_markets`) feeds the tracked wallets' fills and large trades."""
+    """One venue's trade stream, or its liquidation stream. Configured markets
+    feed the 1-minute flow and the settlement tape; every subscribed market
+    (all of them, where `stream.all_markets`) feeds the tracked wallets' fills
+    and large trades, and liquidations of at least `liquidation_usd`."""
     tape = WriteBuffer(storage, "write_trades", max_rows=max_rows, max_seconds=max_seconds)
     flow = FlowBuffer(storage)
     fills = WriteBuffer(storage, "write_wallet_fills", max_rows=max_rows, max_seconds=max_seconds)
     large = WriteBuffer(storage, "write_large_trades", max_rows=max_rows, max_seconds=max_seconds)
-    buffers = {"tape": tape, "wallet-fills": fills, "large-trades": large}
+    liquidated = WriteBuffer(storage, "write_liquidations", max_rows=max_rows, max_seconds=max_seconds)
+    buffers = {"tape": tape, "wallet-fills": fills, "large-trades": large, "liquidations": liquidated}
 
     exchange = str(stream.exchange)
     configured = frozenset(stream.symbols) if stream.all_markets else None
@@ -135,7 +159,12 @@ async def run_stream(
         records = stream.parse(payload)
         if not records:
             return
-        mine, matched, big = route(records, configured=configured, tracked=tracked,
+        if liquidation_usd is not None:
+            liquidated.add(liquidations(records, liquidation_usd))
+        trades = [r for r in records if isinstance(r, Trade)]
+        if not trades:
+            return
+        mine, matched, big = route(trades, configured=configured, tracked=tracked,
                                    large_trade_usd=large_trade_usd)
         if mine:
             flow.add(mine)
@@ -213,7 +242,7 @@ async def run_stream(
             dropped_delta = total_dropped - seen_dropped
             seen_written, seen_dropped = total_written, total_dropped
 
-            status, error = _status(health, dropped_delta, silence_seconds)
+            status, error = _status(health, dropped_delta, stream.silence_seconds)
             _record_and_alert(
                 JobOutcome(
                     job_id=stream.stream_id,
@@ -240,6 +269,6 @@ async def run_stream(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, *background, return_exceptions=True)
-        log.info("%s: stopped (tape %d, flow %d, wallet fills %d, large trades %d, dropped %d)",
+        log.info("%s: stopped (tape %d, flow %d, wallet fills %d, large trades %d, liquidations %d, dropped %d)",
                  stream.stream_id, tape.written, flow.written, fills.written, large.written,
-                 sum(b.dropped for b in buffers.values()))
+                 liquidated.written, sum(b.dropped for b in buffers.values()))

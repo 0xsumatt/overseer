@@ -10,7 +10,6 @@ from typing import ClassVar
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import (
     FundingRate,
-    LeverageStats,
     Listing,
     LiquiditySnapshot,
     OHLCV,
@@ -25,7 +24,6 @@ class Capability(StrEnum):
     FUNDING = "funding"    
     LIQUIDITY = "liquidity"  
     VENUE_VOLUME = "venue_volume"  
-    LEVERAGE_STATS = "leverage_stats"  
     TRADES = "trades"
     BBO = "bbo"
     MARKETS = "markets"
@@ -106,20 +104,6 @@ class BaseExchangeScraper(ABC):
         reduce-only (winding down) markets are left out; a market merely closed
         for its trading session still counts as listed."""
         raise UnsupportedCapability(self.exchange, "fetch_markets")
-
-    
-    supports_wide_liquidity: ClassVar[bool] = False
-
-    async def fetch_leverage_stats(
-        self, symbol: str, interval: Timeframe, since: datetime
-    ) -> Sequence[LeverageStats]:
-        """Pool TVL + effective leverage bars for one leveraged token."""
-        raise UnsupportedCapability(self.exchange, "fetch_leverage_stats")
-
-    async def list_perp_symbols(self) -> list[str]:
-        """Every perp symbol the venue lists, in canonical form — powers
-        funding = "all" (wildcard targets expanded at scheduler startup)."""
-        raise UnsupportedCapability(self.exchange, "list_perp_symbols")
 
     async def fetch_venue_volume(self) -> dict:
         """Venue-WIDE 24h quote volume across ALL markets, as

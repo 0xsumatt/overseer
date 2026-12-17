@@ -12,7 +12,7 @@ from core.enums import Exchange, MarketType, QuoteCurrency
 from core.execution_fees import execution_listings
 from core.execution_history import history_samples
 from core.funding_units import resting_rates
-from core.models import OrderBookSnapshot, TopOfBook, VenueTvl
+from core.models import OrderBookSnapshot, TopOfBook, VenueTvl, WalletAccount, WalletPosition
 from core.symbols import VENUE_NAMES, SymbolRegistry
 from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
@@ -356,6 +356,52 @@ async def resolve_lighter_accounts(scraper, storage: Storage) -> JobOutcome:
 
 async def run_lighter_accounts(scraper, storage, notifier, state) -> None:
     outcome = await resolve_lighter_accounts(scraper, storage)
+    _record_and_alert(outcome, storage, notifier, state)
+
+
+# Tracked wallets' open positions, read every five minutes through the venue's
+# public account endpoints (data_collection/positions) on the venue scraper's
+# own rate limiter. Neither venue serves position history.
+POSITION_SNAPSHOT_SECONDS = 300
+
+
+async def snapshot_positions(
+    venue: str, exchange: Exchange, reader, wallets: tuple[str, ...], storage: Storage,
+) -> JobOutcome:
+    """One snapshot of every tracked wallet on a venue: its open positions,
+    and an account row whether or not it holds any. A wallet that cannot be
+    read is left out of this snapshot and named in the outcome. Equity adds
+    the venue's per-market account values, stablecoins taken as dollars."""
+    job_id = f"positions:{venue}"
+    ran_at = datetime.now(timezone.utc)
+    positions: list[WalletPosition] = []
+    accounts: list[WalletAccount] = []
+    errors: list[str] = []
+    for wallet in wallets:
+        try:
+            snapshot = await reader.fetch_positions(wallet)
+        except Exception as exc:
+            errors.append(f"{wallet}: {exc}")
+            continue
+        held = [WalletPosition(exchange, wallet, p.symbol, ran_at, p.quantity, p.mark_price,
+                               p.entry_price, p.unrealized_pnl) for p in snapshot.positions]
+        positions.extend(held)
+        equity = sum((e.amount for e in snapshot.equity), Decimal(0)) if snapshot.equity else None
+        accounts.append(WalletAccount(exchange, wallet, ran_at, equity, len(held)))
+    if errors and not accounts:
+        return JobOutcome(job_id, "fail", 0, 0, "; ".join(errors[:3]), ran_at)
+    try:
+        new_rows = await storage.write_wallet_positions(positions)
+        await storage.write_wallet_accounts(accounts)
+    except Exception as exc:
+        log.exception("position snapshot write failed: %s", job_id)
+        return JobOutcome(job_id, "fail", len(accounts), 0, repr(exc), ran_at)
+    return JobOutcome(job_id, "ok", len(accounts), new_rows,
+                      f"partial: {'; '.join(errors[:3])}" if errors else None, ran_at)
+
+
+async def run_positions(venue, exchange, reader, wallets, storage, notifier, state) -> None:
+    outcome = await snapshot_positions(venue, exchange, reader, wallets, storage)
     _record_and_alert(outcome, storage, notifier, state)
 
 

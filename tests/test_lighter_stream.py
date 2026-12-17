@@ -125,7 +125,7 @@ async def test_parse_taker_side_accounts_and_liquidations() -> None:
               Decimal("0.5554"), Side.BUY, ts, buyer="57890", seller="317068"),
         Trade(Exchange.LIGHTER, MarketType.PERP, "ETH", "43046722038", Decimal("1448.31"),
               Decimal("0.0236"), Side.SELL, datetime.fromtimestamp(1796999407.999, tz=timezone.utc),
-              buyer="513030", seller="281474976425339"),
+              buyer="513030", seller="281474976425339", liquidation=True),
     ]
 
 

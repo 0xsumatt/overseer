@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import ClassVar
 
 from core.enums import Exchange
-from core.models import Trade
+from core.models import Liquidation, Trade
 from data_collection.base import Capability
 
 
@@ -23,6 +23,13 @@ class BaseExchangeStream(ABC):
     # True where the public tape names both accounts (Trade.buyer/seller), so
     # tracked wallets can be matched in it.
     names_accounts: ClassVar[bool] = False
+    # True where the trade stream marks liquidation trades (Trade.liquidation).
+    reports_liquidations: ClassVar[bool] = False
+    # How long a live connection may go without data before its heartbeat
+    # calls the subscription dead: a busy tape is never quiet for 10 minutes.
+    # None for an event-driven feed that can be silent for hours (BULK's
+    # liquidator topic), where only the transport's health counts.
+    silence_seconds: ClassVar[float | None] = 600.0
 
     def __init__(
         self,
@@ -75,8 +82,9 @@ class BaseExchangeStream(ABC):
         return ()
 
     @abstractmethod
-    def parse(self, payload: bytes) -> Sequence[Trade]:
-        """One raw data frame -> zero or more Trades.
+    def parse(self, payload: bytes) -> Sequence[Trade | Liquidation]:
+        """One raw data frame -> zero or more Trades, or Liquidations from a
+        venue's liquidation stream.
 
         Returning empty is normal and expected: venues interleave
         subscription acknowledgements, heartbeats and errors on the same

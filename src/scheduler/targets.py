@@ -8,7 +8,7 @@ from pathlib import Path
 from core.enums import MarketType, Timeframe
 from core.symbols import SymbolConfigError, SymbolRegistry
 from data_collection.base import Capability
-from data_collection.exchanges.registry import REGISTRY, STREAM_REGISTRY
+from data_collection.exchanges.registry import LIQUIDATION_STREAM_REGISTRY, REGISTRY, STREAM_REGISTRY
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,57 @@ class StreamTarget:
     dexes: tuple[str, ...] = ()
     large_trade_usd: Decimal | None = None
     wallets: tuple[str, ...] = ()
+    # Liquidations of at least this from the trade stream itself, where the
+    # venue's tape marks them (Lighter: `reports_liquidations`).
+    liquidation_usd: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class LiquidationTarget:
+    """A venue's own public liquidation stream (Binance, Bybit), keeping
+    liquidations of at least `min_usd`."""
+
+    venue: str
+    min_usd: Decimal
+
+
+def _usd(section: dict, key: str, venue: str, errors: list[str]) -> Decimal | None:
+    """`key` as a positive dollar amount; None when absent, an error otherwise."""
+    raw = section.get(key)
+    if raw is None:
+        return None
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation:
+        value = Decimal(-1)
+    if not value > 0:
+        errors.append(f"[venues.{venue}] {key} must be a positive number, not {raw!r}")
+        return None
+    return value
+
+
+def load_liquidation_targets(path: str | Path) -> list[LiquidationTarget]:
+    """Venues whose own liquidation stream is wanted (`liquidation_usd` on a
+    venue in LIQUIDATION_STREAM_REGISTRY). Lighter's liquidations ride its
+    trade stream instead (load_stream_targets), which must then be on and
+    cover every market; any other venue publishes none we can read."""
+    with Path(path).open("rb") as f:
+        venues_cfg = tomllib.load(f).get("venues", {})
+    errors: list[str] = []
+    out: list[LiquidationTarget] = []
+    for venue, section in venues_cfg.items():
+        min_usd = _usd(section, "liquidation_usd", venue, errors)
+        if min_usd is None:
+            continue
+        if venue in LIQUIDATION_STREAM_REGISTRY:
+            out.append(LiquidationTarget(venue, min_usd))
+        elif not getattr(STREAM_REGISTRY.get(venue), "reports_liquidations", False):
+            errors.append(f"[venues.{venue}] liquidation_usd: {venue} publishes no liquidations we can read")
+        elif not (section.get("stream") and section.get("stream_all_markets")):
+            errors.append(f"[venues.{venue}] liquidation_usd needs stream = true and stream_all_markets = true")
+    if errors:
+        raise ValueError(f"invalid liquidation config ({path}):\n  - " + "\n  - ".join(errors))
+    return out
 
 
 def load_stream_targets(path: str | Path) -> list[StreamTarget]:
@@ -126,14 +177,11 @@ def load_stream_targets(path: str | Path) -> list[StreamTarget]:
             errors.append(f"[venues.{venue}] has stream enabled but lists no perps")
             continue
         all_markets = bool(section.get("stream_all_markets"))
-        large = section.get("large_trade_usd")
-        try:
-            large_usd = None if large is None else Decimal(str(large))
-        except InvalidOperation:
-            large_usd = Decimal(-1)
-        if large_usd is not None and not large_usd > 0:
-            errors.append(f"[venues.{venue}] large_trade_usd must be a positive number, not {large!r}")
-            continue
+        large_usd = _usd(section, "large_trade_usd", venue, errors)
+        # Only a trade stream that marks liquidations takes liquidation_usd;
+        # load_liquidation_targets checks the rest.
+        liquidation_usd = (_usd(section, "liquidation_usd", venue, [])
+                           if STREAM_REGISTRY[venue].reports_liquidations and all_markets else None)
         accounts = tuple(wallets.pop(venue, ()))
         if accounts and not (all_markets and STREAM_REGISTRY[venue].names_accounts):
             errors.append(
@@ -144,7 +192,7 @@ def load_stream_targets(path: str | Path) -> list[StreamTarget]:
         out.append(StreamTarget(
             venue, perp_syms, capture=(mode != "tape"), all_markets=all_markets,
             dexes=dexes if venue == "hyperliquid" and all_markets else (),
-            large_trade_usd=large_usd, wallets=accounts,
+            large_trade_usd=large_usd, wallets=accounts, liquidation_usd=liquidation_usd,
         ))
     for venue in wallets:
         errors.append(f"wallets on {venue} need [venues.{venue}] stream = true")

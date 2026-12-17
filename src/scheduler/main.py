@@ -16,10 +16,13 @@ from core.execution_fees import execution_listings
 from core.execution_history import HISTORY_ASSETS, HISTORY_INTERVAL_SECONDS
 from core.symbols import SymbolRegistry
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
-from data_collection.exchanges.registry import REGISTRY, STREAM_REGISTRY
+from data_collection.exchanges.registry import LIQUIDATION_STREAM_REGISTRY, REGISTRY, STREAM_REGISTRY
+from data_collection.positions.hyperliquid import HyperliquidPositions
+from data_collection.positions.lighter import LighterPositions
 from data_collection.execution_reader import ExecutionReader
 from scheduler.capture import SettlementCapture
 from scheduler.jobs import (
+    POSITION_SNAPSHOT_SECONDS,
     DislocationConfirmation,
     UsdcUsdtQuoteCache,
     check_dislocations,
@@ -29,6 +32,7 @@ from scheduler.jobs import (
     run_funding,
     run_lighter_accounts,
     run_liquidity,
+    run_positions,
     run_ohlcv,
     run_orderbook,
     run_tvl,
@@ -38,7 +42,7 @@ from scheduler.listings import run_listings
 from scheduler.notify import Channel, DiscordNotifier
 from scheduler.price_gaps import PriceGapMonitor, check_price_gaps
 from scheduler.streams import run_stream
-from scheduler.targets import load_stream_targets, load_targets
+from scheduler.targets import load_liquidation_targets, load_stream_targets, load_targets
 from storage.writers import Storage
 
 log = logging.getLogger("overseer.scheduler")
@@ -299,28 +303,57 @@ async def main() -> None:
                 scrapers[target.venue] = REGISTRY[target.venue]()
             backfill = scrapers[target.venue].fetch_wallet_fills
         mode = "settlement-capture" if target.capture else "continuous tape"
-        log.info("stream %s: %d configured symbol(s)%s, mode=%s, %d wallet(s), large trades from %s",
+        log.info("stream %s: %d configured symbol(s)%s, mode=%s, %d wallet(s), large trades from %s, "
+                 "liquidations from %s",
                  stream.stream_id, len(target.symbols), " + every market" if target.all_markets else "",
-                 mode, len(target.wallets), target.large_trade_usd or "off")
+                 mode, len(target.wallets), target.large_trade_usd or "off", target.liquidation_usd or "off")
         stream_tasks.append(
             asyncio.create_task(
                 run_stream(stream, storage, notifier, state, stop,
                            gate=capture if target.capture else None,
                            wallets=target.wallets, large_trade_usd=target.large_trade_usd,
-                           backfill=backfill),
+                           liquidation_usd=target.liquidation_usd, backfill=backfill),
                 name=stream.stream_id,
             )
         )
 
+    # Venues' own liquidation streams; each says how long it may stay quiet.
+    for target in load_liquidation_targets(settings.symbols_file):
+        stream = LIQUIDATION_STREAM_REGISTRY[target.venue](venue=target.venue)
+        log.info("stream %s: liquidations from %s", stream.stream_id, target.min_usd)
+        stream_tasks.append(asyncio.create_task(
+            run_stream(stream, storage, notifier, state, stop, liquidation_usd=target.min_usd),
+            name=stream.stream_id,
+        ))
+
     # Lighter's large trades name accounts by index: look their owners up a
     # few at a time, so the wallets page can show addresses.
-    if any(t.venue == "lighter" and t.large_trade_usd for t in stream_targets):
+    if any(t.venue == "lighter" and (t.large_trade_usd or t.liquidation_usd) for t in stream_targets):
         if "lighter" not in scrapers:
             scrapers["lighter"] = REGISTRY["lighter"]()
         sched.add_job(
             run_lighter_accounts, trigger=IntervalTrigger(seconds=300, jitter=30),
             args=[scrapers["lighter"], storage, notifier, state],
             id="accounts:lighter", name="accounts:lighter", replace_existing=True,
+        )
+
+    # Tracked wallets' positions every five minutes, where the venue's public
+    # account reads allow it. Each reader rides its venue scraper's HTTP client,
+    # so the scraper's rate limiter covers both.
+    position_readers = {"hyperliquid": HyperliquidPositions, "lighter": LighterPositions}
+    for target in stream_targets:
+        if not target.wallets or target.venue not in position_readers:
+            continue
+        if target.venue not in scrapers:
+            scrapers[target.venue] = REGISTRY[target.venue]()
+        scraper = scrapers[target.venue]
+        job_id = f"positions:{target.venue}"
+        sched.add_job(
+            run_positions, trigger=IntervalTrigger(seconds=POSITION_SNAPSHOT_SECONDS, jitter=15),
+            args=[target.venue, scraper.exchange, position_readers[target.venue](scraper.http),
+                  target.wallets, storage, notifier, state],
+            id=job_id, name=job_id, replace_existing=True,
+            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30),
         )
 
     try:

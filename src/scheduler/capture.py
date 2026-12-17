@@ -141,20 +141,6 @@ class SettlementCapture:
         self._venue_cache[exchange] = (state, valid_from, valid_until)
         return state
 
-
-    def next_settlement(self, exchange: str, symbol: str) -> datetime | None:
-        """The settlement whose capture window is currently open, or the next
-        one if none is — so during a window this reports the settlement being
-        captured rather than skipping ahead to the following one."""
-        entry = self._cadence.get((exchange, symbol))
-        if entry is None:
-            return None
-        now = datetime.now(timezone.utc).timestamp()
-        settlement = entry.nearest(now)
-        if settlement + self.post_seconds < now:
-            settlement += entry.step
-        return datetime.fromtimestamp(settlement, tz=timezone.utc)
-
     @property
     def tracked(self) -> int:
         return len(self._cadence)
