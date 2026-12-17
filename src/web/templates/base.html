@@ -14,10 +14,11 @@
 <body class="flex min-h-full flex-col font-sans text-body antialiased">
   {% set links = [('pages.dashboard','charts'), ('pages.basis','basis'),
                   ('pages.funding','funding')] %}
-  {% set tools = [('pages.flow','Trade flow'), ('pages.wallets','Tracked wallets'),
-                  ('pages.positions','Positions'), ('pages.execution','Execution estimates'),
-                  ('pages.margin','Margin calculator'), ('pages.depth','Depth heatmap')] %}
-  {% set tools_active = request.endpoint in ['pages.flow', 'pages.wallets', 'pages.positions', 'pages.execution', 'pages.margin', 'pages.depth'] %}
+  {% set tools = [('pages.flow','Trade flow'), ('pages.large_trades','Large trades'),
+                  ('pages.wallets','Tracked wallets'), ('pages.positions','Positions'),
+                  ('pages.execution','Execution estimates'), ('pages.margin','Margin calculator'),
+                  ('pages.depth','Depth heatmap')] %}
+  {% set tools_active = request.endpoint in tools | map('first') | list %}
   {% macro tools_links(id, floating=false) -%}
   <div id="{{ id }}" data-tools-links
        class="hidden p-1 {{ 'popover absolute left-1/2 top-full z-50 mt-2 w-60 -translate-x-1/2' if floating

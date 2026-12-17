@@ -1007,25 +1007,31 @@ market.
   Wintermute alone filled about 3,700 times an hour on that sample, mostly
   under $1k, so the feed starts at $10K (about 270 fills an hour across the
   three wallets).
-* The newest large trades with each account's label or explorer link
-  (`GET /api/large-trades?hours=24&limit=100`), every minute, and **Top
-  accounts** (`GET /api/large-trade-accounts?hours=24&limit=25`): every
-  account, tracked or not, ranked by the notional of its large trades on either
-  side, with bought − sold, the share it traded as the aggressor and its
-  biggest markets. Only large trades count, so this is not an account's whole
-  volume. The ranking is cached for an hour, and a no-cache request does not
-  bypass it; `as_of` in the response says when it was computed, and the page
-  checks every ten minutes.
+
+**Tools → Large trades** (`/large-trades`) covers every account, tracked or
+not, in three sections:
+
+* **Large trades** (`GET /api/large-trades?hours=24&limit=100`), every minute:
+  the newest trades of at least `large_trade_usd`, with each account's label or
+  explorer link.
 * **Large liquidations** (`GET /api/liquidations?hours=24&min_usd=100000&limit=100`),
   every minute: liquidations from the venues above at or above the chosen size
-  (from the stored floor, $100K, up to $5M), newest first, with Lighter's liquidated account
-  by label or owner address.
+  (from the stored floor, $100K, up to $5M), newest first, with Lighter's
+  liquidated account by label or owner address.
+* **Top accounts** (`GET /api/large-trade-accounts?hours=24&limit=25`): every
+  account ranked by the notional of its large trades on either side, with
+  bought − sold, the share it traded as the aggressor and its biggest markets.
+  Only large trades count, so this is not an account's whole volume. The
+  ranking is cached for an hour, and a no-cache request does not bypass it;
+  `as_of` in the response says when it was computed, and the page checks every
+  ten minutes.
 
-The other refreshes skip the 30-second response cache, so each open page runs
-its own reads. On a week of synthetic data locally (2.5M fills, 175k large
-trades) the maker/taker day took about 0.3 s and the feed under 0.1 s; the
-7-day fill read (about 0.4 s) and the ranking (0.6 s over 7 days) run at most
-once an hour per web worker and query, so loading the page reads neither.
+The other refreshes on both pages skip the 30-second response cache, so each
+open page runs its own reads. On a week of synthetic data locally (2.5M fills,
+175k large trades) the maker/taker day took about 0.3 s and the feed under
+0.1 s; the 7-day fill read (about 0.4 s) and the ranking (0.6 s over 7 days)
+run at most once an hour per web worker and query, so loading either page reads
+neither.
 
 `wallet_fills` and `large_trades` come from `migrations/018_wallet_fills_large_trades.sql`:
 apply it before the scheduler restarts, or every write of either fails. It also
@@ -1166,8 +1172,8 @@ line by dropping secondary words such as "8/8 captured" (`.status-bar-wide`),
 which screen readers still hear; warnings and errors always show.
 
 Navigation keeps Charts, Basis, and Funding as primary pages. Tools opens a
-disclosure containing Trade flow, Tracked wallets, Positions, Execution
-estimates, Margin calculator and Depth heatmap; each retains its direct URL and
+disclosure containing Trade flow, Large trades, Tracked wallets, Positions,
+Execution estimates, Margin calculator and Depth heatmap; each retains its direct URL and
 independent controls. Tools is highlighted on these pages. The full navigation
 appears from 1024px wide and stays centred whether or not you are signed in;
 narrower screens use **Menu**.

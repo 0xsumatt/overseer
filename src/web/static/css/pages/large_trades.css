@@ -1,0 +1,8 @@
+/* Large trades page. */
+@layer components {
+  /* Accounts: explorer links, tracked wallets by label. */
+  .account-link {
+    @apply text-dim underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;
+  }
+  .account-tracked { @apply font-medium text-phosphor; }
+}

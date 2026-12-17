@@ -96,6 +96,15 @@ function fixedFormatter(values, { sign = false } = {}) {
   return value => Fmt.number(value, digits, { sign });
 }
 
+/* One price on its own, as in a table cell: fixedFormatter's precision from 1
+ * up, and four significant digits below 1, so 0.00001820 does not read 0.0000. */
+function priceText(value) {
+  if (value == null || !Number.isFinite(Number(value))) return Fmt.DASH;
+  const magnitude = Math.abs(value);
+  return magnitude >= 1 || magnitude === 0 ? fixedFormatter([value])(value)
+    : Fmt.number(value, Math.min(10, 3 - Math.floor(Math.log10(magnitude))));
+}
+
 /* priceFormat for any series plotted in native units (prices, sizes). */
 const CHART_PRICE_FORMAT = Object.freeze({
   type: 'custom', minMove: 0.00000001, formatter: formatChartNumber,

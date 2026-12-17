@@ -24,7 +24,7 @@ def client(monkeypatch):
 
 
 def test_analytics_are_public_but_health_remains_internal(client) -> None:
-    for path in ("/", "/basis", "/funding", "/flow", "/wallets"):
+    for path in ("/", "/basis", "/funding", "/flow", "/large-trades", "/wallets"):
         response = client.get(path)
         assert response.status_code == 200
         assert b"OVERSEER" in response.data

@@ -15,6 +15,7 @@
 @import "./pages/flow.css";
 @import "./pages/basis.css";
 @import "./pages/wallets.css";
+@import "./pages/large_trades.css";
 @import "./pages/execution.css";
 @import "./pages/positions.css";
 @import "./pages/margin.css";

@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% block title %}wallets · overseer{% endblock %}
 {% block content %}
-{{ ui.page_header('Tracked wallets', 'Follow wallet positions and flow against market price, and every large trade.') }}
+{{ ui.page_header('Tracked wallets', 'Follow wallet positions and flow against market price.') }}
 
 {% if symbols %}
 <div class="toolbar">
@@ -166,89 +166,6 @@
   </section>
 {% endif %}
 
-  <section aria-labelledby="large-title">
-    <h2 id="large-title" class="section-label">Large trades <span id="large-scope" class="section-count">Last 24h · newest first</span></h2>
-    <div class="table-card">
-      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-large-scroll>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th scope="col">Time</th><th scope="col">Venue</th><th scope="col">Market</th>
-              <th scope="col">Aggressor</th><th scope="col" class="num">Notional</th>
-              <th scope="col" class="num">Size</th><th scope="col" class="num">Price</th>
-              <th scope="col">Buyer</th><th scope="col">Seller</th>
-            </tr>
-          </thead>
-          <tbody id="large-body" class="font-mono">
-            <tr><td colspan="9" class="empty-cell">Loading large trades…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <section aria-labelledby="liq-title">
-    <h2 id="liq-title" class="section-label">Large liquidations <span id="liq-scope" class="section-count">Last 24h · newest first</span></h2>
-    <div class="toolbar mb-3">
-      <label class="field" for="liq-min">
-        <span class="field-label">Min size</span>
-        <span class="select-shell">
-          <select id="liq-min" class="select select-sm select-polished">
-            {% for size, label in liquidation_sizes %}<option value="{{ size }}"{% if loop.first %} selected{% endif %}>{{ label }}</option>{% endfor %}
-          </select>
-        </span>
-      </label>
-    </div>
-    <div class="table-card">
-      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-liq-scroll>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th scope="col">Time</th><th scope="col">Venue</th><th scope="col">Market</th>
-              <th scope="col">Liquidated</th><th scope="col" class="num">Notional</th>
-              <th scope="col" class="num">Size</th><th scope="col" class="num">Price</th>
-              <th scope="col">Account</th>
-            </tr>
-          </thead>
-          <tbody id="liq-body" class="font-mono">
-            <tr><td colspan="8" class="empty-cell">Loading liquidations…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <section aria-labelledby="accounts-title">
-    <h2 id="accounts-title" class="section-label">Top accounts <span id="accounts-scope" class="section-count">By large-trade volume</span></h2>
-    <div class="toolbar mb-3">
-      <label class="field" for="accounts-hours">
-        <span class="field-label">Window</span>
-        <span class="select-shell">
-          <select id="accounts-hours" class="select select-sm select-polished">
-            <option value="24" selected>24h</option><option value="168">7d</option>
-          </select>
-        </span>
-      </label>
-    </div>
-    <div class="table-card">
-      <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-accounts-scroll>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th scope="col" class="num">#</th><th scope="col">Account</th><th scope="col">Venue</th>
-              <th scope="col" class="num">Volume</th><th scope="col" class="num">Trades</th>
-              <th scope="col" class="num">Net</th><th scope="col" class="num">Taker</th>
-              <th scope="col">Top markets</th><th scope="col">Last</th>
-            </tr>
-          </thead>
-          <tbody id="accounts-body" class="font-mono">
-            <tr><td colspan="9" class="empty-cell">Loading accounts…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
   <section aria-labelledby="fills-title">
     <h2 id="fills-title" class="section-label">Fill history <span id="fills-scope" class="section-count">Last {{ fill_days }} days · all assets · base units</span></h2>
     <div class="grid items-start gap-4 lg:grid-cols-2">
@@ -279,8 +196,10 @@
     <summary>How this works</summary>
     <div class="disclosure-body">
       <p>Hyperliquid's and Lighter's public trade streams name both accounts of every trade. Every market on both
-        venues is streamed, so tracked wallets' fills and large trades arrive in real time. After a stream reconnects,
-        missed fills are backfilled from the venue's REST API; the backfill is bounded, so a long outage can leave a gap.</p>
+        venues is streamed, so tracked wallets' fills arrive in real time. After a stream reconnects, missed fills are
+        backfilled from the venue's REST API; the backfill is bounded, so a long outage can leave a gap. Large trades
+        and liquidations from every account are on <a class="text-body underline underline-offset-4"
+        href="{{ url_for('pages.large_trades') }}">Large trades</a>.</p>
       <p>Net flow is cumulative buys − sells in base units from the start of the selected window, so it shows
         drift from the window-start position, not absolute inventory. Position, from Show, plots the wallet's actual
         position from its snapshots instead. Price is the Hyperliquid perpetual close.</p>
@@ -301,22 +220,6 @@
         {{ mix_rule.min_fills }} fills, too little to judge.</p>
       <p>Live fills lists tracked wallets' newest individual fills of at least the chosen size from the last 24 hours.
         Rows that arrived since the previous refresh are highlighted.</p>
-      <p>Large trades are trades of at least each venue's threshold ($100K by default) between any two accounts.
-        The aggressor is the side that took liquidity. Tracked wallets show by label; other accounts link to the
-        venue's explorer. A Lighter account shows the Ethereum address that owns it, as Hyperliquid accounts do, once
-        the scheduler has looked it up (usually within minutes); hover for the account number. Public pools have no
-        owner and keep their number.</p>
-      <p>Large liquidations come from Binance's and Bybit's public liquidation streams, BULK's liquidator feed and
-        the liquidation trades in Lighter's, each kept from {{ liquidation_sizes[0][1] }}: smaller ones are everyday
-        noise, while large ones mark sell-offs and squeezes. Liquidated is the position closed: a long is sold off, a
-        short bought back. Binance publishes only the largest liquidation per market each second, so its rows are a
-        lower bound; Bybit gives the bankruptcy price rather than the fill price; BULK reports what its liquidator
-        handled, which can be less than the position; only Lighter names the account. Hyperliquid, RISEx and QFEX
-        publish no liquidation feed.</p>
-      <p>Top accounts ranks every account, tracked or not, by the notional of its large trades on either side.
-        Net is bought − sold; Taker is the share it traded as the aggressor. Only large trades count, so this is
-        not an account's whole volume. The ranking is recomputed at most once an hour; the time beside its title
-        says when.</p>
       <p>Fill history and the asset list's fill counts cover the last {{ fill_days }} days, across all assets;
         sizes are in base units. Both come from one read made at most once an hour; the time beside Fill history
         says when.</p>

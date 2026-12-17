@@ -149,10 +149,13 @@
     return `${Math.floor(seconds / 86_400)}d`;
   }
 
+  // escape('<b>') → "&#60;b&#62;": text made safe to place in HTML markup.
+  const escape = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
   window.Fmt = Object.freeze({
     MINUS, DASH,
     number, signed, percent, signedPercent, bps, feeBps,
     usd, usdCompact, compact, leverage, leverageCap,
-    time, dateTime, age,
+    time, dateTime, age, escape,
   });
 })();
