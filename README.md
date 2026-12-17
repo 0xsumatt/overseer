@@ -1182,6 +1182,14 @@ outside/focus-leave dismissal; on mobile, Escape closes Tools before closing the
 main menu. The header, status bar, page content and footer share one aligned
 column.
 
+**Ctrl+K** (⌘K on a Mac), or **/** when not typing in a field, opens a
+one-line go-to prompt; **go to** beside the clock opens it too. Type a page's
+path as the menu names it (`charts`, `tools/trade_flow`), a word of it (`flow`)
+or its initials (`tf`); the list narrows as you type. Tab completes the
+highlighted page (again to move on), Enter goes, Ctrl/⌘+Enter opens it in a
+new tab and Escape closes. The commands are the navigation's own links, so
+Health appears only for those who see it in the menu.
+
 Page scope is explicit: Flow thresholds filter only its detail table, which
 shows at most the latest 400 matching venue-minute rows; Wallets share meters
 cover 24h across all assets and its fill history the last seven days. Funding

@@ -24,7 +24,7 @@
        class="hidden p-1 {{ 'popover absolute left-1/2 top-full z-50 mt-2 w-60 -translate-x-1/2' if floating
                              else 'col-span-2 mt-1 rounded-md border border-line-soft' }}">
     {% for endpoint, label in tools %}
-    <a href="{{ url_for(endpoint) }}"
+    <a href="{{ url_for(endpoint) }}" data-command="tools/{{ label | lower | replace(' ', '_') }}"
        {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
        class="menu-item uppercase tracking-label">{{ label }}</a>
     {% endfor %}
@@ -39,7 +39,7 @@
 
       <div class="hidden h-12 items-stretch gap-6 lg:flex">
         {% for endpoint, label in links %}
-        <a href="{{ url_for(endpoint) }}"
+        <a href="{{ url_for(endpoint) }}" data-command="{{ label }}"
            {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
            class="nav-link">{{ label }}</a>
         {% endfor %}
@@ -55,13 +55,15 @@
           {{ tools_links('desktop-tools-links', true) }}
         </div>
         {% if current_user.is_authenticated and current_user.can_view_internal %}
-        <a href="{{ url_for('pages.health') }}"
+        <a href="{{ url_for('pages.health') }}" data-command="health"
            {% if request.endpoint == 'pages.health' %}aria-current="page"{% endif %}
            class="nav-link">health</a>
         {% endif %}
       </div>
 
       <div class="hidden min-w-0 items-center gap-5 justify-self-end lg:flex">
+        <button type="button" data-command-open aria-keyshortcuts="Control+K Meta+K /"
+                class="command-trigger hidden">go to <kbd class="kbd"></kbd></button>
         <span data-utc-clock class="shrink-0 whitespace-nowrap font-mono text-data tabular-nums text-faint"></span>
         {% if current_user.is_authenticated %}
         <a href="{{ url_for('pages.logout') }}" title="Signed in as {{ current_user.email }}"
@@ -154,6 +156,7 @@
   <script src="{{ url_for('static', filename='js/format.js') }}"></script>
   <script src="{{ url_for('static', filename='js/reliability.js') }}"></script>
   <script src="{{ url_for('static', filename='js/nav.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/command.js') }}"></script>
   <script>Overseer.startFreshness();</script>
   <script>const VENUE_LABELS = {{ venue_labels | tojson }};</script>
   {% block scripts %}{% endblock %}
