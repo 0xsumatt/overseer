@@ -79,12 +79,13 @@
                  placeholder="page and arguments, e.g. flow eth binance"
                  autocomplete="off" autocapitalize="off" spellcheck="false">
         </div>
-        <div id="command-options" class="command-options" role="listbox" aria-label="Pages"></div>
+        <div id="command-options" class="command-options scroll-thin scroll-fade" role="listbox" aria-label="Pages"></div>
         <p class="command-hint">↑↓ select · tab complete · enter go · esc close</p>
       </div>`;
     document.body.append(root);
     input = root.querySelector('input');
     list = root.querySelector('[role="listbox"]');
+    Overseer.scrollFade(list);
     input.addEventListener('input', () => {
       cycle = null;
       update();
@@ -120,6 +121,7 @@
     const problem = page && args ? argsProblem(page, args) : null;
     if (rest !== null) matches = page && !problem ? [page] : [];
     active = terms.length && matches.length ? 0 : -1;
+    list.scrollTop = 0;
     list.innerHTML = matches.length
       ? matches.map((command, index) => `
           <a id="command-option-${index}" class="command-option" role="option" data-index="${index}"

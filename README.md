@@ -57,6 +57,17 @@ catalog had no ZEC listing when checked on 2026-10-16, so no spot mapping is
 configured there. Restart the scheduler and web workers after changing the
 registry; historical chart series become available as collection writes data.
 
+Added on 2026-12-18 from the weekly listings post, each symbol read from the
+venue's own market list and checked against the other venues' prices: LINK,
+ALGO, STX (Stacks), NMR, NIGHT and PREDICT, and the equities NFLX, NET, APP,
+ACN, COHR and RBLX with the ETFs EWY and TQQQ (equity class, as they trade as
+shares). Each is on every configured venue that lists it, spot included,
+except Lighter: a Lighter market costs two of its client's 48 requests a
+minute and its 21 markets already take about 44 (see `[venues.lighter]`).
+TradeXYZ's `xyz:STX` is Seagate Technology, not Stacks, so it is not mapped.
+Extended's NFLX is `NFLX-USD` (`NFLX_24_5-USD` was only pre-listed), and its
+`PREDICT-USD` was pre-listed, so its data starts when trading does.
+
 `[asset_metadata.*]` supplies funding-dashboard family, class, group, and display
 labels. `[hyperliquid_deployers.*]` labels HIP-3 namespaces such as TradeXYZ
 without treating them as separate physical exchanges. Every venue has one

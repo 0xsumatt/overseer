@@ -508,7 +508,8 @@
   .command-input {
     @apply h-10 min-w-0 flex-1 bg-transparent font-mono text-data text-body caret-phosphor outline-none placeholder:text-faint;
   }
-  .command-options { @apply max-h-[min(20rem,50vh)] overflow-y-auto p-1; }
+  /* Six rows, then it scrolls (with the fade): typing narrows it anyway. */
+  .command-options { @apply max-h-[12.5rem] overflow-y-auto p-1; }
   .command-option { @apply flex min-h-8 items-center justify-between gap-4 rounded px-2 font-mono text-data text-dim; }
   .command-option[aria-selected="true"] {
     @apply bg-panel2 text-body;

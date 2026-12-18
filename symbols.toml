@@ -48,6 +48,10 @@ stream = true
 # Bybit's own liquidation stream, every linear perp; kept from $100k.
 liquidation_usd = 100000
 
+# Each Lighter market costs two of the client's 48 requests a minute (candles
+# and a best bid/ask snapshot); 21 markets take about 44. Lighter also lists
+# NET, LINK, NFLX, ALGO, EWY, TQQQ, NMR and NIGHT, left out for that reason
+# (2026-12-18). The daily listings check has seen them, so it won't suggest them.
 [venues.lighter]
 intervals = ["1m"]
 orderbook = true
@@ -183,6 +187,56 @@ bullet = "ZEC-USD"
 rise = "ZEC/USDC"
 bulk = "ZEC-USD"
 phoenix = "ZEC"
+
+# Added 2026-12-18 from the weekly listings post, each market's symbol read
+# from the venue's own list. Lighter lists LINK, ALGO, NMR and NIGHT (and NET,
+# NFLX, EWY and TQQQ below) but is left out: see [venues.lighter].
+[assets.LINK]
+binance_spot = "LINK/USDT"
+binance_perp = "LINK/USDT"
+hyperliquid = "LINK"
+bybit_spot = "LINK/USDT"
+bybit_perp = "LINK/USDT"
+extended = "LINK-USD"
+rise = "LINK/USDC"
+phoenix = "LINK"
+
+[assets.ALGO]
+binance_spot = "ALGO/USDT"
+binance_perp = "ALGO/USDT"
+hyperliquid = "ALGO"
+bybit_spot = "ALGO/USDT"
+bybit_perp = "ALGO/USDT"
+extended = "ALGO-USD"
+rise = "ALGO/USDC"
+
+# Stacks. TradeXYZ's xyz:STX is Seagate Technology ($613 against Stacks'
+# $0.18 on 2026-12-18), a different asset, so it is not mapped.
+[assets.STX]
+binance_spot = "STX/USDT"
+binance_perp = "STX/USDT"
+hyperliquid = "STX"
+bybit_spot = "STX/USDT"
+bybit_perp = "STX/USDT"
+extended = "STX-USD"
+
+[assets.NMR]
+binance_spot = "NMR/USDT"
+binance_perp = "NMR/USDT"
+bybit_perp = "NMR/USDT"
+phoenix = "NMR"
+
+[assets.NIGHT]
+binance_spot = "NIGHT/USDT"
+binance_perp = "NIGHT/USDT"
+bybit_spot = "NIGHT/USDT"
+bybit_perp = "NIGHT/USDT"
+
+[assets.PREDICT]
+binance_spot = "PREDICT/USDT"
+binance_perp = "PREDICT/USDT"
+bybit_perp = "PREDICT/USDT"
+extended = "PREDICT-USD"   # pre-listed on 2026-12-18: data starts with trading
 
 [assets.XAU]
 binance_perp = "XAU/USDT"
@@ -418,6 +472,111 @@ family = "traditional"
 asset_class = "equity"
 group = "crypto_equities"
 label = "Circle"
+
+[assets.NFLX]
+binance_perp = "NFLX/USDT"
+hyperliquid_xyz = "xyz:NFLX"
+bybit_perp = "NFLX/USDT"
+extended = "NFLX-USD"   # the market trading; NFLX_24_5-USD is only pre-listed
+qfex = "NFLX-USD"
+phoenix = "NFLX"
+
+[asset_metadata.NFLX]
+family = "traditional"
+asset_class = "equity"
+group = "mega_cap_technology"
+label = "Netflix"
+
+[assets.NET]
+binance_perp = "NET/USDT"
+hyperliquid_xyz = "xyz:NET"
+bybit_perp = "NET/USDT"
+rise = "NET/USDC"
+qfex = "NET-USD"
+bulk = "NET-USD"
+phoenix = "NET"
+
+[asset_metadata.NET]
+family = "traditional"
+asset_class = "equity"
+group = "technology"
+label = "Cloudflare"
+
+[assets.APP]
+binance_perp = "APP/USDT"
+hyperliquid_xyz = "xyz:APP"
+extended = "APP_24_5-USD"
+qfex = "APP-USD"
+
+[asset_metadata.APP]
+family = "traditional"
+asset_class = "equity"
+group = "technology"
+label = "AppLovin"
+
+[assets.ACN]
+binance_perp = "ACN/USDT"
+hyperliquid_xyz = "xyz:ACN"
+bybit_perp = "ACN/USDT"
+qfex = "ACN-USD"
+
+[asset_metadata.ACN]
+family = "traditional"
+asset_class = "equity"
+group = "technology"
+label = "Accenture"
+
+[assets.COHR]
+binance_perp = "COHR/USDT"
+hyperliquid_xyz = "xyz:COHR"
+bybit_perp = "COHR/USDT"
+extended = "COHR-USD"
+qfex = "COHR-USD"
+
+[asset_metadata.COHR]
+family = "traditional"
+asset_class = "equity"
+group = "technology"
+label = "Coherent"
+
+[assets.RBLX]
+binance_perp = "RBLX/USDT"
+hyperliquid_xyz = "xyz:RBLX"
+bybit_perp = "RBLX/USDT"
+qfex = "RBLX-USD"
+
+[asset_metadata.RBLX]
+family = "traditional"
+asset_class = "equity"
+group = "technology"
+label = "Roblox"
+
+# ETFs trade as shares, so they take the equity class (and its fees).
+[assets.EWY]
+binance_perp = "EWY/USDT"
+hyperliquid_xyz = "xyz:EWY"
+bybit_perp = "EWY/USDT"
+extended = "EWY_24_5-USD"
+rise = "EWY/USDC"
+phoenix = "EWY"
+
+[asset_metadata.EWY]
+family = "traditional"
+asset_class = "equity"
+group = "etfs"
+label = "iShares MSCI South Korea ETF"
+
+[assets.TQQQ]
+binance_perp = "TQQQ/USDT"
+hyperliquid_xyz = "xyz:TQQQ"
+bybit_perp = "TQQQ/USDT"
+rise = "TQQQ/USDC"
+
+[asset_metadata.TQQQ]
+family = "traditional"
+asset_class = "equity"
+group = "etfs"
+label = "ProShares UltraPro QQQ"
 
 
 
