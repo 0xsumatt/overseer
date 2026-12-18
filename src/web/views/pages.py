@@ -98,20 +98,23 @@ def logout():
     return redirect(url_for("pages.login"))
 
 
+def _chart_series_with_assets() -> list[dict]:
+    """Every chart series with its canonical asset, so venue-native symbols
+    ("BTC/USDT", "BTC", "BTC-USD") group under one entry and the go-to
+    prompt's asset argument finds them; unmapped symbols keep their raw name."""
+    registry = current_app.extensions["symbols"]
+    return [dict(s, asset=registry.asset_for(s["symbol"]) or s["symbol"])
+            for s in _store().chart_series()]
+
+
 @bp.get("/")
 def dashboard():
-    # annotate each series with its canonical asset so the chart's token
-    # dropdown groups venue-native symbols ("BTC/USDT", "BTC", "BTC-USD")
-    # under one entry; unmapped symbols fall back to their raw name.
-    registry = current_app.extensions["symbols"]
-    series = [dict(s, asset=registry.asset_for(s["symbol"]) or s["symbol"])
-              for s in _store().chart_series()]
-    return render_template("dashboard.html", series=series)
+    return render_template("dashboard.html", series=_chart_series_with_assets())
 
 
 @bp.get("/basis")
 def basis():
-    return render_template("basis.html", series=_store().chart_series())
+    return render_template("basis.html", series=_chart_series_with_assets())
 
 
 @bp.get("/funding")

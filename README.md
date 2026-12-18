@@ -1190,6 +1190,29 @@ highlighted page (again to move on), Enter goes, Ctrl/⌘+Enter opens it in a
 new tab and Escape closes. The commands are the navigation's own links, so
 Health appears only for those who see it in the menu.
 
+After the page, arguments set its filters as if chosen there, and the page
+keeps them: `flow eth`, `funding binance risex bulk`, `charts btc eth sol`,
+`depth eth bybit`. A venue is named by its key or label in any case (`rise`,
+`risex`; Tab completes venue names); any other word is an asset. The list
+shows what each page takes and how it reads what you typed, and refuses
+arguments a page does not take before you leave:
+
+| Command | Asset | Venues |
+|---|---|---|
+| `charts` | one: Overview of it (switching Perp/Spot if only the other has it); two to four: Charts view | the venue chips shown |
+| `basis` | each leg's market for it, keeping the leg's venue when it lists the asset | — |
+| `funding` | the Markets table searched for it | the venue comparison |
+| `tools/trade_flow` | the asset | the venues shown, others hidden |
+| `tools/tracked_wallets` | the asset traded | — |
+| `tools/execution_estimates`, `tools/margin_calculator` | the asset | — |
+| `tools/depth_heatmap` | the asset | one venue |
+
+The prompt opens the page with `?args=…`; the page reads it once through
+`Overseer.commandArgs()`, saves what it applies and takes it out of the
+address bar, so a reload does not apply it again. Anything a page cannot use
+(an asset it does not list, a HIP-3 deployer on pages that chart Hyperliquid
+as one venue) is named in a notice under the page header.
+
 Page scope is explicit: Flow thresholds filter only its detail table, which
 shows at most the latest 400 matching venue-minute rows; Wallets share meters
 cover 24h across all assets and its fill history the last seven days. Funding

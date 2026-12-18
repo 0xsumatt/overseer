@@ -195,6 +195,18 @@ if (feedBody) {
   Overseer.poll(loadFeed, 15);
 }
 
+// Go-to prompt (`wallets btc`): save the asset as if picked in #wsym, before
+// the restore below reads it. No fills means no asset control at all.
+const commandArgs = Overseer.commandArgs();
+if (commandArgs) {
+  const [wanted, ...extra] = commandArgs.assets;
+  const symbols = [...(document.getElementById('wsym')?.options || [])].map(option => option.value);
+  const symbol = wanted && symbols.find(value => value.toUpperCase() === wanted);
+  if (symbol) walletFilters.set('wsym', symbol);
+  else if (wanted) commandArgs.skip(`Tracked wallets have no ${wanted} fills in the last 7 days.`);
+  for (const other of extra) commandArgs.skip(`Wallets show one asset; ${other} was not applied.`);
+  for (const venue of commandArgs.venues) commandArgs.skip(`Wallets have no venue filter; ${VENUE_LABELS[venue]} was not applied.`);
+}
 if (!document.getElementById('wchart')) return;
 const config = JSON.parse(document.getElementById('wallets-config').textContent);
 

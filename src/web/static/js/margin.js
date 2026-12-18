@@ -416,6 +416,16 @@
     schedules, programs: config.discount_programs || {}, identities: config.venue_identities || {},
     onChange: () => calculate(),
   });
+  // Go-to prompt (`margin sol`): saves the first position's asset for
+  // restore() to pick up, as choosing it would; no pair from the prompt.
+  const args = Overseer.commandArgs();
+  if (args) {
+    const [wanted, ...extra] = args.assets;
+    if (wanted && [...inputs.asset.options].some(option => option.value === wanted)) filters.set('asset', wanted);
+    else if (wanted) args.skip(`${wanted} is not on Margin calculator.`);
+    for (const other of extra) args.skip(`Margin calculator takes one asset from the prompt; ${other} was not applied.`);
+    for (const venue of args.venues) args.skip(`Margin calculator compares every venue; ${labelFor(venue)} was not applied.`);
+  }
   restore();
   syncControls();
   for (const input of Object.values(inputs)) input.addEventListener('change', () => calculate());

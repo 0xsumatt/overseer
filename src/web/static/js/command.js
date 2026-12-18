@@ -1,9 +1,12 @@
 /* Go-to-page command line. Ctrl+K (⌘K on a Mac), or / when not typing in a
  * field, opens a one-line prompt: type a page's path as the menu names it
- * (tools/trade_flow), a word of it (flow) or its initials (tf); Tab completes,
- * Enter goes, Ctrl/⌘+Enter opens a new tab, Esc closes. The commands are the
- * navigation's own links, which base.html marks with data-command, so the
- * prompt offers exactly what the menu does. Loaded on every page by base.html. */
+ * (tools/trade_flow), a word of it (flow) or its initials (tf), then any
+ * arguments the page takes (flow eth binance); Tab completes the page, or a
+ * venue name once arguments start, Enter goes, Ctrl/⌘+Enter opens a new tab,
+ * Esc closes. The commands are the navigation's own links, which base.html
+ * marks with data-command (and data-command-args, what each takes), so the
+ * prompt offers exactly what the menu does. Arguments travel as ?args=…, which
+ * the page reads through Overseer.commandArgs(). Loaded on every page. */
 (() => {
   'use strict';
 
@@ -16,6 +19,7 @@
       path,
       url: link.getAttribute('href'),
       current: link.getAttribute('aria-current') === 'page',
+      takes: (link.dataset.commandArgs || '').split(/\s+/).filter(Boolean),
       words: words(path),
       leaf: words(path.split('/').pop()),
     });
@@ -24,6 +28,10 @@
 
   const mac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || '');
   const shortcut = mac ? '⌘K' : 'Ctrl K';
+  const USAGE = { asset: '[asset]', assets: '[asset…]', venue: '[venue]', venues: '[venue…]' };
+  const TAKES = { asset: 'one asset', assets: 'assets', venue: 'one venue', venues: 'venues' };
+  // Venue names as typed: risex, tradexyz. Overseer.parseArgs reads them back.
+  const venueWords = () => Object.values(VENUE_LABELS).map(label => label.replace(/^hip3:/, '').toLowerCase());
 
   // Higher is better, 0 no match; ties keep menu order.
   function rank(command, terms) {
@@ -51,6 +59,12 @@
   let matches = [];
   let active = -1;
   let lastFocus = null;
+  // Once a space follows the page word: the page it names, the words after
+  // it and how Overseer.parseArgs reads them.
+  let page = null;
+  let rest = null;
+  let args = null;
+  let cycle = null;   // venue completion in progress
   const isOpen = () => Boolean(root) && !root.classList.contains('hidden');
 
   function build() {
@@ -62,7 +76,7 @@
           <span class="command-prompt" aria-hidden="true">&gt;</span>
           <input class="command-input" type="text" role="combobox" aria-expanded="true"
                  aria-controls="command-options" aria-autocomplete="list" aria-label="Go to page"
-                 placeholder="go to page, e.g. tools/trade_flow"
+                 placeholder="page and arguments, e.g. flow eth binance"
                  autocomplete="off" autocapitalize="off" spellcheck="false">
         </div>
         <div id="command-options" class="command-options" role="listbox" aria-label="Pages"></div>
@@ -71,7 +85,10 @@
     document.body.append(root);
     input = root.querySelector('input');
     list = root.querySelector('[role="listbox"]');
-    input.addEventListener('input', update);
+    input.addEventListener('input', () => {
+      cycle = null;
+      update();
+    });
     input.addEventListener('keydown', onKey);
     list.addEventListener('pointermove', event => {
       const option = event.target.closest('[role="option"]');
@@ -88,23 +105,69 @@
   }
 
   function update() {
-    const terms = words(input.value);
+    const text = input.value.trimStart();
+    const space = text.search(/\s/);
+    const head = space < 0 ? text : text.slice(0, space);
+    const terms = words(head);
     matches = commands
       .map((command, index) => ({ command, index, score: rank(command, terms) }))
       .filter(match => match.score > 0)
       .sort((a, b) => b.score - a.score || a.index - b.index)
       .map(match => match.command);
+    rest = space < 0 ? null : text.slice(space).trim();
+    args = rest ? Overseer.parseArgs(rest) : null;
+    page = rest === null ? null : matches[0] || null;
+    const problem = page && args ? argsProblem(page, args) : null;
+    if (rest !== null) matches = page && !problem ? [page] : [];
     active = terms.length && matches.length ? 0 : -1;
     list.innerHTML = matches.length
       ? matches.map((command, index) => `
           <a id="command-option-${index}" class="command-option" role="option" data-index="${index}"
-             href="${Fmt.escape(command.url)}" aria-selected="${index === active}">
+             href="${Fmt.escape(target(command))}" aria-selected="${index === active}">
             <span>${Fmt.escape(command.path)}</span>
-            <span class="command-meta">${command.current ? 'current page' : Fmt.escape(command.url)}</span>
+            <span class="command-meta">${Fmt.escape(meta(command))}</span>
           </a>`).join('')
-      : `<p class="command-empty" role="status">command not found: ${Fmt.escape(input.value.trim())}</p>`;
+      : `<p class="command-empty" role="status">${Fmt.escape(problem || `command not found: ${head}`)}</p>`;
     if (active >= 0) input.setAttribute('aria-activedescendant', 'command-option-0');
     else input.removeAttribute('aria-activedescendant');
+  }
+
+  // Null when the page takes these arguments, else what it does take.
+  function argsProblem(command, { assets, venues }) {
+    const fits = (count, one, many) => count === 0 || command.takes.includes(many)
+      || (count === 1 && command.takes.includes(one));
+    if (fits(assets.length, 'asset', 'assets') && fits(venues.length, 'venue', 'venues')) return null;
+    return command.takes.length
+      ? `${command.path} takes ${command.takes.map(kind => TAKES[kind]).join(' and ')}`
+      : `${command.path} takes no arguments`;
+  }
+
+  const target = command => (rest ? `${command.url}?${new URLSearchParams({ args: rest })}` : command.url);
+
+  // The arguments as the page will read them; before any, what it takes.
+  function meta(command) {
+    if (args) {
+      return [args.assets.join(', '), args.venues.map(key => VENUE_LABELS[key] || key).join(', ')]
+        .filter(Boolean).join(' · ');
+    }
+    const usage = command.takes.map(kind => USAGE[kind]).join(' ');
+    return command.current ? [usage, 'current page'].filter(Boolean).join(' · ') : usage;
+  }
+
+  // Tab on an argument completes a venue name; again, the next that fits,
+  // as a shell does.
+  function completeVenue() {
+    if (!page?.takes.some(kind => kind.startsWith('venue'))) return;
+    if (!cycle || input.value !== cycle.value) {
+      const stem = /\S*$/.exec(input.value)[0];
+      const names = venueWords().filter(name => name.startsWith(stem.toLowerCase()));
+      if (!names.length) return;
+      cycle = { base: input.value.slice(0, input.value.length - stem.length), names, index: -1 };
+    }
+    cycle.index = (cycle.index + 1) % cycle.names.length;
+    cycle.value = cycle.base + cycle.names[cycle.index];
+    input.value = cycle.value;
+    update();
   }
 
   function select(index, scroll = true) {
@@ -120,7 +183,10 @@
   function onKey(event) {
     if (event.isComposing) return;
     const count = matches.length;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Tab') {
+    if (event.key === 'Tab' && rest !== null) {
+      event.preventDefault();
+      completeVenue();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Tab') {
       event.preventDefault();
       if (!count) return;
       const step = event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey) ? -1 : 1;
@@ -140,12 +206,12 @@
       if (active < 0) return;
       const command = matches[active];
       if (event.ctrlKey || event.metaKey) {
-        window.open(command.url, '_blank', 'noopener');
-      } else if (command.current) {
+        window.open(target(command), '_blank', 'noopener');
+      } else if (command.current && !rest) {
         close();
       } else {
         close(false);   // closed before leaving, so Back does not return to an open prompt
-        window.location.assign(command.url);
+        window.location.assign(target(command));
       }
     } else if (event.key === 'Escape') {
       event.preventDefault();
@@ -159,6 +225,7 @@
     if (isOpen()) return;
     lastFocus = document.activeElement;
     input.value = '';
+    cycle = null;
     update();
     root.classList.remove('hidden');
     input.focus();

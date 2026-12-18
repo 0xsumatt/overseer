@@ -36,6 +36,36 @@ if (dashboardFilters.get(SHARED_ASSETS_KEY) === null) {
 }
 dashboardFilters.set('assets-perp', null);
 dashboardFilters.set('assets-spot', null);
+// Go-to prompt arguments (`charts eth`, `charts btc eth binance`), saved as
+// if chosen in the controls: one asset → Overview, several → Charts.
+const commandArgs = Overseer.commandArgs();
+if (commandArgs) {
+  const onCharts = chartAssets();
+  const assets = commandArgs.assets.filter(asset => {
+    if (onCharts.includes(asset)) return true;
+    commandArgs.skip(`${asset} is not on Charts.`);
+    return false;
+  });
+  if (assets.length === 1) {
+    const [asset] = assets;
+    if (!availableAssets(market).includes(asset)) market = market === 'perp' ? 'spot' : 'perp';
+    dashboardView = 'overview';
+    dashboardFilters.set('market', market);
+    dashboardFilters.set('view', dashboardView);
+    dashboardFilters.set('token', asset);
+  } else if (assets.length > 1) {
+    const extra = assets.slice(MAX_CHARTS);
+    if (extra.length) commandArgs.skip(`Charts show at most ${MAX_CHARTS} assets; ${extra.join(', ')} not added.`);
+    dashboardView = 'charts';
+    dashboardFilters.set('view', dashboardView);
+    saveSelectedAssets(assets.slice(0, MAX_CHARTS));
+  }
+  // HIP-3 listings are charted under their Hyperliquid series.
+  commandArgs.venues.filter(venue => venue.includes(':'))
+    .forEach(venue => commandArgs.skip(`Charts show ${labelFor(venue)} markets under Hyperliquid.`));
+  const venues = VENUE_ORDER.filter(venue => !venue.includes(':') && commandArgs.venues.includes(venue));
+  if (venues.length) saveSelectedExchanges(venues);
+}
 let stagedAssets = new Set();
 const multiCards = new Map();
 const discoveredExchanges = { spot: new Set(), perp: new Set() };

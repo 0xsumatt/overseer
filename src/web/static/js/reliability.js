@@ -284,6 +284,63 @@
     return Object.freeze({ get, set, getList, setList, restoreSelect });
   }
 
+  // ---- go-to prompt arguments (command.js) ---------------------------------
+  // `funding binance risex bulk` opens /funding?args=binance+risex+bulk. A word
+  // naming a venue (its key or label in any case: rise, RISEx) becomes that
+  // venue's identity key (VENUE_LABELS); any other word is an asset,
+  // upper-cased. Each page decides what the two mean for it.
+  const squash = text => String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
+  let venueNames = null;
+  function venueFor(word) {
+    if (!venueNames) {
+      venueNames = new Map();
+      for (const [key, label] of Object.entries(VENUE_LABELS)) {
+        for (const name of [key, label, label.replace(/^hip3:/, '')]) venueNames.set(squash(name), key);
+      }
+    }
+    return venueNames.get(squash(word)) || null;
+  }
+
+  function parseArgs(text) {
+    const assets = [];
+    const venues = [];
+    for (const word of String(text).split(/\s+/)) {
+      if (!squash(word)) continue;
+      const venue = venueFor(word);
+      const [list, value] = venue ? [venues, venue] : [assets, word.toUpperCase()];
+      if (!list.includes(value)) list.push(value);
+    }
+    return { assets, venues };
+  }
+
+  // This page's prompt arguments, or null. Read once and taken out of the
+  // address bar: the page saves what it applies, so a reload shows the same
+  // and later changes are not overridden. skip(sentence) tells the reader an
+  // argument was not applied and why, in one notice under the page header.
+  function commandArgs() {
+    const url = new URL(window.location.href);
+    const text = url.searchParams.get('args');
+    if (text === null) return null;
+    url.searchParams.delete('args');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    let notice = null;
+    return Object.freeze({
+      ...parseArgs(text),
+      skip(sentence) {
+        if (!notice) {
+          notice = document.createElement('div');
+          notice.className = 'notice mb-4';
+          notice.dataset.tone = 'warning';
+          notice.setAttribute('role', 'status');
+          const status = document.getElementById('page-status');
+          if (status) status.before(notice);
+          else document.querySelector('main')?.prepend(notice);
+        }
+        notice.textContent = notice.textContent ? `${notice.textContent} ${sentence}` : sentence;
+      },
+    });
+  }
+
   // Marks a scroll box (.scroll-fade) whose content continues past its
   // bottom edge, so CSS fades the last visible line instead of cutting a row
   // in half with no sign there is more. Follows scrolling, resizing and
@@ -524,6 +581,8 @@
     pageState,
     poll,
     filterState,
+    parseArgs,
+    commandArgs,
     scrollFade,
     filtersFold,
     startFreshness,

@@ -10,7 +10,7 @@
     <span class="select-shell">
       <select id="spot" class="select select-polished">
         {% for s in series if s.market_type == 'spot' %}
-        <option value="{{ s.exchange }}|{{ s.symbol }}">{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
+        <option value="{{ s.exchange }}|{{ s.symbol }}" data-asset="{{ s.asset }}">{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
         {% endfor %}
       </select>
     </span>
@@ -20,7 +20,7 @@
     <span class="select-shell">
       <select id="perp" class="select select-polished">
         {% for s in series if s.market_type == 'perp' %}
-        <option value="{{ s.exchange }}|{{ s.symbol }}">{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
+        <option value="{{ s.exchange }}|{{ s.symbol }}" data-asset="{{ s.asset }}">{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
         {% endfor %}
       </select>
     </span>

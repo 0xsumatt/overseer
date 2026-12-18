@@ -257,6 +257,9 @@ function marketSummary({ coins }) {
     </div>` + coins.map(([coin, rows]) => summaryRow(coin, rows)).join('');
 }
 
+// Read before fundingUrl so the prompt's `args` never joins the mirrored URL
+// or switches the page into URL-state mode.
+const fundingArgs = Overseer.commandArgs();
 const storedFundingFilters = Overseer.filterState('funding');
 const fundingUrl = new URLSearchParams(window.location.search);
 const fundingFilterKeys = new Set([
@@ -294,6 +297,18 @@ const fundingFilters = Object.freeze({
     return true;
   },
 });
+// Go-to prompt arguments (`funding btc`, `funding binance risex`), saved as
+// if chosen here: the table searched for the first asset; the Markets
+// venue comparison set to the named venues.
+if (fundingArgs) {
+  const [asset, ...extra] = fundingArgs.assets;
+  if (asset) {
+    fundingFilters.set('view', 'table');
+    fundingFilters.set('search', asset);
+  }
+  for (const a of extra) fundingArgs.skip(`Funding searches one asset; ${a} was left out.`);
+  if (fundingArgs.venues.length) fundingFilters.setList('compare', fundingArgs.venues);
+}
 document.getElementById('ffilter').value = fundingFilters.get('search') || '';
 let activeView = fundingFilters.get('view') === 'history' ? 'history' : 'table';
 let activeFamily = ['crypto', 'traditional'].includes(fundingFilters.get('family'))

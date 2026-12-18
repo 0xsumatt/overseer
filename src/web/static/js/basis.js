@@ -121,6 +121,22 @@
       if (request === basisRequest) basisState.error('Basis data', load);
     }
   }
+  // Go-to prompt (`basis eth`): save each leg's market for the asset as if
+  // picked, keeping the leg's current exchange when it lists the asset.
+  const commandArgs = Overseer.commandArgs();
+  if (commandArgs) {
+    const [wanted, ...extra] = commandArgs.assets;
+    for (const id of wanted ? ['spot', 'perp'] : []) {
+      const control = document.getElementById(id);
+      const exchange = (basisFilters.get(id) || control.value).split('|')[0];
+      const options = [...control.options].filter(option => option.dataset.asset.toUpperCase() === wanted);
+      const option = options.find(o => o.value.split('|')[0] === exchange) || options[0];
+      if (option) basisFilters.set(id, option.value);
+      else commandArgs.skip(`${wanted} has no ${id} market on Basis.`);
+    }
+    for (const other of extra) commandArgs.skip(`Basis shows one asset; ${other} was not applied.`);
+    for (const venue of commandArgs.venues) commandArgs.skip(`Basis has no venue filter; ${VENUE_LABELS[venue]} was not applied.`);
+  }
   for (const id of ['spot', 'perp', 'hours']) {
     const control = document.getElementById(id);
     basisFilters.restoreSelect(control);

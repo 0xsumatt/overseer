@@ -307,6 +307,22 @@
     filters.restoreSelect(venueSelect, 'venue');
   }
   filters.restoreSelect(assetSelect, 'asset');
+  // Go-to prompt (`depth eth bybit`): saves the asset, then that asset's listing
+  // of the venue, as choosing them would; fillVenues() restores the venue.
+  const args = Overseer.commandArgs();
+  if (args) {
+    const [asset, ...extraAssets] = args.assets;
+    if (asset && [...assetSelect.options].some(option => option.value === asset)) {
+      assetSelect.value = asset;
+      filters.set('asset', asset);
+    } else if (asset) args.skip(`${asset} has no depth history.`);
+    for (const other of extraAssets) args.skip(`Depth shows one asset; ${other} was not applied.`);
+    const [venue, ...extraVenues] = args.venues;
+    const listing = venue && assetsById.get(assetSelect.value)?.venues.find(each => each.identity === venue);
+    if (listing) filters.set('venue', listing.id);
+    else if (venue) args.skip(`${labelFor(venue)} has no ${assetSelect.value} depth.`);
+    for (const other of extraVenues) args.skip(`Depth shows one venue; ${labelFor(other)} was not applied.`);
+  }
   filters.restoreSelect(windowSelect, 'hours');
   fillVenues();
   assetSelect.addEventListener('change', () => {

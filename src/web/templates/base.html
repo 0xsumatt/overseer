@@ -19,12 +19,19 @@
                   ('pages.execution','Execution estimates'), ('pages.margin','Margin calculator'),
                   ('pages.depth','Depth heatmap')] %}
   {% set tools_active = request.endpoint in tools | map('first') | list %}
+  {# What each page's go-to command takes after its name (command.js); the
+     page applies them through Overseer.commandArgs(). #}
+  {% set command_args = {'pages.dashboard': 'assets venues', 'pages.basis': 'asset',
+                         'pages.funding': 'asset venues', 'pages.flow': 'asset venues',
+                         'pages.wallets': 'asset', 'pages.execution': 'asset',
+                         'pages.margin': 'asset', 'pages.depth': 'asset venue'} %}
   {% macro tools_links(id, floating=false) -%}
   <div id="{{ id }}" data-tools-links
        class="hidden p-1 {{ 'popover absolute left-1/2 top-full z-50 mt-2 w-60 -translate-x-1/2' if floating
                              else 'col-span-2 mt-1 rounded-md border border-line-soft' }}">
     {% for endpoint, label in tools %}
     <a href="{{ url_for(endpoint) }}" data-command="tools/{{ label | lower | replace(' ', '_') }}"
+       data-command-args="{{ command_args.get(endpoint, '') }}"
        {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
        class="menu-item uppercase tracking-label">{{ label }}</a>
     {% endfor %}
@@ -40,6 +47,7 @@
       <div class="hidden h-12 items-stretch gap-6 lg:flex">
         {% for endpoint, label in links %}
         <a href="{{ url_for(endpoint) }}" data-command="{{ label }}"
+           data-command-args="{{ command_args.get(endpoint, '') }}"
            {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
            class="nav-link">{{ label }}</a>
         {% endfor %}
@@ -153,12 +161,12 @@
       </div>
     </div>
   </footer>
+  <script>const VENUE_LABELS = {{ venue_labels | tojson }};</script>
   <script src="{{ url_for('static', filename='js/format.js') }}"></script>
   <script src="{{ url_for('static', filename='js/reliability.js') }}"></script>
   <script src="{{ url_for('static', filename='js/nav.js') }}"></script>
   <script src="{{ url_for('static', filename='js/command.js') }}"></script>
   <script>Overseer.startFreshness();</script>
-  <script>const VENUE_LABELS = {{ venue_labels | tojson }};</script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

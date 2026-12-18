@@ -17,6 +17,27 @@ const imbReadout = legendReadout(imbChart, document.getElementById('legend'));
 const lrgReadout = legendReadout(lrgChart, document.getElementById('legend-lrg'));
 
 const flowFilters = Overseer.filterState('flow');
+// Go-to prompt arguments (`flow eth binance`), saved as if chosen here:
+// the first listed asset, and only the named venues shown.
+const flowArgs = Overseer.commandArgs();
+if (flowArgs) {
+  const [asset, ...extra] = flowArgs.assets;
+  if (asset) {
+    const option = [...document.getElementById('asset').options]
+      .find(o => o.value.toUpperCase() === asset);
+    if (option) flowFilters.set('asset', option.value);
+    else flowArgs.skip(`${asset} is not on Trade flow.`);
+  }
+  for (const a of extra) flowArgs.skip(`Trade flow shows one asset; ${a} was left out.`);
+  const shown = flowArgs.venues.filter(v => {
+    if (!v.includes(':')) return true;
+    flowArgs.skip(`Trade flow shows ${labelFor(v)} markets under ${labelFor('hyperliquid')}.`);
+    return false;
+  });
+  if (shown.length) {
+    flowFilters.setList('venues', VENUE_ORDER.filter(v => !v.includes(':') && !shown.includes(v)));
+  }
+}
 const imbSeries = {}, lrgSeries = {};
 let data = { series: {}, settlements: {} };
 const hidden = new Set(flowFilters.getList('venues'));

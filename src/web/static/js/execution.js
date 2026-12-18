@@ -1346,6 +1346,16 @@
       loadHistory();
     });
   }
+  // Go-to prompt (`execution eth`): picks the asset, as the select would, before
+  // fee classes and the first capture read it. Not saved, like the select.
+  const args = Overseer.commandArgs();
+  if (args) {
+    const [wanted, ...extra] = args.assets;
+    if (wanted && [...asset.options].some(option => option.value === wanted)) asset.value = wanted;
+    else if (wanted) args.skip(`${wanted} is not on Execution estimates.`);
+    for (const other of extra) args.skip(`Execution estimates show one asset; ${other} was not applied.`);
+    for (const venue of args.venues) args.skip(`Execution estimates compare every venue; ${labelFor(venue)} was not applied.`);
+  }
 
   bindPriceTooltip();
   bindBestDetails();
