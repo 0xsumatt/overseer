@@ -143,7 +143,9 @@
      only from lg), so a narrow cell still names the venue. */
   .funding-summary-pair { @apply flex min-w-0 flex-col overflow-hidden rounded; }
   .funding-summary-pair > .funding-summary-label { @apply px-2 pt-1; }
-  .funding-summary-pair > .text-faint { @apply px-2 py-1; }
+  /* Its own class: a utility in this selector (.text-faint) made Tailwind copy
+     the padding onto every rule that applies text-faint. */
+  .funding-summary-empty { @apply px-2 py-1 text-faint; }
   .funding-summary .rate-link {
     @apply flex min-w-0 flex-1 items-baseline gap-2 rounded px-2 py-1 font-mono text-data;
   }

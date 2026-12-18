@@ -32,6 +32,7 @@ from web import auth as auth_module
 from web.cache import Memo, ResponseCache
 from web.position_reader import PositionReader
 from web.views import api, execution, margin, pages, positions
+from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -147,7 +148,7 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["position_reader"] = PositionReader()
     app.extensions["execution_reader"] = ExecutionReader()
     app.extensions["response_cache"] = ResponseCache(ttl_seconds=30)
-    app.extensions["fill_rollup"] = Memo(ttl_seconds=api.FILL_ROLLUP_TTL_SECONDS)
+    app.extensions["fill_rollup"] = Memo(ttl_seconds=FILL_ROLLUP_TTL_SECONDS)
 
     auth_module.init_auth(app, storage)
     app.register_blueprint(pages.bp)

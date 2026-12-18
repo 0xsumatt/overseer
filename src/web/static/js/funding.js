@@ -218,7 +218,7 @@ function summaryPair(row, rank, label) {
   const name = `<span class="funding-summary-label">${label}</span>`;
   return row
     ? `<div class="funding-summary-pair rate-cell" ${rateTint(row, rank(row))}>${name}${rateLink(row, { venue: true })}</div>`
-    : `<div class="funding-summary-pair">${name}<span class="text-faint">—</span></div>`;
+    : `<div class="funding-summary-pair">${name}<span class="funding-summary-empty">—</span></div>`;
 }
 
 function summaryRow(coin, rows) {
@@ -1150,7 +1150,7 @@ function ewma(points, alpha = 0.35) {
 // sticks until they pick a different window.
 const DEFAULT_BUCKET = { 24: 5, 48: 5, 168: 60, 720: 240 };
 // The API keeps each venue to at most this many OI bars (MAX_OI_BARS in
-// views/api.py) by widening finer bars, so widths that would exceed it over
+// views/api/market.py) by widening finer bars, so widths that would exceed it over
 // the chosen window are not offered: 5m bars over 30 days would be 8,640.
 const MAX_OI_BARS = 2880;
 function syncBucketOptions() {

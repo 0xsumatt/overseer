@@ -18,7 +18,8 @@ from core.execution_history import HISTORY_ASSETS, HISTORY_NOTIONALS, HISTORY_WI
 from data_collection.exchanges.registry import REGISTRY
 from scheduler.targets import load_targets
 from web import maker_taker
-from web.views.api import FILL_HISTORY_DAYS, LIQUIDATION_DEFAULT_USD, fill_rollup, wallet_groups
+from web.views.api.large_trades import LIQUIDATION_DEFAULT_USD
+from web.views.api.wallets import FILL_HISTORY_DAYS, fill_rollup, wallet_groups
 from web.views.execution import execution_assets
 
 bp = Blueprint("pages", __name__)

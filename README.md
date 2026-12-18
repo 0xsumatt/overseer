@@ -100,7 +100,8 @@ shows more; on shorter screens it keeps eight rows and runs past the fold. A
 fade marks the bottom edge while more rows remain.
 Set `orderbook = true` on a venue to retain one best-bid/ask snapshot per
 configured market every 60 seconds. Override that cadence with
-`orderbook_poll_seconds`.
+`orderbook_poll_seconds`. Snapshots are compressed after two days, in one-day
+chunks (migration 023).
 
 Each polling job first runs at a fixed point within its period, derived from
 its job id, so a restart spreads the minute jobs across the first minute rather
@@ -430,8 +431,13 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@localhost/overseer_test \
   uv run --extra dev pytest -q
 ```
 
-Use an isolated test database; the purge case creates and removes its own
-schema. Without `TEST_DATABASE_URL`, that database case is skipped.
+Use an isolated test database; each database case creates and removes its own
+schema. Without `TEST_DATABASE_URL`, the database cases are skipped.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same on every push and pull
+request against the TimescaleDB image `docker-compose.yml` uses, so the
+database cases run too, along with `ruff`, a parse check of every page script
+and a check that the committed `app.css` matches a fresh `npm run css`.
 
 ## Execution estimator
 
@@ -752,7 +758,7 @@ under the same reader limits as the page. A capture in which no venue returned
 a book is recorded as a failure and stores nothing: our network is a likelier
 cause than every exchange at once. With nine or ten venues a coin that is
 roughly 46 book requests every five minutes and about 79,500 rows a day,
-compressed after seven days.
+compressed after two days (migration 023; one-day chunks).
 
 `GET /api/execution-history?asset=BTC&side=buy&days=7` serves the statistics;
 `side` is buy, sell or round_trip, `days` is 7 or 30, and
@@ -804,7 +810,7 @@ Responses are cached for 30 seconds like the other public analytics.
 
 Storage is about 11.5 MB a day before compression for five coins on nine or ten
 venues (two 100-value `real` arrays per book, 46 books every five minutes),
-compressed after seven days. Apply migration 013 before restarting the
+compressed after two days (migration 023; one-day chunks). Apply migration 013 before restarting the
 scheduler: without
 the table each execution capture reports a failure, although its samples are
 still written.

@@ -9,7 +9,7 @@ from flask import Response, request, url_for
 
 from web import create_app
 from web.cache import ResponseCache
-from web.views.api import _candle_bucket
+from web.views.api.market import _candle_bucket
 
 
 @pytest.fixture
@@ -134,6 +134,17 @@ def test_volume_oi_ratio_returns_weighted_exchange_series(client) -> None:
     assert point["ratio"] == pytest.approx(
         point["volume_24h"] / point["oi_notional"]
     )
+
+
+@pytest.mark.parametrize("path", [
+    "/api/funding-history", "/api/funding-history-multi", "/api/liquidity-history-multi",
+    "/api/volume-oi-ratio", "/api/trade-flow", "/api/wallet-flows",
+])
+def test_non_numeric_hours_is_a_bad_request(client, path) -> None:
+    response = client.get(f"{path}?hours=abc")
+
+    assert response.status_code == 400
+    assert "hours" in response.get_json()["error"]
 
 
 def test_funding_api_exposes_rwa_taxonomy_and_deployer_identity(client) -> None:

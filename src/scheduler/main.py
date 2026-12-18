@@ -253,6 +253,13 @@ async def main() -> None:
     }
     scrapers = {v: REGISTRY[v]() for v in venues}
 
+    def scraper_for(venue: str):
+        """The venue's one REST scraper, created on first need, so streams and
+        account jobs share its rate limiter with the polling."""
+        if venue not in scrapers:
+            scrapers[venue] = REGISTRY[venue]()
+        return scrapers[venue]
+
     state: dict[str, str] = {}      # job_id -> last status, for edge-triggered alerts
     registry = symbols.registry
     execution_reader = ExecutionReader()
@@ -303,9 +310,7 @@ async def main() -> None:
         backfill = None
         if target.wallets:
             # The venue's REST scraper fetches fills missed while reconnecting.
-            if target.venue not in scrapers:
-                scrapers[target.venue] = REGISTRY[target.venue]()
-            backfill = scrapers[target.venue].fetch_wallet_fills
+            backfill = scraper_for(target.venue).fetch_wallet_fills
         mode = "settlement-capture" if target.capture else "continuous tape"
         log.info("stream %s: %d configured symbol(s)%s, mode=%s, %d wallet(s), large trades from %s, "
                  "liquidations from %s",
@@ -333,11 +338,9 @@ async def main() -> None:
     # Lighter's large trades name accounts by index: look their owners up a
     # few at a time, so the wallets page can show addresses.
     if any(t.venue == "lighter" and (t.large_trade_usd or t.liquidation_usd) for t in stream_targets):
-        if "lighter" not in scrapers:
-            scrapers["lighter"] = REGISTRY["lighter"]()
         sched.add_job(
             run_lighter_accounts, trigger=IntervalTrigger(seconds=300, jitter=30),
-            args=[scrapers["lighter"], storage, notifier, state],
+            args=[scraper_for("lighter"), storage, notifier, state],
             id="accounts:lighter", name="accounts:lighter", replace_existing=True,
         )
 
@@ -348,9 +351,7 @@ async def main() -> None:
     for target in stream_targets:
         if not target.wallets or target.venue not in position_readers:
             continue
-        if target.venue not in scrapers:
-            scrapers[target.venue] = REGISTRY[target.venue]()
-        scraper = scrapers[target.venue]
+        scraper = scraper_for(target.venue)
         job_id = f"positions:{target.venue}"
         sched.add_job(
             run_positions, trigger=IntervalTrigger(seconds=POSITION_SNAPSHOT_SECONDS, jitter=15),
