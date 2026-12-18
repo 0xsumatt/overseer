@@ -129,6 +129,12 @@ class RiseScraper(BaseExchangeScraper):
             raise KeyError(f"rise has no market {symbol!r}")
         return int(markets[symbol]["market_id"])
 
+    async def market_names(self) -> dict[str, str]:
+        """market_id -> name for every market RISEx knows, retired ones included:
+        its trade stream names a market by id alone."""
+        markets = await self._market_map(refresh=True)
+        return {str(m["market_id"]): name for name, m in markets.items()}
+
     def _is_live(self, m: dict) -> bool:
         return bool(m.get("active", True)) and bool((m.get("config") or {}).get("unlocked", True))
 

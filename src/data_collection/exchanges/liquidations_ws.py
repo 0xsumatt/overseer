@@ -1,7 +1,8 @@
-"""Public liquidation streams: Binance USD-M, Bybit linear perps and BULK.
+"""Public liquidation streams: Binance USD-M, Bybit linear perps and BULK, and
+the liquidation trades on QFEX's and RISEx's public trade tapes.
 
-None names the liquidated account. Binance and Bybit checked live on
-2026-12-15, BULK on 2026-12-16:
+Only RISEx names the liquidated account. Binance and Bybit checked live on
+2026-12-15, BULK on 2026-12-16, QFEX and RISEx on 2026-12-18:
 
 Binance  wss://fstream.binance.com/market/ws/!forceOrder@arr, every market,
          nothing to subscribe. `o.S` is the liquidation ORDER's side (SELL closes
@@ -22,6 +23,17 @@ BULK     wss://mainnet-ws1.bulk.trade, topic `liquidator`, every market, no
          of other accounts, not liquidations (and their shortfall amounts are
          dollars, not sizes): logged, not stored. No event arrived in a ten-
          minute probe; each one is logged until the semantics are confirmed.
+QFEX     wss://mds.qfex.com, channel `trade` for symbols ["*"]: every trade,
+         `execution_type` LIQUIDATION on a forced one. `side` is that order's
+         (SELL closes a long). One message per fill, a forced order's fills
+         back to back (sequence 28347-28349 for a GOLD-USD sell, 2026-12-18,
+         their times nanoseconds apart and not in order). No account.
+RISEx    wss://ws.rise.trade/ws, channel `trades`, every market by id. A non-
+         zero `fee_liquidation` (1% of the fill) marks a forced fill; the taker
+         is the liquidated account (on 2026-12-18 it traded once, against a
+         maker on 2,342 fills that hour). `maker_side` 1 is a maker selling, so
+         the taker's forced buy closes a short. One message per fill, keyed by
+         `taker_order_id`; `worker_timestamp` is nanoseconds.
 """
 
 from __future__ import annotations
@@ -40,6 +52,7 @@ from data_collection.base import Capability
 from data_collection.exchanges.binance import to_canonical as binance_symbol
 from data_collection.exchanges.bybit import BybitPerpScraper
 from data_collection.exchanges.bybit import to_canonical as bybit_symbol
+from data_collection.exchanges.risex import RiseScraper
 from data_collection.http import HttpClient
 from data_collection.streams import BaseExchangeStream
 
@@ -168,3 +181,117 @@ class BulkLiquidationStream(BaseExchangeStream):
             price=Decimal(str(data["responsePrice"])),
             amount=abs(amount),
         ),)
+
+
+class _ForcedOrder:
+    """The fills of one forced order, which QFEX and RISEx publish a message
+    each, back to back: held until a message about anything else arrives,
+    then merged into one Liquidation at their average price. Both tapes are
+    busy, so the next message is seconds away at most."""
+
+    def __init__(self) -> None:
+        self._key: tuple | str | None = None
+        self._fills: list[Liquidation] = []
+
+    def add(self, key: tuple | str, fill: Liquidation) -> list[Liquidation]:
+        done = self.flush() if key != self._key else []
+        self._key = key
+        self._fills.append(fill)
+        return done
+
+    def flush(self) -> list[Liquidation]:
+        if not self._fills:
+            return []
+        fills, self._fills, self._key = self._fills, [], None
+        amount = sum(f.amount for f in fills)
+        first = fills[0]
+        return [Liquidation(
+            exchange=first.exchange, symbol=first.symbol, liquidation_id=first.liquidation_id,
+            ts=min(f.ts for f in fills), side=first.side,
+            price=sum(f.notional for f in fills) / amount, amount=amount, account=first.account,
+        )]
+
+
+class QfexLiquidationStream(BaseExchangeStream):
+    exchange: ClassVar[Exchange] = Exchange.QFEX
+    ws_url: ClassVar[str] = "wss://mds.qfex.com"
+    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
+    kind: ClassVar[str] = "liquidations"
+    # Its markets keep trading hours, so nights and weekends can be quiet.
+    silence_seconds: ClassVar[float | None] = None
+
+    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None, **kwargs) -> None:
+        super().__init__(symbols, venue, **kwargs)
+        self._order = _ForcedOrder()
+
+    def subscribe_frames(self) -> Sequence[bytes]:
+        return [orjson.dumps({"type": "subscribe", "channels": ["trade"], "symbols": ["*"]})]
+
+    def parse(self, payload: bytes) -> Sequence[Liquidation]:
+        message = orjson.loads(payload)
+        if message.get("type") != "trade":
+            return ()
+        if message.get("execution_type") != "LIQUIDATION":
+            return self._order.flush()
+        side = "long" if message["side"] == "SELL" else "short"
+        return self._order.add((message["symbol"], side), Liquidation(
+            exchange=self.exchange,
+            symbol=message["symbol"],
+            liquidation_id=message["trade_id"],
+            ts=datetime.fromisoformat(message["time"]),
+            side=side,
+            price=Decimal(message["price"]),
+            amount=Decimal(message["size"]),
+        ))
+
+
+class RiseLiquidationStream(BaseExchangeStream):
+    exchange: ClassVar[Exchange] = Exchange.RISE
+    ws_url: ClassVar[str] = "wss://ws.rise.trade/ws"
+    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
+    kind: ClassVar[str] = "liquidations"
+    # Crypto trades around the clock: an hour without a trade means a dead feed.
+    silence_seconds: ClassVar[float | None] = 3600.0
+
+    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None, *,
+                 http: HttpClient | None = None, **kwargs) -> None:
+        super().__init__(symbols, venue, **kwargs)
+        self._http = http
+        self._names: dict[str, str] = {}
+        self._order = _ForcedOrder()
+
+    async def discover(self) -> None:
+        """Market ids to names, from the REST market list."""
+        scraper = RiseScraper(self._http)
+        try:
+            self._names = await scraper.market_names()
+        finally:
+            if self._http is None:
+                await scraper.aclose()
+
+    def subscribe_frames(self) -> Sequence[bytes]:
+        return [orjson.dumps({"method": "subscribe", "params": {"channel": "trades"}})]
+
+    def parse(self, payload: bytes) -> Sequence[Liquidation]:
+        message = orjson.loads(payload)
+        if message.get("channel") != "trades" or message.get("type") != "update":
+            return ()
+        fill = message["data"]
+        if not Decimal(fill["fee_liquidation"]):
+            return self._order.flush()
+        market = str(message["market_id"])
+        symbol = self._names.get(market)
+        if symbol is None:
+            # Listed since the last discovery (every six hours): kept under its id.
+            log.warning("rise liquidation in market %s, not yet discovered", market)
+            symbol = f"market-{market}"
+        return self._order.add(fill["taker_order_id"], Liquidation(
+            exchange=self.exchange,
+            symbol=symbol,
+            liquidation_id=fill["id"],
+            ts=_EPOCH + timedelta(microseconds=int(message["worker_timestamp"]) // 1000),
+            side="short" if fill["maker_side"] == 1 else "long",
+            price=Decimal(fill["price"]),
+            amount=Decimal(fill["size"]),
+            account=fill["taker"].lower(),
+        ))

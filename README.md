@@ -946,10 +946,10 @@ the bare `/ws` path still accepts subscriptions but has sent no market data sinc
 Binance retired its legacy URLs on 2026-04-23 (found 2026-12-15, when
 `stream:binance_perp:trades` had been receiving nothing).
 
-**Liquidations** of at least `liquidation_usd` ($100k on every venue as
-configured) are stored; smaller ones are everyday noise, while large ones mark
-sell-offs and squeezes. The sources, checked live on 2026-12-15 (BULK
-2026-12-16):
+**Liquidations** of at least `liquidation_usd` ($10k on every venue as
+configured, so the smaller venues show; the page's size filter raises the bar)
+are stored. The sources, checked live on 2026-12-15 (BULK 2026-12-16, QFEX and
+RISEx 2026-12-18):
 
 | Venue | Source | Caveat |
 | --- | --- | --- |
@@ -957,8 +957,15 @@ sell-offs and squeezes. The sources, checked live on 2026-12-15 (BULK
 | Bybit | `allLiquidation.{symbol}` for every linear perp, 10 topics a subscribe (`stream:bybit_perp:liquidations`) | `p` is the bankruptcy price, not the fill |
 | Lighter | liquidation trades in its trade stream, merged per forced order | names the liquidated account (the taker) |
 | BULK | the global `liquidator` topic on `wss://mainnet-ws1.bulk.trade` (`stream:bulk:liquidations`) | the protocol liquidator's handled amount (`responseAmount`), which can be less than the position; ADL summaries not stored; may be silent for days, so no silence alert |
+| QFEX | trades with `execution_type` LIQUIDATION on the `trade` channel for every symbol, `wss://mds.qfex.com` (`stream:qfex:liquidations`) | one message per fill: a forced order's fills arrive back to back and are merged; `side` is the forced order's; no account; markets keep trading hours, so no silence alert |
+| RISEx | trades with a non-zero `fee_liquidation` (1% of the fill) on the `trades` channel, `wss://ws.rise.trade/ws` (`stream:rise:liquidations`) | one message per fill, merged per `taker_order_id`; the taker is the liquidated account (its address); markets named by id, mapped from the REST list every six hours |
 | Hyperliquid | none | its public trades carry no liquidation flag, and no public feed exists; a node's fill output would be the source |
-| RISEx, QFEX | none | their docs describe no liquidation feed |
+
+A capture of QFEX's and RISEx's tapes on 2026-12-18 (an hour: 54,764 QFEX
+trades, 5,285 RISEx) held one forced order on each: a $1,426 GOLD-USD sell on
+QFEX in three fills, and a $1.40 ANT/USDC buy on RISEx whose taker traded only
+that once, against a maker on 2,342 fills that hour. A forced fill is held
+until the next message on its tape, seconds away on both, to merge its order.
 
 BULK's liquidator topic sent nothing in a ten-minute probe (BULK traded 243
 times across 27 markets in that time), so its fields follow BULK's docs, not
@@ -968,9 +975,10 @@ a liquidated long. Every BULK liquidator event is logged
 
 Side is stored as the liquidated position's (`long`/`short`): Binance reports
 the forced order's side and Bybit the position's, so they are mapped opposite
-ways. On a quiet sample Binance sent about 39 liquidations a minute and Bybit
-15 across all markets, all under $100k: on a calm day the feed can be empty for
-hours.
+ways; QFEX reports the forced order's, and RISEx's taker side is the forced
+order's too. On a quiet sample Binance sent about 39 liquidations a minute and
+Bybit 15 across all markets, all under $100k: the $10k floor keeps those of
+$10k and more, and the page's size filter hides them when wanted.
 
 Tracked wallets are `[[wallets]]` entries (`venue`, `address`, `label`);
 addresses sharing a label show as one wallet, as Flow Traders' five do. The
@@ -1035,10 +1043,10 @@ not, in three sections:
 * **Large trades** (`GET /api/large-trades?hours=24&limit=100`), every minute:
   the newest trades of at least `large_trade_usd`, with each account's label or
   explorer link.
-* **Large liquidations** (`GET /api/liquidations?hours=24&min_usd=100000&limit=100`),
+* **Large liquidations** (`GET /api/liquidations?hours=24&min_usd=10000&limit=100`),
   every minute: liquidations from the venues above at or above the chosen size
-  (from the stored floor, $100K, up to $5M), newest first, with Lighter's
-  liquidated account by label or owner address.
+  (from the stored floor, $10K, up to $5M), newest first, with Lighter's and
+  RISEx's liquidated account by label or address.
 * **Top accounts** (`GET /api/large-trade-accounts?hours=24&limit=25`): every
   account ranked by the notional of its large trades on either side, with
   bought − sold, the share it traded as the aggressor and its biggest markets.

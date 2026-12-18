@@ -9,6 +9,8 @@ from data_collection.exchanges.liquidations_ws import (
     BinanceLiquidationStream,
     BulkLiquidationStream,
     BybitLiquidationStream,
+    QfexLiquidationStream,
+    RiseLiquidationStream,
 )
 from data_collection.streams import BaseExchangeStream
 from data_collection.exchanges.binance import BinanceFuturesScraper, BinanceSpotScraper
@@ -50,12 +52,15 @@ STREAM_REGISTRY: dict[str, type[BaseExchangeStream]] = {
     "lighter": LighterTradesStream,
 }
 
-# Venues with a liquidation stream of their own (`liquidation_usd` in
-# symbols.toml). Lighter's liquidations come in its trade stream instead
-# (`reports_liquidations`). Hyperliquid publishes none (its nodes' fill output
-# would be the source), and RISEx and QFEX document none.
+# Venues read for liquidations alone (`liquidation_usd` in symbols.toml): their
+# own liquidation streams, and QFEX's and RISEx's trade tapes, of which only the
+# forced fills are kept. Lighter's liquidations come in the trade stream we
+# already read (`reports_liquidations`). Hyperliquid publishes none (its nodes'
+# fill output would be the source).
 LIQUIDATION_STREAM_REGISTRY: dict[str, type[BaseExchangeStream]] = {
     "binance_perp": BinanceLiquidationStream,
     "bybit_perp": BybitLiquidationStream,
     "bulk": BulkLiquidationStream,
+    "qfex": QfexLiquidationStream,
+    "rise": RiseLiquidationStream,
 }

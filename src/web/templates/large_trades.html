@@ -11,7 +11,7 @@
 </div>
 {%- endmacro %}
 {% block content %}
-{{ ui.page_header('Large trades', 'Trades and liquidations of ' ~ liquidation_sizes[0][1] ~ ' or more on every venue that publishes them, and the accounts behind them.') }}
+{{ ui.page_header('Large trades', 'The biggest trades and liquidations on every venue that publishes them, and the accounts behind them.') }}
 
 {{ ui.page_status() }}
 
@@ -110,13 +110,14 @@
         venue's explorer. A Lighter account shows the Ethereum address that owns it, as Hyperliquid accounts do, once
         the scheduler has looked it up (usually within minutes); hover for the account number. Public pools have no
         owner and keep their number.</p>
-      <p>Large liquidations come from Binance's and Bybit's public liquidation streams, BULK's liquidator feed and
-        the liquidation trades in Lighter's, each kept from {{ liquidation_sizes[0][1] }}: smaller ones are everyday
-        noise, while large ones mark sell-offs and squeezes. Liquidated is the position closed: a long is sold off, a
-        short bought back. Binance publishes only the largest liquidation per market each second, so its rows are a
-        lower bound; Bybit gives the bankruptcy price rather than the fill price; BULK reports what its liquidator
-        handled, which can be less than the position; only Lighter names the account. Hyperliquid, RISEx and QFEX
-        publish no liquidation feed.</p>
+      <p>Liquidations come from Binance's and Bybit's public liquidation streams, BULK's liquidator feed and the
+        forced fills on Lighter's, QFEX's and RISEx's public trade tapes (one forced order filling several makers is
+        one liquidation), each kept from {{ liquidation_sizes[0][1] }}, so the smaller venues show; the size filter
+        raises the bar. Liquidated is the position closed: a long is sold off, a short bought back. Binance publishes
+        only the largest liquidation per market each second, so its rows are a lower bound; Bybit gives the
+        bankruptcy price rather than the fill price; BULK reports what its liquidator handled, which can be less
+        than the position. Lighter and RISEx name the liquidated account; the others do not. Hyperliquid publishes
+        no liquidations.</p>
       <p>Top accounts ranks every account, tracked or not, by the notional of its large trades on either side.
         Net is bought − sold; Taker is the share it traded as the aggressor. Only large trades count, so this is
         not an account's whole volume. The ranking is recomputed at most once an hour; the time beside its title

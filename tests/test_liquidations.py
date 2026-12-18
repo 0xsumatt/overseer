@@ -13,6 +13,8 @@ from data_collection.exchanges.liquidations_ws import (
     BinanceLiquidationStream,
     BulkLiquidationStream,
     BybitLiquidationStream,
+    QfexLiquidationStream,
+    RiseLiquidationStream,
 )
 from scheduler.streams import liquidations
 from scheduler.targets import load_liquidation_targets, load_stream_targets
@@ -139,6 +141,72 @@ def test_liquidations_below_the_threshold_are_dropped() -> None:
     assert liquidations([big, small, lighter_trade("9", Side.SELL, "3000", "3")], D(10_000)) == [big]
 
 
+# A GOLD-USD forced sell as QFEX printed it on 2026-12-18: three fills, back to
+# back, their times nanoseconds apart and out of order.
+QFEX_FILLS = [
+    ("0733ff7d-39e2-57a1-bd62-7e5ad2a2a10c", "09:19:57.956682265", "0.2128", "3650.5"),
+    ("58c4e65d-e60e-54c1-b4d4-e9520a342f25", "09:19:57.956681178", "0.1369", "3650.6"),
+    ("c86f24b3-edad-51de-b66a-ef2b4cc55a84", "09:19:57.956675002", "0.041", "3650.6"),
+]
+
+
+def qfex_trade(trade_id: str, time: str, size: str, price: str, *, side: str = "SELL",
+               execution: str = "LIQUIDATION", symbol: str = "GOLD-USD") -> bytes:
+    return orjson.dumps({"sequence": 1, "type": "trade", "trade_id": trade_id, "time": f"2026-12-18T{time}Z",
+                         "symbol": symbol, "size": size, "price": price, "side": side, "execution_type": execution})
+
+
+def test_qfex_merges_a_forced_orders_fills_when_the_next_trade_arrives() -> None:
+    stream = QfexLiquidationStream()
+    assert [r for fill in QFEX_FILLS for r in stream.parse(qfex_trade(*fill))] == []
+    [long] = stream.parse(qfex_trade("n1", "09:19:58.1", "10", "86.1", side="BUY", execution="NEW", symbol="TLT-USD"))
+    assert (long.symbol, long.side, long.account, long.amount) == ("GOLD-USD", "long", None, D("0.3907"))
+    assert float(long.notional) == pytest.approx(1426.26814)
+    assert long.ts == datetime(2026, 12, 18, 9, 19, 57, 956675, tzinfo=timezone.utc)
+    assert long.liquidation_id == QFEX_FILLS[0][0]
+    assert stream.parse(qfex_trade("n2", "09:19:58.2", "10", "86.1", execution="NEW")) == []
+
+
+def test_qfex_forced_orders_back_to_back_stay_apart_by_market_and_side() -> None:
+    stream = QfexLiquidationStream()
+    assert stream.parse(qfex_trade("a", "10:00:00", "1", "3650")) == []
+    [gold] = stream.parse(qfex_trade("b", "10:00:00", "2", "100", side="BUY", symbol="TLT-USD"))
+    [tlt] = stream.parse(orjson.dumps({"type": "trade", "execution_type": "NEW", "symbol": "TLT-USD"}))
+    assert (gold.symbol, gold.side, gold.amount) == ("GOLD-USD", "long", D("1"))
+    assert (tlt.symbol, tlt.side, tlt.amount) == ("TLT-USD", "short", D("2"))
+    assert stream.parse(orjson.dumps({"type": "subscribed", "channels": ["trade"], "symbols": ["*"]})) == ()
+
+
+def rise_fill(taker_order: str, fee_liquidation: str, *, maker_side: int = 1, size: str = "0.01",
+              market: str = "59") -> bytes:
+    """A RISEx trades update as printed on 2026-12-18 (ANT/USDC, a forced buy)."""
+    return orjson.dumps({"channel": "trades", "type": "update", "market_id": market, "data": {
+        "id": f"0xmaker-{taker_order}", "maker_order_id": "0xmaker", "taker_order_id": taker_order,
+        "maker": "0x36dc0d99dcaee443cebaa5fb8c11877d157c26df",
+        "taker": "0x6388C72443ca5a0375bb5da03242f5f7373df02b", "maker_side": maker_side,
+        "price": "139.804", "size": size, "fee_maker": "-0.000069902", "fee_taker": "0.000419412",
+        "fee_liquidation": fee_liquidation},
+        "tx_hash": "0x0e6c", "block_number": 29980999, "log_index": 38, "worker_timestamp": "1797586756266675990"})
+
+
+@pytest.mark.asyncio
+async def test_rise_forced_fills_name_the_taker_and_merge_per_order() -> None:
+    stream = RiseLiquidationStream(http=FakeHTTP({"data": {"markets": [
+        {"market_id": 59, "config": {"name": "ANT/USDC"}}]}}))
+    await stream.discover()
+    assert stream.parse(rise_fill("0xforced", "0.0139804")) == []
+    assert stream.parse(rise_fill("0xforced", "0.0139804", size="0.02")) == []
+    [short] = stream.parse(rise_fill("0xorder", "0"))
+    assert (short.symbol, short.side, short.amount, short.price) == ("ANT/USDC", "short", D("0.03"), D("139.804"))
+    # The taker is the liquidated account, kept in lower case.
+    assert short.account == "0x6388c72443ca5a0375bb5da03242f5f7373df02b"
+    assert short.ts == datetime(2026, 12, 18, 9, 39, 16, 266675, tzinfo=timezone.utc)
+    # A maker buying means the taker's forced sell closed a long.
+    assert stream.parse(rise_fill("0xother", "0.01", maker_side=0)) == []
+    [long] = stream.parse(rise_fill("0xorder2", "0"))
+    assert long.side == "long"
+
+
 CONFIG = """
 [venues.binance_perp]
 liquidation_usd = 10000
@@ -185,15 +253,18 @@ def client(monkeypatch):
     return app.test_client()
 
 
-def test_liquidations_api_keeps_the_minimum_and_names_lighter_owners(client) -> None:
-    data = client.get("/api/liquidations?min_usd=50000&limit=500").get_json()
+def test_liquidations_api_keeps_the_minimum_and_names_lighter_and_rise_accounts(client) -> None:
+    data = client.get("/api/liquidations?min_usd=10000&limit=500").get_json()
     rows = data["liquidations"]
-    assert rows and all(r["notional"] >= 50_000 for r in rows)
+    assert rows and all(r["notional"] >= 10_000 for r in rows)
     assert [r["time"] for r in rows] == sorted((r["time"] for r in rows), reverse=True)
     assert {r["side"] for r in rows} <= {"long", "short"}
     lighter = [r for r in rows if r["exchange"] == "lighter"]
     assert lighter and all(r["account"]["url"].endswith(r["account"]["account"]) for r in lighter)
-    assert all(r["account"] is None for r in rows if r["exchange"] != "lighter")
+    # RISEx names the taker's address, with no explorer to link.
+    rise = [r for r in rows if r["exchange"] == "rise"]
+    assert rise and all(r["account"]["account"].startswith("0x") and r["account"]["url"] is None for r in rise)
+    assert all(r["account"] is None for r in rows if r["exchange"] not in ("lighter", "rise"))
 
 
 def test_liquidation_sides_total_the_window_at_the_size_not_the_page(client) -> None:

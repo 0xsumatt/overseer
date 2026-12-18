@@ -145,7 +145,7 @@ def wallets():
                            symbols=symbols, fill_days=FILL_HISTORY_DAYS, mix_rule=mix_rule)
 
 
-LIQUIDATION_SIZES = (250_000, 500_000, 1_000_000, 5_000_000)
+LIQUIDATION_SIZES = (50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000)
 
 
 def _usd_label(value: float) -> str:
