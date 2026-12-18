@@ -6,8 +6,9 @@
   }
   .account-tracked { @apply font-medium text-phosphor; }
   /* Skew: buys (or longs) fill from the left over the sells' colour; the
-     tick marks an even split, so a lean reads at a glance. */
-  .skew { @apply flex items-center gap-3 whitespace-nowrap font-mono text-label tabular-nums; }
+     tick marks an even split, so a lean reads at a glance. Capped, so the
+     bar reads as a gauge beside its figures rather than a page-wide rule. */
+  .skew { @apply flex max-w-xl items-center gap-3 whitespace-nowrap font-mono text-label tabular-nums; }
   .skew-side { @apply shrink-0; }
   .skew-usd { @apply hidden sm:inline; }
   .skew-track { @apply relative h-1.5 min-w-12 flex-1 overflow-hidden rounded-full bg-short; }
