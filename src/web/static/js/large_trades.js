@@ -60,7 +60,7 @@ const largeRow = t => `
     <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(t.time)}">${Fmt.time(t.time)}</td>
     <td class="whitespace-nowrap">${venueCell(t)}</td>
     <td class="whitespace-nowrap text-body">${marketCell(t)}</td>
-    <td class="${t.side === 'buy' ? 'text-long' : 'text-short'}">${t.side}</td>
+    <td class="${t.side === 'buy' ? 'text-long' : 'text-short'}">${escapeHtml(t.side)}</td>
     <td class="num text-body">${Fmt.usdCompact(t.notional)}</td>
     <td class="num text-dim">${fixedFormatter([t.amount])(t.amount)}</td>
     <td class="num text-dim">${priceText(t.price)}</td>
@@ -92,7 +92,7 @@ const liquidationRow = l => `
     <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(l.time)}">${Fmt.time(l.time)}</td>
     <td class="whitespace-nowrap">${venueCell(l)}</td>
     <td class="whitespace-nowrap text-body">${marketCell(l)}</td>
-    <td class="${l.side === 'long' ? 'text-long' : 'text-short'}">${l.side}</td>
+    <td class="${l.side === 'long' ? 'text-long' : 'text-short'}">${escapeHtml(l.side)}</td>
     <td class="num text-body">${Fmt.usdCompact(l.notional)}</td>
     <td class="num text-dim">${fixedFormatter([l.amount])(l.amount)}</td>
     <td class="num text-dim">${priceText(l.price)}</td>
@@ -167,7 +167,7 @@ async function loadAccounts({ forceRefresh = false } = {}) {
       `By large-trade volume · last ${span} · as of ${Fmt.time(data.as_of, { seconds: false })}`;
     document.getElementById('accounts-body').innerHTML = data.accounts.length
       ? data.accounts.map(accountRow).join('')
-      : `<tr><td colspan="9" class="empty-cell">No large trades in the last ${span}.</td></tr>`;
+      : `<tr><td colspan="9" class="empty-cell">No large trades in the last ${escapeHtml(span)}.</td></tr>`;
     pageState.ready('accounts');
   } catch (error) {
     if (request === accountsRequest) pageState.error('Top accounts', loadAccounts, 'accounts');

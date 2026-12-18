@@ -1,6 +1,7 @@
 /* Funding rates page: markets table/stack, market pulse and history chart. */
 (() => {
 'use strict';
+const escapeHtml = Fmt.escape;
 
 // ---- venue links --------------------------------------------------------------
 // Trade deep-links open the market directly. Referral attribution on most
@@ -83,7 +84,7 @@ function rateTint(v, rank) {
 
 // The hover card's payload: rate cells and strip dots carry the same one.
 function tipAttr(v) {
-  return `data-tip='${JSON.stringify({
+  return `data-tip='${escapeHtml(JSON.stringify({
     symbol: v.symbol, exchange: v.exchange,
     venueLabel: v.venue_label,
     rate: v.rate, apr: v.apr_pct, hours: v.interval_hours,
@@ -92,7 +93,7 @@ function tipAttr(v) {
     settledTs: v.funding_ts, nextFunding: v.next_funding_at,
     premium: v.funding_premium, index: v.index_price,
     oi: v.oi_notional, oiDelta: v.oi_delta_pct,
-    vol: v.volume_24h, mark: v.mark_price })}'`;
+    vol: v.volume_24h, mark: v.mark_price }))}'`;
 }
 
 function rateLink(v, { compact = false, venue = false } = {}) {
@@ -101,12 +102,12 @@ function rateLink(v, { compact = false, venue = false } = {}) {
   const shown = displayedRate(v, compact);
   const freshness = rateFreshness(v);
   const metadata = [shown.interval, freshness.visibleLabel].filter(Boolean).join(' · ');
-  return `<a ${href ? `href="${href}" target="_blank" rel="noopener"` : ''}
+  return `<a ${href ? `href="${escapeHtml(href)}" target="_blank" rel="noopener"` : ''}
        class="rate-link ${cls}"
        ${tipAttr(v)}>
-      ${venue ? `<span class="rate-venue" title="${v.venue_label}">${v.venue_label}</span>` : ''}
+      ${venue ? `<span class="rate-venue" title="${escapeHtml(v.venue_label)}">${escapeHtml(v.venue_label)}</span>` : ''}
       <span class="rate-value">${shown.value}</span>
-      ${metadata ? `<span class="rate-meta ${freshness.stale ? 'text-phosphor' : 'text-faint'}">${metadata}</span>` : ''}
+      ${metadata ? `<span class="rate-meta ${freshness.stale ? 'text-phosphor' : 'text-faint'}">${escapeHtml(metadata)}</span>` : ''}
     </a>`;
 }
 
@@ -126,16 +127,16 @@ const starIcon = filled => `<svg class="h-4 w-4" viewBox="0 0 24 24" aria-hidden
 function coinName(coin, rows) {
   const label = rows[0]?.asset_label;
   const named = label && label !== coin;
-  return `<span class="font-semibold text-body"${named ? ` title="${label}"` : ''}>${coin}</span>${named
-    ? `<span class="sr-only"> ${label}</span>` : ''}`;
+  return `<span class="font-semibold text-body"${named ? ` title="${escapeHtml(label)}"` : ''}>${escapeHtml(coin)}</span>${named
+    ? `<span class="sr-only"> ${escapeHtml(label)}</span>` : ''}`;
 }
 
 function watchButton(coin, rows) {
   const label = rows[0]?.asset_label;
   const watched = watchedAssets.has(coin);
   const action = `${watched ? 'Remove' : 'Add'} ${label || coin} ${watched ? 'from' : 'to'} watchlist`;
-  return `<button type="button" class="watch-btn" data-watch="${coin}" aria-pressed="${watched}"
-    aria-label="${action}" title="${action}">${starIcon(watched)}</button>`;
+  return `<button type="button" class="watch-btn" data-watch="${escapeHtml(coin)}" aria-pressed="${watched}"
+    aria-label="${escapeHtml(action)}" title="${escapeHtml(action)}">${starIcon(watched)}</button>`;
 }
 
 const venueRows = rows => Object.fromEntries(rows.map(row => [row.venue_key || row.exchange, row]));
@@ -156,10 +157,10 @@ function marketTableHead(venues) {
     const code = REFS[venue.exchange];
     const joinUrl = JOIN_URLS[venue.exchange];
     // Long names may break after "hip3:", never inside a word.
-    const label = venue.label.replace(':', ':<wbr>');
+    const label = escapeHtml(venue.label).replace(':', ':<wbr>');
     return `<th scope="col" class="num venue-col">${
       code && joinUrl
-        ? `<a href="${joinUrl(code)}" target="_blank" rel="noopener"
+        ? `<a href="${escapeHtml(joinUrl(code))}" target="_blank" rel="noopener"
               class="underline decoration-faint decoration-dotted hover:text-body">${label}</a>`
         : label}</th>`;
   }).join('');
@@ -198,7 +199,7 @@ function rateStrip(coin, rows, rank) {
     const href = tradeUrl(row.exchange, row.symbol);
     const off = row.apr_pct > STRIP_MAX ? 'high' : row.apr_pct < STRIP_MIN ? 'low' : '';
     const rowRank = rank(row);
-    return `<a class="rate-dot" tabindex="-1"${href ? ` href="${href}" target="_blank" rel="noopener"` : ''}
+    return `<a class="rate-dot" tabindex="-1"${href ? ` href="${escapeHtml(href)}" target="_blank" rel="noopener"` : ''}
       style="left:${stripLeft(row.apr_pct).toFixed(2)}%;--swatch:${colorFor(row.venue_key || row.exchange)}"
       ${rowRank ? `data-rank="${rowRank}"` : ''}${off ? ` data-off="${off}"` : ''} ${tipAttr(row)}></a>`;
   }).join('');
@@ -209,7 +210,7 @@ function rateStrip(coin, rows, rank) {
   const label = rows.length > 1
     ? `${rows.length} venues from ${Fmt.signedPercent(low, 1)} to ${Fmt.signedPercent(high, 1)} APR`
     : `${rows[0].venue_label} ${Fmt.signedPercent(low, 1)} APR`;
-  return `<div class="rate-strip" role="img" aria-label="${coin}: ${label}">
+  return `<div class="rate-strip" role="img" aria-label="${escapeHtml(`${coin}: ${label}`)}">
     <span class="rate-strip-zero" style="left:${stripLeft(0).toFixed(2)}%"></span>${range}${dots}</div>`;
 }
 
@@ -230,8 +231,8 @@ function summaryRow(coin, rows) {
   return `<article class="funding-summary-row" role="listitem">
     <div class="funding-summary-main">
       <div class="funding-summary-coin">
-        <button type="button" class="funding-expand" data-expand="${coin}" aria-expanded="${open}"
-                aria-controls="${detail}" title="Every venue for ${coin}">
+        <button type="button" class="funding-expand" data-expand="${escapeHtml(coin)}" aria-expanded="${open}"
+                aria-controls="${detail}" title="Every venue for ${escapeHtml(coin)}">
           <svg class="funding-expand-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"
             fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="min-w-0 truncate">${coinName(coin, rows)}</span>
@@ -538,8 +539,8 @@ function renderVenueCompare(venues, selected) {
   venueCompareHost.toggleAttribute('data-selecting', selected.size > 0);
   venueCompareHost.innerHTML = `<button type="button" class="chip" data-compare=""
       aria-pressed="${!selected.size}" title="Show every venue">All</button>` + venues.map(venue => `
-    <button type="button" class="chip" data-compare="${venue.key}" aria-pressed="${selected.has(venue.key)}"
-            style="--swatch:${colorFor(venue.key)}" title="${hint}"><span class="chip-swatch"></span>${venue.label}</button>`
+    <button type="button" class="chip" data-compare="${escapeHtml(venue.key)}" aria-pressed="${selected.has(venue.key)}"
+            style="--swatch:${colorFor(venue.key)}" title="${hint}"><span class="chip-swatch"></span>${escapeHtml(venue.label)}</button>`
   ).join('');
   if (focused !== null) {
     [...venueCompareHost.querySelectorAll('[data-compare]')]
@@ -804,12 +805,12 @@ function renderFunding(data) {
   // allow one window.open() per gesture alongside the anchor navigation,
   // so both legs of a spread open without tripping the popup blocker.
   const card = (label, big, cls, sub, href, href2) => `
-    <a ${href ? `href="${href}" target="_blank" rel="noopener"` : ''}
-       ${href2 ? `data-href2="${href2}"` : ''}
+    <a ${href ? `href="${escapeHtml(href)}" target="_blank" rel="noopener"` : ''}
+       ${href2 ? `data-href2="${escapeHtml(href2)}"` : ''}
        class="kpi block transition-colors hover:bg-panel2/40">
       <p class="kpi-label">${label}</p>
       <p class="kpi-value ${cls}">${big}</p>
-      <p class="kpi-meta">${sub}</p></a>`;
+      <p class="kpi-meta">${escapeHtml(sub)}</p></a>`;
   const signedTone = value => value > 0 ? 'text-gain' : value < 0 ? 'text-loss' : 'text-body';
   const hl = document.getElementById('highlights');
   document.getElementById('market-pulse').hidden = false;
@@ -871,10 +872,10 @@ function showFundingTip(el) {
     </div>` : '';
   tip.innerHTML = `
     <div class="mb-2 flex items-baseline justify-between">
-      <span class="font-semibold text-body">${d.venueLabel || d.exchange}</span>
-      <span class="text-dim">${d.symbol}</span></div>
+      <span class="font-semibold text-body">${escapeHtml(d.venueLabel || d.exchange)}</span>
+      <span class="text-dim">${escapeHtml(d.symbol)}</span></div>
     <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-dim">
-      <span class="${rateTone}">${d.kind === 'current' ? 'Current' : 'Latest settled'} / ${d.hours}h</span>
+      <span class="${rateTone}">${d.kind === 'current' ? 'Current' : 'Latest settled'} / ${escapeHtml(d.hours)}h</span>
       <span class="text-right tabular-nums ${rateTone}">${Fmt.signedPercent(d.rate * 100, 4)}</span>
       <span>Annualised</span>
       <span class="text-right tabular-nums ${rateTone}">${Fmt.signedPercent(d.apr, 2)}</span>
@@ -1080,7 +1081,7 @@ function populateCoinSelector(data) {
   sel.innerHTML = assets.map(([asset, rows]) => {
     const label = rows[0]?.asset_label;
     const text = label && label !== asset ? `${asset} · ${label}` : asset;
-    return `<option value="${asset}">${text}</option>`;
+    return `<option value="${escapeHtml(asset)}">${escapeHtml(text)}</option>`;
   }).join('');
   const names = assets.map(([asset]) => asset);
   if (names.includes(prev)) sel.value = prev;

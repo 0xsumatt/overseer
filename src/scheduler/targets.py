@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import tomllib
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 
 from core.enums import MarketType, Timeframe
-from core.symbols import SymbolConfigError, SymbolRegistry
+from core.symbols import SymbolsFile
 from data_collection.base import Capability
 from data_collection.exchanges.registry import LIQUIDATION_STREAM_REGISTRY, REGISTRY, STREAM_REGISTRY
 
@@ -111,13 +109,12 @@ def _usd(section: dict, key: str, venue: str, errors: list[str]) -> Decimal | No
     return value
 
 
-def load_liquidation_targets(path: str | Path) -> list[LiquidationTarget]:
+def load_liquidation_targets(symbols: SymbolsFile) -> list[LiquidationTarget]:
     """Venues whose own liquidation stream is wanted (`liquidation_usd` on a
     venue in LIQUIDATION_STREAM_REGISTRY). Lighter's liquidations ride its
     trade stream instead (load_stream_targets), which must then be on and
     cover every market; any other venue publishes none we can read."""
-    with Path(path).open("rb") as f:
-        venues_cfg = tomllib.load(f).get("venues", {})
+    venues_cfg = symbols.venues
     errors: list[str] = []
     out: list[LiquidationTarget] = []
     for venue, section in venues_cfg.items():
@@ -131,24 +128,19 @@ def load_liquidation_targets(path: str | Path) -> list[LiquidationTarget]:
         elif not (section.get("stream") and section.get("stream_all_markets")):
             errors.append(f"[venues.{venue}] liquidation_usd needs stream = true and stream_all_markets = true")
     if errors:
-        raise ValueError(f"invalid liquidation config ({path}):\n  - " + "\n  - ".join(errors))
+        raise ValueError(f"invalid liquidation config ({symbols.path}):\n  - " + "\n  - ".join(errors))
     return out
 
 
-def load_stream_targets(path: str | Path) -> list[StreamTarget]:
-
-    p = Path(path)
-    with p.open("rb") as f:
-        data = tomllib.load(f)
-
-    registry = SymbolRegistry.from_config(data)
-    venues_cfg = data.get("venues", {})
+def load_stream_targets(symbols: SymbolsFile) -> list[StreamTarget]:
+    registry = symbols.registry
+    venues_cfg = symbols.venues
     errors: list[str] = []
     out: list[StreamTarget] = []
     # HIP-3 deployers' markets ride on Hyperliquid's socket.
     dexes = tuple(getattr(REGISTRY[v], "dex", "") for v in venues_cfg if getattr(REGISTRY.get(v), "dex", ""))
     wallets: dict[str, list[str]] = {}
-    for i, entry in enumerate(data.get("wallets", [])):
+    for i, entry in enumerate(symbols.tables.get("wallets", [])):
         venue, address, label = entry.get("venue"), entry.get("address"), entry.get("label")
         if venue not in REGISTRY:
             errors.append(f"wallets[{i}]: unknown venue {venue!r}")
@@ -198,32 +190,19 @@ def load_stream_targets(path: str | Path) -> list[StreamTarget]:
         errors.append(f"wallets on {venue} need [venues.{venue}] stream = true")
 
     if errors:
-        raise ValueError(f"invalid stream config ({p}):\n  - " + "\n  - ".join(errors))
+        raise ValueError(f"invalid stream config ({symbols.path}):\n  - " + "\n  - ".join(errors))
     return out
 
 
-def load_targets(path: str | Path) -> tuple[
+def load_targets(symbols: SymbolsFile) -> tuple[
     list[ScrapeTarget],
     list[FundingTarget],
     list[LiquidityTarget],
     list[OrderBookTarget],
 ]:
-
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(f"symbols config not found: {p}")
-    with p.open("rb") as f:
-        data = tomllib.load(f)
-
+    registry = symbols.registry
+    venues_cfg = symbols.venues
     errors: list[str] = []
-
-   
-    try:
-        registry = SymbolRegistry.from_config(data)
-    except SymbolConfigError as exc:
-        raise ValueError(str(exc)) from exc
-
-    venues_cfg = data.get("venues", {})
     known = set(REGISTRY)
     for venue in venues_cfg:
         if venue not in known:
@@ -244,8 +223,8 @@ def load_targets(path: str | Path) -> tuple[
     for venue, section in venues_cfg.items():
         if venue not in known:
             continue
-        symbols = registry.venue_symbols(venue)
-        if not symbols:
+        listed = registry.venue_symbols(venue)
+        if not listed:
             errors.append(f"[venues.{venue}] has no assets listing it")
             continue
         poll = int(section.get("poll_seconds", 60))
@@ -255,12 +234,12 @@ def load_targets(path: str | Path) -> tuple[
                 tfs.append(Timeframe(iv))
             except ValueError:
                 errors.append(f"[venues.{venue}] invalid interval {iv!r}")
-        for sym in symbols:
+        for sym in listed:
             for tf in tfs:
                 ohlcv.append(ScrapeTarget(venue, sym, tf, poll_seconds=poll))
 
         perp_syms = [
-            sym for sym in symbols
+            sym for sym in listed
             if REGISTRY[venue].market_type_for(sym) == MarketType.PERP
         ]
         if section.get("funding"):
@@ -288,12 +267,12 @@ def load_targets(path: str | Path) -> tuple[
                 )
             else:
                 orderbook_poll = int(section.get("orderbook_poll_seconds", 60))
-                for sym in symbols:
+                for sym in listed:
                     orderbooks.append(OrderBookTarget(venue, sym, orderbook_poll))
 
     if errors:
-        raise ValueError(f"invalid symbols config ({p}):\n  - " + "\n  - ".join(errors))
+        raise ValueError(f"invalid symbols config ({symbols.path}):\n  - " + "\n  - ".join(errors))
     if not ohlcv:
-        raise ValueError(f"symbols config {p} produced no targets")
+        raise ValueError(f"symbols config {symbols.path} produced no targets")
 
     return ohlcv, funding, liquidity, orderbooks

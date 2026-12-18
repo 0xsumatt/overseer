@@ -1,8 +1,9 @@
 """Public liquidation streams: Binance USD-M, Bybit linear perps and BULK, and
 the liquidation trades on QFEX's and RISEx's public trade tapes.
 
-Only RISEx names the liquidated account. Binance and Bybit checked live on
-2026-12-15, BULK on 2026-12-16, QFEX and RISEx on 2026-12-18:
+Lighter (in its trade stream), RISEx and BULK name the liquidated account.
+Binance and Bybit checked live on 2026-12-15, BULK on 2026-12-16 and 2026-12-18,
+QFEX and RISEx on 2026-12-18:
 
 Binance  wss://fstream.binance.com/market/ws/!forceOrder@arr, every market,
          nothing to subscribe. `o.S` is the liquidation ORDER's side (SELL closes
@@ -14,15 +15,21 @@ Bybit    wss://stream.bybit.com/v5/public/linear, topic allLiquidation.{symbol}
          per symbol (no all-symbol topic; one connection takes every linear
          perp). `S` is the liquidated POSITION's side (Buy is a long), the
          opposite of Binance; `p` is the bankruptcy price, not a fill price.
-BULK     wss://mainnet-ws1.bulk.trade, topic `liquidator`, every market, no
-         snapshot or replay (docs.bulk.trade/api-reference/ws-market-data/
-         liquidator). `liquidator` events carry the protocol liquidator's
-         signed amounts, + buy and - sell, so a sell disposes of a liquidated
-         long; `responseAmount` at `responsePrice` is what was handled, which
-         can be less than requested. `adlSummary` events are auto-deleveraging
-         of other accounts, not liquidations (and their shortfall amounts are
-         dollars, not sizes): logged, not stored. No event arrived in a ten-
-         minute probe; each one is logged until the semantics are confirmed.
+BULK     wss://mainnet-ws1.bulk.trade, topic `liquidator` (global) and `trades`
+         for every market, on one socket, no snapshot or replay
+         (docs.bulk.trade/api-reference/ws-market-data/). A `liquidator`
+         event is the protocol liquidator's operation, signed + buy and - sell:
+         a buy disposes of a liquidated short. `responseAmount` at
+         `responsePrice` is what was handled, which can be less than requested.
+         `adlSummary` events are auto-deleveraging of other accounts, not
+         liquidations: not stored. Each event (three seen on 2026-12-18, ANT
+         and SOL shorts while their price rose) came with two `reason_code` 1
+         fills in the same millisecond at its size: the liquidated account,
+         the taker, trading on the liquidator's side (buying when it bought)
+         against the liquidator, which made both fills; and a backstop account,
+         the same in all three, taking the other side. So the event is held
+         until the fill on its side names the account; the fill can arrive
+         first or after.
 QFEX     wss://mds.qfex.com, channel `trade` for symbols ["*"]: every trade,
          `execution_type` LIQUIDATION on a forced one. `side` is that order's
          (SELL closes a long). One message per fill, a forced order's fills
@@ -40,6 +47,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import ClassVar
@@ -50,6 +58,7 @@ from core.enums import Exchange
 from core.models import Liquidation
 from data_collection.base import Capability
 from data_collection.exchanges.binance import to_canonical as binance_symbol
+from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bybit import BybitPerpScraper
 from data_collection.exchanges.bybit import to_canonical as bybit_symbol
 from data_collection.exchanges.risex import RiseScraper
@@ -153,34 +162,90 @@ class BulkLiquidationStream(BaseExchangeStream):
     ws_url: ClassVar[str] = "wss://mainnet-ws1.bulk.trade"
     capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
     kind: ClassVar[str] = "liquidations"
-    # Event-driven on a small venue: a day can pass without a liquidation, so
-    # only the connection's health counts. BULK pings the transport itself.
-    silence_seconds: ClassVar[float | None] = None
+    # Every market's trades share the socket, so an hour with no frame at all
+    # means a dead subscription.
+    silence_seconds: ClassVar[float | None] = 3600.0
+    # How long, in BULK's own time, a liquidator event waits for the forced
+    # fill that names its account; one without a match is kept without it.
+    MATCH_WINDOW: ClassVar[timedelta] = timedelta(seconds=5)
+
+    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None, *,
+                 http: HttpClient | None = None, **kwargs) -> None:
+        super().__init__(symbols, venue, **kwargs)
+        self._http = http
+        self._waiting: list[tuple[tuple, Liquidation]] = []
+        self._takers: dict[tuple, tuple[str, datetime]] = {}
+
+    async def discover(self) -> None:
+        """Every market open for trading, whose trades name forced fills' accounts."""
+        scraper = BulkScraper(self._http)
+        try:
+            listings = await scraper.fetch_markets()
+        finally:
+            if self._http is None:
+                await scraper.aclose()
+        self.markets = tuple(sorted(listing.symbol for listing in listings))
 
     def subscribe_frames(self) -> Sequence[bytes]:
-        return [orjson.dumps({"method": "subscribe", "subscription": [{"type": "liquidator"}]})]
+        frames = [orjson.dumps({"method": "subscribe", "subscription": [{"type": "liquidator"}]})]
+        if self.markets:
+            frames.append(orjson.dumps({"method": "subscribe", "subscription": [
+                {"type": "trades", "symbol": symbol} for symbol in self.markets]}))
+        return frames
+
+    @staticmethod
+    def _key(symbol: str, ms: int, bought: bool, size) -> tuple:
+        """A forced fill and its liquidator event share market, millisecond,
+        direction and size (prices differ in the last digits)."""
+        return symbol, int(ms), bool(bought), round(float(size), 8)
 
     def parse(self, payload: bytes) -> Sequence[Liquidation]:
         message = orjson.loads(payload)
-        if message.get("topic") != "liquidator":
+        kind, data = message.get("type"), message.get("data") or {}
+        if kind == "trades":
+            now = None
+            for fill in data.get("trades") or []:
+                now = _utc(fill["time"])
+                if fill.get("reason_code") == 1:
+                    key = self._key(fill["s"], fill["time"], fill["side"], fill["sz"])
+                    self._takers[key] = (fill["taker"], now)
+            if now is None:
+                return ()
+        elif kind == "liquidator" and message.get("topic") == "liquidator":
+            ns = int(data["timestamp"])
+            now = _EPOCH + timedelta(microseconds=ns // 1000)
+            amount = Decimal(str(data["responseAmount"]))
+            if amount:
+                self._waiting.append((self._key(data["symbol"], ns // 1_000_000, amount > 0, abs(amount)),
+                                      Liquidation(
+                                          exchange=self.exchange,
+                                          symbol=data["symbol"],
+                                          liquidation_id=f"{ns}:{data['operation']}",
+                                          ts=now,
+                                          side="long" if amount < 0 else "short",
+                                          price=Decimal(str(data["responsePrice"])),
+                                          amount=abs(amount),
+                                      )))
+        else:
             return ()
-        log.info("bulk %s event: %s", message.get("type"), payload[:600].decode(errors="replace"))
-        if message.get("type") != "liquidator":
-            return ()
-        data = message["data"]
-        amount = Decimal(str(data["responseAmount"]))
-        if not amount:
-            return ()
-        ns = int(data["timestamp"])
-        return (Liquidation(
-            exchange=self.exchange,
-            symbol=data["symbol"],
-            liquidation_id=f"{ns}:{data['operation']}",
-            ts=_EPOCH + timedelta(microseconds=ns // 1000),
-            side="long" if amount < 0 else "short",
-            price=Decimal(str(data["responsePrice"])),
-            amount=abs(amount),
-        ),)
+        return self._settle(now)
+
+    def _settle(self, now: datetime) -> list[Liquidation]:
+        """Events whose fill has arrived, with the account; events past the
+        window, without one. Unmatched fills (the backstop's) age out."""
+        out: list[Liquidation] = []
+        waiting: list[tuple[tuple, Liquidation]] = []
+        for key, event in self._waiting:
+            taker = self._takers.pop(key, None)
+            if taker is not None:
+                out.append(replace(event, account=taker[0]))
+            elif now - event.ts > self.MATCH_WINDOW:
+                out.append(event)
+            else:
+                waiting.append((key, event))
+        self._waiting = waiting
+        self._takers = {key: taker for key, taker in self._takers.items() if now - taker[1] <= self.MATCH_WINDOW}
+        return out
 
 
 class _ForcedOrder:

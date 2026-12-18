@@ -11,6 +11,7 @@ from core.models import Trade
 from data_collection.exchanges.hyperliquid import HyperliquidScraper
 from data_collection.exchanges.hyperliquid_ws import HyperliquidTradesStream
 from scheduler.streams import route
+from core.symbols import read_symbols
 from scheduler.targets import load_stream_targets
 
 D = Decimal
@@ -109,7 +110,7 @@ venue = "hyperliquid"
 address = "{WINTERMUTE.upper().replace('0X', '0x')}"
 label = "Wintermute"
 """)
-    [target] = load_stream_targets(config)
+    [target] = load_stream_targets(read_symbols(config))
     assert target.symbols == ("BTC",) and target.all_markets
     assert target.dexes == ("xyz",)
     assert target.large_trade_usd == D(100000)
@@ -125,7 +126,7 @@ def test_stream_config_rejects_wallets_it_could_not_follow(tmp_path, extra, mess
     config = tmp_path / "symbols.toml"
     config.write_text(CONFIG + extra)
     with pytest.raises(ValueError, match=message.replace("[", r"\[").replace("]", r"\]")):
-        load_stream_targets(config)
+        load_stream_targets(read_symbols(config))
 
 
 def test_wallets_need_every_market_subscribed(tmp_path):
@@ -137,4 +138,4 @@ address = "{WINTERMUTE}"
 label = "Wintermute"
 """)
     with pytest.raises(ValueError, match="stream_all_markets"):
-        load_stream_targets(config)
+        load_stream_targets(read_symbols(config))

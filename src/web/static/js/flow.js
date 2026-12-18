@@ -84,8 +84,8 @@ function renderFilters() {
   const focusedVenue = filterHost.contains(document.activeElement)
     ? document.activeElement.dataset.venue : null;
   filterHost.innerHTML = presentVenues().map(v => `
-    <button type="button" class="chip" data-venue="${v}" aria-pressed="${!hidden.has(v)}"
-            style="--swatch:${colorFor(v)}"><span class="chip-swatch"></span>${labelFor(v)}</button>`
+    <button type="button" class="chip" data-venue="${Fmt.escape(v)}" aria-pressed="${!hidden.has(v)}"
+            style="--swatch:${colorFor(v)}"><span class="chip-swatch"></span>${Fmt.escape(labelFor(v))}</button>`
   ).join('') || '<span class="font-mono text-data text-faint">No venues reporting</span>';
   filterHost.querySelectorAll('.chip').forEach(button => button.onclick = () => {
     const v = button.dataset.venue;
@@ -185,7 +185,7 @@ function renderTiles(venues) {
     <div class="kpi">
       <p class="kpi-label">${label}</p>
       <p class="kpi-value ${tone}">${value}</p>
-      <p class="kpi-meta">${meta}</p>
+      <p class="kpi-meta">${Fmt.escape(meta)}</p>
     </div>`).join('');
 }
 
@@ -234,7 +234,7 @@ function renderTable(venues) {
       <td class="whitespace-nowrap tabular-nums text-faint">${Fmt.time(d.time, { seconds: false })}</td>
       <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
             style="--swatch:${colorFor(v)}"></span>
-        <span class="ml-2 align-middle text-body">${labelFor(v)}</span></td>
+        <span class="ml-2 align-middle text-body">${Fmt.escape(labelFor(v))}</span></td>
       <td class="num">${Fmt.number(d.trades, 0)}</td>
       <td class="num">${Fmt.compact(d.volume)}</td>
       <td class="num ${d.imbalance_pct == null ? '' : sideTone(d.imbalance_pct)}">${imbText(d.imbalance_pct)}</td>

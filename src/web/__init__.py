@@ -18,7 +18,6 @@ import functools
 import hashlib
 import os
 import secrets
-import tomllib
 
 import click
 from flask import Flask, jsonify, render_template, request, send_from_directory
@@ -26,7 +25,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from core.config import settings
-from core.symbols import SymbolRegistry
+from core.symbols import read_symbols
 from data_collection.execution_reader import ExecutionReader
 from storage.queries import ReadStorage
 from web import auth as auth_module
@@ -108,19 +107,21 @@ def create_app(database_url: str | None = None) -> Flask:
 
     mock = os.getenv("OVERSEER_MOCK", "").lower() in ("1", "true", "yes")
     app.config["MOCK"] = mock
-    app.extensions["symbols"] = SymbolRegistry.load(settings.symbols_file)
-    with open(settings.symbols_file, "rb") as f:
-        symbols_cfg = tomllib.load(f)
+    # Read once: the registry for every view, the tables for what follows, and
+    # the file itself for the health page's list of collected series.
+    symbols = read_symbols(settings.symbols_file)
+    app.extensions["symbols"] = symbols.registry
+    app.extensions["symbols_file"] = symbols
     if mock:
         # UI testing with no database: storage.mock serves every read query with
         # deterministic realistic data; log in as mock@overseer.local / mock.
         from storage.mock import MOCK_WALLETS, MockStorage
-        storage = MockStorage()
+        storage = MockStorage(symbols.registry)
         app.logger.warning("MOCK MODE — serving generated data, no database")
         wallets = MOCK_WALLETS
     else:
         storage = ReadStorage(database_url or settings.database_url)
-        wallets = symbols_cfg.get("wallets", [])
+        wallets = symbols.tables.get("wallets", [])
     # Tracked wallets ([[wallets]] in symbols.toml): the wallets page and the
     # large-trade labels come from here, not the database. Addresses sharing a
     # label are one wallet on every page; lower case, as the streams store them.
@@ -129,9 +130,7 @@ def create_app(database_url: str | None = None) -> Flask:
     ]
     # Trade flow only exists where a venue streams trades (`stream` in
     # symbols.toml), so the Flow page offers only those assets.
-    stream_venues = {
-        venue for venue, section in symbols_cfg.get("venues", {}).items() if section.get("stream")
-    }
+    stream_venues = {venue for venue, section in symbols.venues.items() if section.get("stream")}
     registry = app.extensions["symbols"]
     app.extensions["flow_assets"] = [
         asset for asset in registry.assets() if registry.listings(asset).keys() & stream_venues
@@ -141,7 +140,7 @@ def create_app(database_url: str | None = None) -> Flask:
     }
     # Liquidations are stored from each venue's liquidation_usd, so the page's
     # size filter starts at the lowest of them.
-    floors = [section["liquidation_usd"] for section in symbols_cfg.get("venues", {}).values()
+    floors = [section["liquidation_usd"] for section in symbols.venues.values()
               if "liquidation_usd" in section]
     app.extensions["liquidation_floor"] = min(floors) if floors else None
     app.extensions["read_storage"] = storage

@@ -8,6 +8,7 @@ import pytest
 from core.enums import Exchange, MarketType, QuoteCurrency
 from core.models import TopOfBook
 from scheduler.jobs import scrape_orderbook
+from core.symbols import read_symbols
 from scheduler.targets import OrderBookTarget, load_targets
 
 
@@ -73,6 +74,6 @@ binance_spot = "BTC/USDT"
 """
     )
 
-    *_, orderbooks = load_targets(config)
+    *_, orderbooks = load_targets(read_symbols(config))
 
     assert orderbooks == [OrderBookTarget("binance_spot", "BTC/USDT", 45)]

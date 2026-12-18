@@ -14,7 +14,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from core.config import settings
 from core.execution_fees import execution_listings
 from core.execution_history import HISTORY_ASSETS, HISTORY_INTERVAL_SECONDS
-from core.symbols import SymbolRegistry
+from core.symbols import SymbolRegistry, read_symbols
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
 from data_collection.exchanges.registry import LIQUIDATION_STREAM_REGISTRY, REGISTRY, STREAM_REGISTRY
 from data_collection.positions.hyperliquid import HyperliquidPositions
@@ -221,18 +221,23 @@ async def main() -> None:
     log.info("discord notifications: default %s; %s", "on" if settings.discord_webhook_url else "off",
              ", ".join(f"{c} {notifier.webhook_for(c)}" for c in Channel))
 
-    # Load + validate the scrape config. Any error raises here and the process
-    # exits loudly rather than starting up scraping nothing.
+    # Read and validate the config once, every target kind up front: any error
+    # raises here and the process exits loudly rather than starting up half
+    # configured.
+    symbols = read_symbols(settings.symbols_file)
     (
         ohlcv_targets,
         funding_targets,
         liquidity_targets,
         orderbook_targets,
-    ) = load_targets(settings.symbols_file)
+    ) = load_targets(symbols)
+    stream_targets = load_stream_targets(symbols)
+    liquidation_targets = load_liquidation_targets(symbols)
     log.info(
-        "loaded %d ohlcv + %d funding + %d liquidity + %d orderbook targets from %s",
-        len(ohlcv_targets), len(funding_targets),
-        len(liquidity_targets), len(orderbook_targets), settings.symbols_file,
+        "loaded %d ohlcv + %d funding + %d liquidity + %d orderbook targets, %d stream(s) and "
+        "%d liquidation stream(s) from %s",
+        len(ohlcv_targets), len(funding_targets), len(liquidity_targets), len(orderbook_targets),
+        len(stream_targets), len(liquidation_targets), symbols.path,
     )
 
     # one scraper instance per venue, shared across every target kind.
@@ -249,7 +254,7 @@ async def main() -> None:
     scrapers = {v: REGISTRY[v]() for v in venues}
 
     state: dict[str, str] = {}      # job_id -> last status, for edge-triggered alerts
-    registry = SymbolRegistry.load(settings.symbols_file)
+    registry = symbols.registry
     execution_reader = ExecutionReader()
     tvl = DefiLlamaTvl()
     sched = build_scheduler(
@@ -276,7 +281,6 @@ async def main() -> None:
     # A stream is a long-lived connection, not something to trigger on an
     # interval, so it lives beside the scheduler rather than inside it. Both
     # share `stop`, so one SIGTERM winds down everything.
-    stream_targets = load_stream_targets(settings.symbols_file)
     stream_tasks: list[asyncio.Task] = []
     capture: SettlementCapture | None = None
 
@@ -318,7 +322,7 @@ async def main() -> None:
         )
 
     # Venues' own liquidation streams; each says how long it may stay quiet.
-    for target in load_liquidation_targets(settings.symbols_file):
+    for target in liquidation_targets:
         stream = LIQUIDATION_STREAM_REGISTRY[target.venue](venue=target.venue)
         log.info("stream %s: liquidations from %s", stream.stream_id, target.min_usd)
         stream_tasks.append(asyncio.create_task(

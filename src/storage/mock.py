@@ -8,7 +8,6 @@ from typing import Any
 
 from werkzeug.security import generate_password_hash
 
-from core.config import settings
 from core.execution_fees import execution_listings
 from core.symbols import SymbolRegistry
 
@@ -415,10 +414,10 @@ def _mock_depth_side(seed: str, minute: int, mid: float, reach: float, scale: fl
 class MockStorage:
     """Drop-in for storage.queries.ReadStorage."""
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, registry: SymbolRegistry) -> None:
         self._pwhash = generate_password_hash(MOCK_PASSWORD)
         # History mocks cover the venues each asset is compared on, as configured.
-        self._registry = SymbolRegistry.load(settings.symbols_file)
+        self._registry = registry
 
     def close(self) -> None:
         pass
@@ -1162,12 +1161,17 @@ class MockStorage:
         ("qfex", "GOLD-USD", 3_650.0), ("qfex", "US500-USD", 6_100.0),
         ("rise", "BTC/USDC", _BASES["BTC"]), ("rise", "ETH/USDC", _BASES["ETH"]),
     ]
-    # RISEx names the liquidated account by address (the taker of its forced fill).
-    _RISE_TAKERS = ["0x6388c72443ca5a0375bb5da03242f5f7373df02b", "0x9f1d188d5c1d2a6e0b7e64a1a2b0c3d4e5f60718"]
+    # RISEx names the liquidated account by address, BULK by public key (the
+    # taker of the forced fill on the liquidator's side).
+    _NAMED_ACCOUNTS = {
+        "rise": ["0x6388c72443ca5a0375bb5da03242f5f7373df02b", "0x9f1d188d5c1d2a6e0b7e64a1a2b0c3d4e5f60718"],
+        "bulk": ["CRMWXpVLBnVWVAFR6KPrkXNs3stWAAo3CifczZQk9vbo", "83Rjgt4ogh3687ige7PbJyJJPxEYiqadB4tPZknsQG1S"],
+    }
 
     def liquidations(self, since: datetime, min_notional: float, limit: int) -> list[Row]:
-        """Liquidations as stored, from $10k: about three an hour, a long tail
-        of sizes up to ~$5M; Lighter's and RISEx's name the liquidated account."""
+        """Liquidations as stored, from $5k: about three an hour, a long tail
+        of sizes up to ~$5M; Lighter's, RISEx's and BULK's name the liquidated
+        account."""
         step = 120
         now = datetime.now(UTC)
         out: list[Row] = []
@@ -1178,12 +1182,13 @@ class MockStorage:
             exchange, symbol, base = _pick("liq:market", slot, self._LIQUIDATION_MARKETS)
             if _u("liq:keep", slot) < 0.8:
                 continue
-            notional = 10_000 * 10 ** (2.7 * ((_u("liq:size", slot) + 1) / 2) ** 3)
+            notional = 5_000 * 10 ** (3.0 * ((_u("liq:size", slot) + 1) / 2) ** 3)
             if notional < min_notional:
                 continue
             price = Decimal(f"{base * (1 + 0.01 * _u('liq:px', slot)):.6g}")
             account = (_pick("liq:acct", slot, _MOCK_LIGHTER_ACCOUNTS[:3]) if exchange == "lighter"
-                       else _pick("liq:acct", slot, self._RISE_TAKERS) if exchange == "rise" else None)
+                       else _pick("liq:acct", slot, self._NAMED_ACCOUNTS[exchange])
+                       if exchange in self._NAMED_ACCOUNTS else None)
             out.append({
                 "ts": ts, "exchange": exchange, "symbol": symbol,
                 "side": "long" if _u("liq:side", slot) > -0.2 else "short",

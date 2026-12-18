@@ -17,6 +17,7 @@ from data_collection.exchanges.liquidations_ws import (
     RiseLiquidationStream,
 )
 from scheduler.streams import liquidations
+from core.symbols import read_symbols
 from scheduler.targets import load_liquidation_targets, load_stream_targets
 from web import create_app
 
@@ -58,33 +59,76 @@ def test_bybit_side_is_the_liquidated_position() -> None:
     assert BybitLiquidationStream().parse(orjson.dumps({"op": "pong", "success": True})) == ()
 
 
-NS = 1797299607162123456
+# One BULK liquidation as it arrived on 2026-12-18: the backstop's forced fill,
+# the liquidator's event, then the liquidated account's fill, all 0.2565 ANT.
+ANT_MS, ANT_NS = 1797617734697, 1797617734697002170
+LIQUIDATOR = "HnJcHCqaWqj9FS571mkK8cGu1WxjXSMNfpurHgrZPWyp"
+BACKSTOP = "5rXNKZnrV88vPbwWKDkUCsYUvNDCChY2Gzdj4MJDqvaa"
+LIQUIDATED = "CRMWXpVLBnVWVAFR6KPrkXNs3stWAAo3CifczZQk9vbo"
 
 
-def liquidator_event(amount: float, *, response_price: float = 63980.0, operation: str = "offloadPosition",
-                     kind: str = "liquidator") -> bytes:
+def bulk_fill(taker_bought: bool, taker: str, *, ms: int = ANT_MS, size: float = 0.2565,
+              reason_code: int = 1) -> dict:
+    return {"s": "ANT-USD", "px": 145.16598525, "sz": size, "time": ms, "side": taker_bought,
+            "maker": LIQUIDATOR, "taker": taker, "maker_fee": 0.0, "taker_fee": 0.0,
+            "reason_code": reason_code, **({"reason": "liquidation"} if reason_code == 1 else {})}
+
+
+def bulk_trades(*fills: dict) -> bytes:
+    return orjson.dumps({"type": "trades", "data": {"trades": list(fills)}, "topic": "trades.ANT-USD"})
+
+
+def liquidator_event(amount: float, *, kind: str = "liquidator") -> bytes:
     return orjson.dumps({"type": kind, "topic": "liquidator", "data": {
-        "symbol": "BTC-USD", "operation": operation, "requestedAmount": amount * 1.5,
-        "requestedPrice": 64000.0, "responseAmount": amount, "responsePrice": response_price, "timestamp": NS}})
+        "symbol": "ANT-USD", "operation": "offloadPosition", "requestedAmount": amount, "requestedPrice": 144.284,
+        "responseAmount": amount, "responsePrice": 145.16598524999998, "timestamp": ANT_NS}})
 
 
-def test_bulk_liquidator_sell_disposes_of_a_long_and_keeps_what_was_handled() -> None:
+def test_bulk_names_the_liquidated_account_from_the_fill_on_the_liquidators_side() -> None:
     stream = BulkLiquidationStream()
-    [long] = stream.parse(liquidator_event(-2.0))
-    [short] = stream.parse(liquidator_event(1.5, operation="offloadResidual"))
-    assert (long.symbol, long.side, long.amount, long.price) == ("BTC-USD", "long", D("2.0"), D("63980.0"))
-    # Nanoseconds kept to the microsecond.
-    assert long.ts == datetime(2026, 12, 15, 1, 53, 27, 162123, tzinfo=timezone.utc)
-    assert short.side == "short" and short.liquidation_id != long.liquidation_id
+    assert stream.parse(bulk_trades(bulk_fill(False, BACKSTOP))) == []
+    assert stream.parse(liquidator_event(0.2565)) == []
+    [short] = stream.parse(bulk_trades(bulk_fill(True, LIQUIDATED)))
+    # The liquidator bought, disposing of a liquidated short, at what it handled.
+    assert (short.symbol, short.side, short.amount, short.account) == ("ANT-USD", "short", D("0.2565"), LIQUIDATED)
+    assert short.price == D("145.16598524999998")
+    assert short.ts == datetime(2026, 12, 18, 18, 15, 34, 697002, tzinfo=timezone.utc)
+
+
+def test_bulk_matches_a_fill_that_arrives_before_its_event() -> None:
+    stream = BulkLiquidationStream()
+    assert stream.parse(bulk_trades(bulk_fill(True, LIQUIDATED), bulk_fill(False, BACKSTOP))) == []
+    [short] = stream.parse(liquidator_event(0.2565))
+    assert short.account == LIQUIDATED
+
+
+def test_bulk_keeps_an_unmatched_liquidation_without_an_account() -> None:
+    stream = BulkLiquidationStream()
+    # A liquidator sell disposes of a liquidated long.
+    assert stream.parse(liquidator_event(-2.0)) == []
+    # A forced fill at that moment on the other side is the backstop's: no match.
+    assert stream.parse(bulk_trades(bulk_fill(True, BACKSTOP, size=2.0))) == []
+    [long] = stream.parse(bulk_trades(bulk_fill(False, "anyone", ms=ANT_MS + 6_000, reason_code=0)))
+    assert (long.side, long.amount, long.account) == ("long", D("2.0"), None)
 
 
 def test_bulk_skips_unhandled_offloads_adl_and_control_messages() -> None:
     stream = BulkLiquidationStream()
-    assert stream.parse(liquidator_event(0.0)) == ()
+    assert stream.parse(liquidator_event(0.0)) == []
     assert stream.parse(liquidator_event(1.0, kind="adlSummary")) == ()
     assert stream.parse(orjson.dumps({"type": "subscriptionResponse", "topics": ["liquidator"]})) == ()
+
+
+@pytest.mark.asyncio
+async def test_bulk_subscribes_the_liquidator_and_every_open_markets_trades() -> None:
+    def market(symbol: str, status: str = "TRADING") -> dict:
+        return {"symbol": symbol, "baseAsset": symbol.split("-")[0], "quoteAsset": "USD", "status": status}
+    stream = BulkLiquidationStream(http=FakeHTTP([market("BTC-USD"), market("ANT-USD"), market("OLD-USD", "CLOSED")]))
     assert [orjson.loads(f) for f in stream.subscribe_frames()] == [
         {"method": "subscribe", "subscription": [{"type": "liquidator"}]}]
+    await stream.discover()
+    assert orjson.loads(stream.subscribe_frames()[1]) == {"method": "subscribe", "subscription": [
+        {"type": "trades", "symbol": "ANT-USD"}, {"type": "trades", "symbol": "BTC-USD"}]}
 
 
 class FakeHTTP:
@@ -227,9 +271,10 @@ lighter = "ETH"
 def test_config_starts_venue_streams_and_rides_lighters_trade_stream(tmp_path) -> None:
     path = tmp_path / "symbols.toml"
     path.write_text(CONFIG)
-    assert [(t.venue, t.min_usd) for t in load_liquidation_targets(path)] == [
+    symbols = read_symbols(path)
+    assert [(t.venue, t.min_usd) for t in load_liquidation_targets(symbols)] == [
         ("binance_perp", D(10_000)), ("bulk", D(50_000))]
-    assert [(t.venue, t.liquidation_usd) for t in load_stream_targets(path)] == [("lighter", D(25_000))]
+    assert [(t.venue, t.liquidation_usd) for t in load_stream_targets(symbols)] == [("lighter", D(25_000))]
 
 
 @pytest.mark.parametrize("section,problem", [
@@ -241,7 +286,7 @@ def test_config_rejects_liquidations_it_cannot_collect(tmp_path, section, proble
     path = tmp_path / "symbols.toml"
     path.write_text(section)
     with pytest.raises(ValueError, match=problem):
-        load_liquidation_targets(path)
+        load_liquidation_targets(read_symbols(path))
 
 
 @pytest.fixture
@@ -253,18 +298,19 @@ def client(monkeypatch):
     return app.test_client()
 
 
-def test_liquidations_api_keeps_the_minimum_and_names_lighter_and_rise_accounts(client) -> None:
-    data = client.get("/api/liquidations?min_usd=10000&limit=500").get_json()
+def test_liquidations_api_keeps_the_minimum_and_names_accounts_where_venues_do(client) -> None:
+    data = client.get("/api/liquidations?min_usd=5000&limit=500").get_json()
     rows = data["liquidations"]
-    assert rows and all(r["notional"] >= 10_000 for r in rows)
+    assert rows and all(r["notional"] >= 5_000 for r in rows)
     assert [r["time"] for r in rows] == sorted((r["time"] for r in rows), reverse=True)
     assert {r["side"] for r in rows} <= {"long", "short"}
     lighter = [r for r in rows if r["exchange"] == "lighter"]
     assert lighter and all(r["account"]["url"].endswith(r["account"]["account"]) for r in lighter)
-    # RISEx names the taker's address, with no explorer to link.
-    rise = [r for r in rows if r["exchange"] == "rise"]
-    assert rise and all(r["account"]["account"].startswith("0x") and r["account"]["url"] is None for r in rise)
-    assert all(r["account"] is None for r in rows if r["exchange"] not in ("lighter", "rise"))
+    # RISEx names the taker's address and BULK its public key, neither with an explorer to link.
+    for venue in ("rise", "bulk"):
+        named = [r for r in rows if r["exchange"] == venue]
+        assert named and all(r["account"]["account"] and r["account"]["url"] is None for r in named)
+    assert all(r["account"] is None for r in rows if r["exchange"] not in ("lighter", "rise", "bulk"))
 
 
 def test_liquidation_sides_total_the_window_at_the_size_not_the_page(client) -> None:

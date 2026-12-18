@@ -13,7 +13,7 @@ const escapeHtml = Fmt.escape;
 const fillRow = r => `
   <tr>
     <td class="text-body">${escapeHtml(r.symbol)}</td>
-    <td class="${r.side === 'buy' ? 'text-long' : 'text-short'}">${r.side}</td>
+    <td class="${r.side === 'buy' ? 'text-long' : 'text-short'}">${escapeHtml(r.side)}</td>
     <td class="num text-dim">${Fmt.number(r.fills, 0)}</td>
     <td class="num text-dim">${Fmt.number(r.total_amount, 4)}</td>
   </tr>`;
@@ -54,7 +54,7 @@ if (positionsBody) {
       <div class="flex flex-wrap items-center gap-2">
         <span class="legend-swatch" data-shape="dot" style="--swatch:${colorFor(w.venue)}"></span>
         <span class="font-mono text-data font-medium text-body">${escapeHtml(w.label.toUpperCase())}</span>
-        <span class="font-mono text-label text-dim">${labelFor(w.venue)}</span>
+        <span class="font-mono text-label text-dim">${escapeHtml(labelFor(w.venue))}</span>
       </div>
       <p class="kpi-value ${tone(w.net)}">${signedUsd(w.net)}<span class="ml-2 text-data text-dim">net</span></p>
       <p class="meta-line"><span>long ${Fmt.usdCompact(w.long)}</span><span>short ${Fmt.usdCompact(w.short)}</span>
@@ -149,7 +149,7 @@ if (feedBody) {
             style="--swatch:${colorFor(f.venue)}"></span>
         <span class="ml-2 align-middle text-body">${escapeHtml(f.venue_label || labelFor(f.venue))}</span></td>
       <td class="whitespace-nowrap text-body">${market}</td>
-      <td class="${f.side === 'buy' ? 'text-long' : 'text-short'}">${f.side}</td>
+      <td class="${f.side === 'buy' ? 'text-long' : 'text-short'}">${escapeHtml(f.side)}</td>
       <td class="${f.maker === false ? 'text-phosphor' : 'text-dim'}">${roleText(f.maker)}</td>
       <td class="num text-body">${Fmt.usdCompact(f.notional)}</td>
       <td class="num text-dim">${fixedFormatter([f.amount])(f.amount)}</td>
@@ -333,7 +333,7 @@ function meter(w) {
   return `
   <div class="kpi flex flex-col items-start gap-3 md:flex-row md:items-center">
     <div class="relative h-24 w-24 shrink-0" role="img" style="color:${color}"
-         aria-label="${escapeHtml(w.label)} is ${pct == null ? 'unknown' : shown} of ${labelFor(w.venue)} 24h volume">
+         aria-label="${escapeHtml(w.label)} is ${pct == null ? 'unknown' : shown} of ${escapeHtml(labelFor(w.venue))} 24h volume">
       <svg viewBox="0 0 84 84" class="h-full w-full" aria-hidden="true">
         <circle cx="42" cy="42" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.15" stroke-width="8"/>
         <circle cx="42" cy="42" r="${r}" fill="none" stroke="currentColor" stroke-width="8"
@@ -347,7 +347,7 @@ function meter(w) {
       <div class="flex flex-wrap items-center gap-2">
         <span class="legend-swatch" data-shape="${swatch}" style="--swatch:${color}"></span>
         <span class="min-w-0 break-words font-mono text-data font-medium text-body">${escapeHtml(w.label.toUpperCase())}</span>
-        <span class="font-mono text-label text-dim">${labelFor(w.venue)}</span>
+        <span class="font-mono text-label text-dim">${escapeHtml(labelFor(w.venue))}</span>
       </div>
       <p class="mt-1 font-mono text-data text-dim">
         ${Fmt.usdCompact(w.wallet_notional_24h)} filled of ${Fmt.usdCompact(w.venue_notional_24h)} venue 24h volume</p>
@@ -413,7 +413,7 @@ function mixCard(w, rule) {
     <div class="flex flex-wrap items-center gap-2">
       <span class="legend-swatch" data-shape="${style.lineStyle !== 0 ? 'dash' : 'line'}" style="--swatch:${style.color}"></span>
       <span class="font-mono text-data font-medium text-body">${escapeHtml(w.label.toUpperCase())}</span>
-      <span class="font-mono text-label text-dim">${labelFor(w.venue)}</span>
+      <span class="font-mono text-label text-dim">${escapeHtml(labelFor(w.venue))}</span>
       <span class="badge ml-auto"${status.tone ? ` data-tone="${status.tone}"` : ''}${quiet}>${status.text}</span>
     </div>
     <p class="kpi-value">${Fmt.percent(recent, 0)}<span class="ml-2 text-data text-dim">taker, last hour</span></p>

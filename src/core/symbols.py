@@ -145,11 +145,6 @@ class SymbolRegistry:
             )
         return cls(by_asset, by_symbol, metadata, deployer_labels)
 
-    @classmethod
-    def load(cls, path: str | Path) -> "SymbolRegistry":
-        with Path(path).open("rb") as f:
-            return cls.from_config(tomllib.load(f))
-
     # -- lookups ---------------------------------------------------------------
 
     def assets(self) -> list[str]:
@@ -205,3 +200,28 @@ class SymbolRegistry:
             for listings in self._by_asset.values()
             if venue in listings
         ]
+
+
+@dataclass(frozen=True)
+class SymbolsFile:
+    """symbols.toml, read and parsed once: its tables and the registry built
+    from them. The scheduler and the web app each read it at startup with
+    read_symbols() and hand this to whatever needs it, so the file is opened
+    and its assets validated in one place."""
+
+    path: Path
+    tables: dict
+    registry: SymbolRegistry
+
+    @property
+    def venues(self) -> dict:
+        return self.tables.get("venues", {})
+
+
+def read_symbols(path: str | Path) -> SymbolsFile:
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"symbols config not found: {p}")
+    with p.open("rb") as f:
+        tables = tomllib.load(f)
+    return SymbolsFile(p, tables, SymbolRegistry.from_config(tables))

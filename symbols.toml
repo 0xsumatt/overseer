@@ -15,7 +15,8 @@ funding = "all"
 liquidity = true
 stream=true
 # Binance's own liquidation stream, every market (its largest per second).
-# Liquidations are kept from $10k on every venue, so the small venues show.
+# Kept from $10k here and on Bybit and Lighter; from $5k on the small venues
+# (BULK, RISEx, QFEX), whose liquidations run far smaller.
 liquidation_usd = 10000
 
 [venues.hyperliquid]
@@ -73,8 +74,9 @@ liquidity = "all"
 intervals = ["1m"]
 funding = true
 liquidity = true
-# BULK's global liquidator feed (no trade stream needed); kept from $10k.
-liquidation_usd = 10000
+# BULK's global liquidator feed, with every market's trades for the forced
+# fill that names the liquidated account; kept from $5k.
+liquidation_usd = 5000
 
 [venues.rise]
 intervals = ["1m"]
@@ -82,8 +84,8 @@ orderbook = true
 funding = "all"
 liquidity = "all"
 # The forced fills on RISEx's public trade tape (every market), merged per
-# order, the taker named; kept from $10k.
-liquidation_usd = 10000
+# order, the taker named; kept from $5k.
+liquidation_usd = 5000
 
 [venues.bullet]
 intervals = []
@@ -97,8 +99,8 @@ orderbook = true
 funding = "all"
 liquidity = "all"
 # The forced fills on QFEX's public trade tape (every market), merged per
-# order; no account. Kept from $10k.
-liquidation_usd = 10000
+# order; no account. Kept from $5k.
+liquidation_usd = 5000
 
 [venues.phoenix]
 intervals = ["1m"]

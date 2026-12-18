@@ -454,14 +454,14 @@ class MarketChartCard {
       if (reference) {
         const rows = this.data[reference];
         const last = rows[rows.length - 1];
-        const venue = labelFor(reference);
-        const span = `${windowLabel()} window`;
+        const venue = Fmt.escape(labelFor(reference));
+        const span = `${Fmt.escape(windowLabel())} window`;
         if (isSpread) {
           const values = rows.map(row => row.spread_bps);
           const average = values.reduce((sum, value) => sum + value, 0) / values.length;
           this.stats.innerHTML =
             stat('Last', Fmt.bps(last.spread_bps, 2), { meta: venue }) +
-            stat(`Average ${windowLabel()}`, Fmt.bps(average, 2), { meta: venue }) +
+            stat(`Average ${Fmt.escape(windowLabel())}`, Fmt.bps(average, 2), { meta: venue }) +
             stat('Widest', Fmt.bps(Math.max(...values), 2), { meta: span }) +
             stat('Tightest', Fmt.bps(Math.min(...values), 2), { meta: span });
         } else if (isVolatility) {
@@ -480,7 +480,7 @@ class MarketChartCard {
           const price = fixedFormatter([last.close, high, low]);
           this.stats.innerHTML =
             stat('Last', price(last.close), { meta: venue }) +
-            stat(`<span class="unit">${windowLabel()}</span> change`, Fmt.signedPercent(delta, 2), {
+            stat(`<span class="unit">${Fmt.escape(windowLabel())}</span> change`, Fmt.signedPercent(delta, 2), {
               tone: delta > 0 ? 'text-gain' : delta < 0 ? 'text-loss' : 'text-body',
               meta: 'since window open',
             }) +
@@ -489,9 +489,9 @@ class MarketChartCard {
         }
       } else {
         // Same tiles, dashed, so the strip keeps its shape.
-        const labels = isSpread ? ['Last', `Average ${windowLabel()}`, 'Widest', 'Tightest']
+        const labels = isSpread ? ['Last', `Average ${Fmt.escape(windowLabel())}`, 'Widest', 'Tightest']
           : isVolatility ? ['Last', 'Rolling window', 'Coverage', 'Last close']
-          : ['Last', `<span class="unit">${windowLabel()}</span> change`, 'High', 'Low'];
+          : ['Last', `<span class="unit">${Fmt.escape(windowLabel())}</span> change`, 'High', 'Low'];
         const why = allowed.size ? 'No data from the selected venues' : 'No venues selected';
         this.stats.innerHTML = labels
           .map((label, index) => stat(label, Fmt.DASH, { tone: 'text-dim', meta: index ? '' : why }))
@@ -520,7 +520,7 @@ function populateTokens() {
   const previous = select.value;
   const saved = dashboardFilters.get('token');
   const tokens = availableAssets();
-  select.innerHTML = tokens.map(token => `<option value="${token}">${token}</option>`).join('');
+  select.innerHTML = tokens.map(token => `<option value="${Fmt.escape(token)}">${Fmt.escape(token)}</option>`).join('');
   if (tokens.includes(previous)) select.value = previous;
   else if (tokens.includes(saved)) select.value = saved;
   else if (tokens.includes('BTC')) select.value = 'BTC';
@@ -534,18 +534,19 @@ function createMultiCard(asset) {
   root.dataset.panelLabel = `${asset} chart`;
   root.dataset.chartCard = '';
   root.className = 'chart-card dashboard-market-chart flex flex-col overflow-hidden';
+  const assetText = Fmt.escape(asset);
   root.innerHTML = `
     <div class="panel-header">
-      <h2 class="panel-title"><span data-chart-asset>${asset}</span><span data-chart-subtitle
+      <h2 class="panel-title"><span data-chart-asset>${assetText}</span><span data-chart-subtitle
           class="panel-subtitle"></span></h2>
-      <div class="panel-actions" role="group" aria-label="${asset} chart controls">
+      <div class="panel-actions" role="group" aria-label="${assetText} chart controls">
         <span data-chart-status class="mr-1 max-w-28 truncate font-mono text-label text-faint"
               role="status"></span>
         <button type="button" data-chart-retry class="bracket-btn hidden">Retry</button>
         <button type="button" data-max class="bracket-btn"></button>
         <button type="button" data-collapse class="bracket-btn"></button>
-        <button type="button" data-remove-asset="${asset}" aria-label="Remove ${asset} chart"
-                title="Remove ${asset} chart" class="bracket-btn bracket-btn-danger">×</button>
+        <button type="button" data-remove-asset="${assetText}" aria-label="Remove ${assetText} chart"
+                title="Remove ${assetText} chart" class="bracket-btn bracket-btn-danger">×</button>
       </div>
     </div>
     <div data-panel-body class="flex min-h-0 flex-1 flex-col">
@@ -956,7 +957,7 @@ function bar(label, value, max, color) {
   const w = max > 0 ? Math.max(1.5, value / max * 100) : 0;
   return `<div>
     <div class="mb-1 flex items-baseline justify-between gap-3 font-mono text-data">
-      <span class="truncate text-body">${label}</span>
+      <span class="truncate text-body">${Fmt.escape(label)}</span>
       <span class="tabular-nums text-dim">${Fmt.usdCompact(value)}</span></div>
     <div class="h-1.5 rounded bg-panel2">
       <div class="h-1.5 rounded ${color ? '' : 'bg-dim/60'}"
@@ -1112,7 +1113,7 @@ async function loadBasis({ forceRefresh = false } = {}) {
     const rows = results.filter(Boolean).sort((a, b) => Math.abs(b.bps) - Math.abs(a.bps));
     document.getElementById('basis-rows').innerHTML = rows.length
       ? rows.map(r => `<tr>
-          <td class="font-mono text-body">${r.symbol}</td>
+          <td class="font-mono text-body">${Fmt.escape(r.symbol)}</td>
           <td class="num ${r.bps > 0 ? 'text-gain' : r.bps < 0 ? 'text-loss' : 'text-body'}">${
             Fmt.number(r.bps, 1, { sign: true })}</td></tr>`).join('')
       : '<tr><td colspan="2" class="empty-cell">No paired spot and perp bars yet.</td></tr>';

@@ -10,7 +10,6 @@ from flask import (Blueprint, current_app, flash, redirect, render_template,
 from flask_login import login_required, login_user, logout_user
 
 from web.auth import role_required, verify_credentials
-from core.config import settings
 from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution import MAX_BOOK_AGE_SECONDS, NOTIONALS
 from core.execution_fees import DISCOUNT_PROGRAMS, FEE_SCHEDULES, execution_listings
@@ -145,7 +144,7 @@ def wallets():
                            symbols=symbols, fill_days=FILL_HISTORY_DAYS, mix_rule=mix_rule)
 
 
-LIQUIDATION_SIZES = (50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000)
+LIQUIDATION_SIZES = (10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000)
 
 
 def _usd_label(value: float) -> str:
@@ -236,7 +235,7 @@ def health():
     # Every series the scheduler collects, keyed as its bars are stored, so a
     # series that stopped long ago still shows (as stale) without the query
     # reading all of history.
-    ohlcv_targets = load_targets(settings.symbols_file)[0]
+    ohlcv_targets = load_targets(current_app.extensions["symbols_file"])[0]
     series = sorted({
         (REGISTRY[t.venue].exchange.value, REGISTRY[t.venue].market_type_for(t.symbol).value,
          t.symbol, t.interval.value)

@@ -112,12 +112,13 @@
         owner and keep their number.</p>
       <p>Liquidations come from Binance's and Bybit's public liquidation streams, BULK's liquidator feed and the
         forced fills on Lighter's, QFEX's and RISEx's public trade tapes (one forced order filling several makers is
-        one liquidation), each kept from {{ liquidation_sizes[0][1] }}, so the smaller venues show; the size filter
+        one liquidation). They are kept from $10K on Binance, Bybit and Lighter and from
+        {{ liquidation_sizes[0][1] }} on BULK, RISEx and QFEX, whose liquidations run far smaller; the size filter
         raises the bar. Liquidated is the position closed: a long is sold off, a short bought back. Binance publishes
         only the largest liquidation per market each second, so its rows are a lower bound; Bybit gives the
         bankruptcy price rather than the fill price; BULK reports what its liquidator handled, which can be less
-        than the position. Lighter and RISEx name the liquidated account; the others do not. Hyperliquid publishes
-        no liquidations.</p>
+        than the position. Lighter, RISEx and BULK name the liquidated account; the others do not. Hyperliquid
+        publishes no liquidations.</p>
       <p>Top accounts ranks every account, tracked or not, by the notional of its large trades on either side.
         Net is bought − sold; Taker is the share it traded as the aggressor. Only large trades count, so this is
         not an account's whole volume. The ranking is recomputed at most once an hour; the time beside its title

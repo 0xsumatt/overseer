@@ -45,8 +45,11 @@ file; export the vars or use `uv run --env-file .env`):
 | `OVERSEER_TVL_DROP_PCT` | how far (%) a venue's TVL must fall below its trailing high to alert (default: 10) |
 | `OVERSEER_TVL_DROP_HOURS` | hours of TVL history that high covers (default: 6) |
 
-What gets scraped lives in `symbols.toml` (venues × assets); it is validated
-at startup and the scheduler refuses to launch on a bad config. Every venue
+What gets scraped lives in `symbols.toml` (venues × assets). The scheduler and
+the website each read it once at startup (`read_symbols` in `core/symbols.py`)
+and pass the parsed file to everything that needs it; nothing else opens it.
+The scheduler validates every target kind before starting anything and
+refuses to launch on a bad config. Every venue
 request asks for gzip, which aiosonic decodes but never requests itself: bulk
 endpoints come back 3–16× smaller (Binance's spot tickers 1.9 MB → 275 KB,
 Extended's markets 1 MB → 78 KB). Hyperliquid and Lighter send uncompressed
@@ -946,9 +949,10 @@ the bare `/ws` path still accepts subscriptions but has sent no market data sinc
 Binance retired its legacy URLs on 2026-04-23 (found 2026-12-15, when
 `stream:binance_perp:trades` had been receiving nothing).
 
-**Liquidations** of at least `liquidation_usd` ($10k on every venue as
-configured, so the smaller venues show; the page's size filter raises the bar)
-are stored. The sources, checked live on 2026-12-15 (BULK 2026-12-16, QFEX and
+**Liquidations** of at least `liquidation_usd` are stored: $10k on Binance,
+Bybit and Lighter, and $5k on BULK, RISEx and QFEX, whose liquidations run far
+smaller; the page's size filter starts at the lowest and raises the bar. The
+sources, checked live on 2026-12-15 (BULK 2026-12-16 and 2026-12-18, QFEX and
 RISEx 2026-12-18):
 
 | Venue | Source | Caveat |
@@ -956,7 +960,7 @@ RISEx 2026-12-18):
 | Binance | `!forceOrder@arr` on `/market/ws`, every market (`stream:binance_perp:liquidations`) | only the largest liquidation per market each second, about a second late; COIN-M rows skipped |
 | Bybit | `allLiquidation.{symbol}` for every linear perp, 10 topics a subscribe (`stream:bybit_perp:liquidations`) | `p` is the bankruptcy price, not the fill |
 | Lighter | liquidation trades in its trade stream, merged per forced order | names the liquidated account (the taker) |
-| BULK | the global `liquidator` topic on `wss://mainnet-ws1.bulk.trade` (`stream:bulk:liquidations`) | the protocol liquidator's handled amount (`responseAmount`), which can be less than the position; ADL summaries not stored; may be silent for days, so no silence alert |
+| BULK | the global `liquidator` topic, and `trades` for every market, on `wss://mainnet-ws1.bulk.trade` (`stream:bulk:liquidations`) | the protocol liquidator's handled amount (`responseAmount`), which can be less than the position; the liquidated account from the forced fill on the liquidator's side; ADL summaries not stored |
 | QFEX | trades with `execution_type` LIQUIDATION on the `trade` channel for every symbol, `wss://mds.qfex.com` (`stream:qfex:liquidations`) | one message per fill: a forced order's fills arrive back to back and are merged; `side` is the forced order's; no account; markets keep trading hours, so no silence alert |
 | RISEx | trades with a non-zero `fee_liquidation` (1% of the fill) on the `trades` channel, `wss://ws.rise.trade/ws` (`stream:rise:liquidations`) | one message per fill, merged per `taker_order_id`; the taker is the liquidated account (its address); markets named by id, mapped from the REST list every six hours |
 | Hyperliquid | none | its public trades carry no liquidation flag, and no public feed exists; a node's fill output would be the source |
@@ -967,11 +971,18 @@ QFEX in three fills, and a $1.40 ANT/USDC buy on RISEx whose taker traded only
 that once, against a maker on 2,342 fills that hour. A forced fill is held
 until the next message on its tape, seconds away on both, to merge its order.
 
-BULK's liquidator topic sent nothing in a ten-minute probe (BULK traded 243
-times across 27 markets in that time), so its fields follow BULK's docs, not
-observed events: a negative amount is the liquidator selling, which disposes of
-a liquidated long. Every BULK liquidator event is logged
-(`overseer.liquidations`) until real events confirm that.
+A two-hour capture of QFEX, RISEx and BULK on 2026-12-18 (18:07-20:12 UTC) held
+liquidations on all three, all small ($1 to $3,641), most of them shorts on the
+Anthropic pre-IPO perp as it rose from 144.3 to 145.7. On BULK each of the three
+liquidator events came with two `reason_code` 1 fills in the same millisecond at
+its size, both made by the liquidator: one whose taker traded on the
+liquidator's side (buying when it bought) — the liquidated account, different
+each time — and one with the same backstop account taking the other side in all
+three. A positive amount is the liquidator buying, disposing of a liquidated
+short, as BULK's docs say. So an event waits up to five seconds (BULK's time)
+for the fill on its side and takes its taker as the account; one without a
+match is kept without. Replaying the capture through the stream named all three
+accounts.
 
 Side is stored as the liquidated position's (`long`/`short`): Binance reports
 the forced order's side and Bybit the position's, so they are mapped opposite
@@ -1043,10 +1054,10 @@ not, in three sections:
 * **Large trades** (`GET /api/large-trades?hours=24&limit=100`), every minute:
   the newest trades of at least `large_trade_usd`, with each account's label or
   explorer link.
-* **Large liquidations** (`GET /api/liquidations?hours=24&min_usd=10000&limit=100`),
+* **Large liquidations** (`GET /api/liquidations?hours=24&min_usd=5000&limit=100`),
   every minute: liquidations from the venues above at or above the chosen size
-  (from the stored floor, $10K, up to $5M), newest first, with Lighter's and
-  RISEx's liquidated account by label or address.
+  (from the stored floor, $5K, up to $5M), newest first, with Lighter's, RISEx's
+  and BULK's liquidated account by label or address.
 * **Top accounts** (`GET /api/large-trade-accounts?hours=24&limit=25`): every
   account ranked by the notional of its large trades on either side, with
   bought − sold, the share it traded as the aggressor and its biggest markets.
