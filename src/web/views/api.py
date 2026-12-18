@@ -646,6 +646,16 @@ def _owner(address: str | None) -> str | None:
     return address if address and address != _ZERO_ADDRESS else None
 
 
+def _side_totals(rows: list, sides: tuple[str, str]) -> dict:
+    """Each side's count and notional over the whole window, from a GROUP BY
+    side: the skew bars read these, not the page of rows listed."""
+    totals = {side: {"count": 0, "notional": 0.0} for side in sides}
+    for r in rows:
+        if r["side"] in totals:
+            totals[r["side"]] = {"count": int(r["count"]), "notional": float(r["notional"])}
+    return totals
+
+
 @bp.get("/large-trades")
 def large_trades():
     """The newest trades at or above each venue's large-trade threshold, with
@@ -678,7 +688,8 @@ def large_trades():
             "buyer": party(r["exchange"], r["buyer"], r["buyer_address"]),
             "seller": party(r["exchange"], r["seller"], r["seller_address"]),
         })
-    return jsonify(hours=hours, limit=limit, trades=trades)
+    sides = _side_totals(_store().large_trade_sides(since), ("buy", "sell"))
+    return jsonify(hours=hours, limit=limit, sides=sides, trades=trades)
 
 
 LIQUIDATION_MAX_LIMIT = 500
@@ -718,7 +729,8 @@ def liquidations():
                 "account": account, "address": _owner(r["address"]),
                 "label": labels.get((r["exchange"], account)), "url": _explorer_url(r["exchange"], account)},
         })
-    return jsonify(hours=hours, limit=limit, min_usd=min_usd, liquidations=out)
+    sides = _side_totals(_store().liquidation_sides(since, min_usd), ("long", "short"))
+    return jsonify(hours=hours, limit=limit, min_usd=min_usd, sides=sides, liquidations=out)
 
 
 FEED_HOURS = 24

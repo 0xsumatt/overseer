@@ -118,6 +118,17 @@ def test_large_trades_rejects_non_numeric_parameters(client):
     assert client.get("/api/large-trades?hours=day").status_code == 400
 
 
+def test_large_trade_sides_total_the_window_not_the_page(client):
+    every = client.get("/api/large-trades?limit=500").get_json()
+    page = client.get("/api/large-trades?limit=1").get_json()
+    assert page["sides"] == every["sides"]
+    for side in ("buy", "sell"):
+        rows = [t for t in every["trades"] if t["side"] == side]
+        assert every["sides"][side]["count"] == len(rows)
+        assert every["sides"][side]["notional"] == pytest.approx(sum(t["notional"] for t in rows))
+
+
+
 def test_wallet_fills_sum_addresses_sharing_a_label_most_active_first(app, client):
     data = client.get("/api/wallet-fills").get_json()
     assert data["days"] == 7

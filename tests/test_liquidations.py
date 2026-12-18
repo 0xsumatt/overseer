@@ -196,6 +196,16 @@ def test_liquidations_api_keeps_the_minimum_and_names_lighter_owners(client) -> 
     assert all(r["account"] is None for r in rows if r["exchange"] != "lighter")
 
 
+def test_liquidation_sides_total_the_window_at_the_size_not_the_page(client) -> None:
+    every = client.get("/api/liquidations?min_usd=500000&limit=500").get_json()
+    page = client.get("/api/liquidations?min_usd=500000&limit=1").get_json()
+    assert page["sides"] == every["sides"]
+    for side in ("long", "short"):
+        rows = [r for r in every["liquidations"] if r["side"] == side]
+        assert every["sides"][side]["count"] == len(rows)
+        assert every["sides"][side]["notional"] == pytest.approx(sum(r["notional"] for r in rows))
+
+
 @pytest.mark.parametrize("query", ["min_usd=nan", "min_usd=big", "hours=day"])
 def test_liquidations_api_rejects_bad_parameters(client, query) -> None:
     assert client.get(f"/api/liquidations?{query}").status_code == 400

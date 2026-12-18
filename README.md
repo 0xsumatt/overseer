@@ -1047,6 +1047,13 @@ not, in three sections:
   `as_of` in the response says when it was computed, and the page checks every
   ten minutes.
 
+Above each of those two tables a one-line bar shows the lean of the whole
+window: aggressive buys against sells, and longs against shorts liquidated (at
+the chosen size), as shares of notional, with an even split marked; hover for
+the counts. Both responses carry the window's totals in `sides` (`buy`/`sell`
+and `long`/`short`, each a count and notional), summed in the database over
+every row in the window, not just the rows listed.
+
 The other refreshes on both pages skip the 30-second response cache, so each
 open page runs its own reads. On a week of synthetic data locally (2.5M fills,
 175k large trades) the maker/taker day took about 0.3 s and the feed under

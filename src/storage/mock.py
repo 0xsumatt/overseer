@@ -209,6 +209,16 @@ def _mock_owner(exchange: str, account: str) -> str | None:
     return _MOCK_LIGHTER_OWNERS.get(account) if exchange == "lighter" else None
 
 
+def _side_totals(rows: list[Row]) -> list[Row]:
+    """Per side, the count and notional the SQL GROUP BY side returns."""
+    totals: dict[str, Row] = {}
+    for r in rows:
+        side = totals.setdefault(r["side"], {"side": r["side"], "count": 0, "notional": Decimal(0)})
+        side["count"] += 1
+        side["notional"] += r["notional"]
+    return list(totals.values())
+
+
 # (exchange, symbol, base price) for mock large trades; xyz: symbols are HIP-3 TradeXYZ.
 _LARGE_TRADE_MARKETS = [
     ("hyperliquid", "BTC", _BASES["BTC"]), ("hyperliquid", "ETH", _BASES["ETH"]),
@@ -1020,6 +1030,9 @@ class MockStorage:
                 break
         return out
 
+    def large_trade_sides(self, since: datetime) -> list[Row]:
+        return _side_totals(self.large_trades(since, 1_000_000))
+
     def wallet_feed(self, addresses: list[str], since: datetime, min_notional: float,
                     limit: int) -> list[Row]:
         """Each address's fills, newest first, a 3-second slot at a time."""
@@ -1176,6 +1189,9 @@ class MockStorage:
             if len(out) >= limit:
                 break
         return out
+
+    def liquidation_sides(self, since: datetime, min_notional: float) -> list[Row]:
+        return _side_totals(self.liquidations(since, min_notional, 1_000_000))
 
     def execution_samples(self, asset: str, sides: list[str], since: datetime) -> list[Row]:
         """Five-minute pre-fee samples, as though collection began nine days ago."""

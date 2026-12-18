@@ -600,6 +600,15 @@ class ReadStorage:
             (since, limit),
         )
 
+    def large_trade_sides(self, since: datetime) -> list[Row]:
+        """Large trades since `since` per aggressor side: how many, and their
+        notional, over the whole window rather than a page of it."""
+        return self._fetch(
+            "SELECT side, count(*) AS count, sum(price * amount) AS notional "
+            "FROM large_trades WHERE ts >= %s GROUP BY side",
+            (since,),
+        )
+
     def wallet_feed(self, addresses: list[str], since: datetime, min_notional: float,
                     limit: int) -> list[Row]:
         """Tracked wallets' newest fills of at least `min_notional` since
@@ -745,6 +754,15 @@ class ReadStorage:
             LIMIT %s
             """,
             (since, min_notional, limit),
+        )
+
+    def liquidation_sides(self, since: datetime, min_notional: float) -> list[Row]:
+        """Liquidations of at least `min_notional` since `since` per liquidated
+        side: how many, and their notional, over the whole window."""
+        return self._fetch(
+            "SELECT side, count(*) AS count, sum(price * amount) AS notional "
+            "FROM liquidations WHERE ts >= %s AND price * amount >= %s GROUP BY side",
+            (since, min_notional),
         )
 
     def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:

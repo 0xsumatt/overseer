@@ -34,6 +34,26 @@ const venueCell = row => `<span class="legend-swatch align-middle" data-shape="d
     style="--swatch:${colorFor(row.venue)}"></span>
   <span class="ml-2 align-middle text-body">${escapeHtml(row.venue_label || labelFor(row.venue))}</span>`;
 
+// ---- skew: each side's share of the window's notional ----------------------
+// From the API's `sides`, the whole window rather than the rows listed. Names
+// are the long side's and the short side's, as the hover reads them.
+function renderSkew(id, [long, short], [longName, shortName], scope) {
+  const root = document.getElementById(id);
+  const total = long.notional + short.notional;
+  const pct = total > 0 ? Math.round(long.notional / total * 100) : null;
+  const part = (side, share) => (pct === null ? Fmt.DASH
+    : `${share}%<span class="skew-usd"> · ${Fmt.usdCompact(side.notional)}</span>`);
+  root.dataset.empty = String(pct === null);
+  root.querySelector('[data-skew-fill]').style.width = `${pct ?? 0}%`;
+  root.querySelector('[data-skew-long]').innerHTML = part(long, pct);
+  root.querySelector('[data-skew-short]').innerHTML = part(short, 100 - pct);
+  const count = (side, name) => `${Fmt.number(side.count, 0)} ${name}, ${Fmt.usdCompact(side.notional)}`;
+  root.title = pct === null ? `No ${longName} or ${shortName}, ${scope}`
+    : `${count(long, longName)} · ${count(short, shortName)} · ${scope}`;
+  root.setAttribute('aria-label', pct === null ? root.title
+    : `${longName} ${pct}%, ${shortName} ${100 - pct}%: ${root.title}`);
+}
+
 // ---- large trades: any account, at or above the venue's threshold ----------
 const largeRow = t => `
   <tr>
@@ -57,6 +77,8 @@ async function loadLarge({ forceRefresh = false } = {}) {
       ? data.trades.map(largeRow).join('')
       : `<tr><td colspan="9" class="empty-cell">No large trades in the last ${data.hours}h.
            Trades of at least each venue's threshold appear here as they happen.</td></tr>`;
+    renderSkew('large-skew', [data.sides.buy, data.sides.sell], ['large buys', 'large sells'],
+      `last ${data.hours}h`);
     pageState.ready('large');
   } catch (error) {
     pageState.error('Large trades', loadLarge, 'large');
@@ -89,6 +111,8 @@ async function loadLiquidations({ forceRefresh = false } = {}) {
       ? data.liquidations.map(liquidationRow).join('')
       : `<tr><td colspan="8" class="empty-cell">No liquidations of at least ${Fmt.usdCompact(data.min_usd)}
            in the last ${data.hours}h. Choose a smaller minimum size.</td></tr>`;
+    renderSkew('liq-skew', [data.sides.long, data.sides.short], ['longs liquidated', 'shorts liquidated'],
+      `last ${data.hours}h, from ${Fmt.usdCompact(data.min_usd)}`);
     pageState.ready('liquidations');
   } catch (error) {
     if (request === liquidationRequest) pageState.error('Large liquidations', loadLiquidations, 'liquidations');

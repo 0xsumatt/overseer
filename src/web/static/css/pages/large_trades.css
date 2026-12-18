@@ -5,4 +5,14 @@
     @apply text-dim underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;
   }
   .account-tracked { @apply font-medium text-phosphor; }
+  /* Skew: buys (or longs) fill from the left over the sells' colour; the
+     tick marks an even split, so a lean reads at a glance. */
+  .skew { @apply flex items-center gap-3 whitespace-nowrap font-mono text-label tabular-nums; }
+  .skew-side { @apply shrink-0; }
+  .skew-usd { @apply hidden sm:inline; }
+  .skew-track { @apply relative h-1.5 min-w-12 flex-1 overflow-hidden rounded-full bg-short; }
+  .skew-track::after { content: ''; @apply absolute inset-y-0 left-1/2 w-px bg-ink; }
+  .skew-fill { @apply absolute inset-y-0 left-0 bg-long transition-[width] duration-500 motion-reduce:transition-none; }
+  .skew[data-empty="true"] .skew-track { @apply bg-line-soft; }
+  .skew[data-empty="true"] .skew-side { @apply text-faint; }
 }

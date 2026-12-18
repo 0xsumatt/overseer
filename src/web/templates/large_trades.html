@@ -1,6 +1,15 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}large trades · overseer{% endblock %}
+{# One line: each side's share of the window's notional, buys or longs from
+   the left (large_trades.js fills it from the API's `sides`). #}
+{% macro skew(id, long_name, short_name) -%}
+<div id="{{ id }}" class="skew mb-3" role="img" aria-label="{{ long_name }} against {{ short_name }}" data-empty="true">
+  <span class="skew-side text-long">{{ long_name }} <span data-skew-long>—</span></span>
+  <span class="skew-track" aria-hidden="true"><span class="skew-fill" data-skew-fill></span></span>
+  <span class="skew-side text-short"><span data-skew-short>—</span> {{ short_name }}</span>
+</div>
+{%- endmacro %}
 {% block content %}
 {{ ui.page_header('Large trades', 'Trades and liquidations of ' ~ liquidation_sizes[0][1] ~ ' or more on every venue that publishes them, and the accounts behind them.') }}
 
@@ -9,6 +18,7 @@
 <div class="space-y-6">
   <section aria-labelledby="large-title">
     <h2 id="large-title" class="section-label">Large trades <span id="large-scope" class="section-count">Last 24h · newest first</span></h2>
+    {{ skew('large-skew', 'Buys', 'Sells') }}
     <div class="table-card">
       <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-large-scroll>
         <table class="data-table">
@@ -40,6 +50,7 @@
         </span>
       </label>
     </div>
+    {{ skew('liq-skew', 'Longs', 'Shorts') }}
     <div class="table-card">
       <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-liq-scroll>
         <table class="data-table">
