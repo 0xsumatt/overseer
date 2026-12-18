@@ -6,12 +6,14 @@
   }
   .account-tracked { @apply font-medium text-phosphor; }
   /* Skew: buys (or longs) fill from the left over the sells' colour; the
-     tick marks an even split, so a lean reads at a glance. Capped, so the
-     bar reads as a gauge beside its figures rather than a page-wide rule. */
-  .skew { @apply flex max-w-xl items-center gap-3 whitespace-nowrap font-mono text-label tabular-nums; }
-  .skew-side { @apply shrink-0; }
+     tick marks an even split, so a lean reads at a glance. Centred over its
+     table; from sm up the figures share the room either side of a fixed-width
+     bar, so the bar itself sits on the middle and both sections' bars line up. */
+  .skew { @apply mx-auto flex max-w-xl items-center gap-3 whitespace-nowrap font-mono text-label tabular-nums; }
+  .skew-side { @apply shrink-0 sm:flex-1; }
+  .skew-side:first-child { @apply sm:text-right; }
   .skew-usd { @apply hidden sm:inline; }
-  .skew-track { @apply relative h-1.5 min-w-12 flex-1 overflow-hidden rounded-full bg-short; }
+  .skew-track { @apply relative h-1.5 min-w-12 flex-1 overflow-hidden rounded-full bg-short sm:w-64 sm:flex-none; }
   .skew-track::after { content: ''; @apply absolute inset-y-0 left-1/2 w-px bg-ink; }
   .skew-fill { @apply absolute inset-y-0 left-0 bg-long transition-[width] duration-500 motion-reduce:transition-none; }
   .skew[data-empty="true"] .skew-track { @apply bg-line-soft; }
