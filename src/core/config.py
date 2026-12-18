@@ -31,6 +31,12 @@ class Settings:
         default_factory=lambda: os.getenv("OVERSEER_SYMBOLS_FILE", "symbols.toml")
     )
 
+    # A Lighter read-only token (ro:…). This server's own Lighter requests carry
+    # it, so they count against its account's rate limit instead of our IP's.
+    lighter_token: str | None = field(
+        default_factory=lambda: os.getenv("OVERSEER_LIGHTER_TOKEN") or None
+    )
+
     flask_secret_key: str = field(
         default_factory=lambda: os.getenv("FLASK_SECRET_KEY", "")
     )

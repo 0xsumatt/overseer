@@ -36,6 +36,7 @@ file; export the vars or use `uv run --env-file .env`):
 | `DISCORD_ERRORS_WEBHOOK_URL` | job failures and recoveries, the daily heartbeat, funding-unit warnings (optional; default webhook if unset) |
 | `DISCORD_FUNDING_WEBHOOK_URL` | current-funding dislocations with executable BBOs, and cross-venue price gaps (optional; default webhook if unset) |
 | `DISCORD_LISTINGS_WEBHOOK_URL` | the daily listings check (optional; default webhook if unset) |
+| `OVERSEER_LIGHTER_TOKEN` | a Lighter read-only token (`ro:…`, made at app.lighter.xyz/read-only-tokens) sent with our own Lighter requests, so they count against its account's rate limit rather than the server's IP (optional; see Lighter below) |
 | `FLASK_SECRET_KEY` | web session signing; set for any non-dev deploy |
 | `OVERSEER_SYMBOLS_FILE` | path to symbols.toml (default: ./symbols.toml, cwd-relative) |
 | `OVERSEER_SPREAD_ALERT_APR` | APR spread threshold that starts confirmation (default: 25) |
@@ -105,7 +106,16 @@ last stored one, and a re-read bar is rewritten only when the venue revised it.
 Lighter's client stays at 48 requests a minute, under the 60 per rolling minute
 per IP its standard tier allows
 (<https://docs.lighter.xyz/developers/reference/rate-limits>); past that, Lighter
-blocks the IP for 60 seconds. Bybit's per-second throttle (retCode 10006 in a
+blocks the IP for 60 seconds. With `OVERSEER_LIGHTER_TOKEN` set, the scheduler's
+polling and the execution reader send that read-only token, so Lighter counts
+them against the token's account (Plus: 24,000 weight a minute, 80 of our
+300-weight requests; Builder: ten times that) instead of the IP; the cap stays
+48 until it is raised to the account's tier. Lighter refuses every request
+carrying a bad or expired token, public reads included, so a malformed or
+expired one stops startup (`lighter_headers()` in `exchanges/lighter.py`).
+The positions page keeps reading public accounts without it.
+
+Bybit's per-second throttle (retCode 10006 in a
 normal response) clears within a second or two, unlike its ten-minute ban
 for passing 600 requests in 5 seconds (HTTP 403), so a throttled request waits
 one, then two seconds and retries before its run fails.

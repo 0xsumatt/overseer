@@ -1,16 +1,41 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import ClassVar
 
+from core.config import settings
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, WalletFill
 from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.http import HttpClient, HttpError
 from data_collection.ratelimit import RateLimiter
+
+# A Lighter read-only token: ro:{account}:{single|all}:{expiry_unix}:{hex}.
+READ_ONLY_TOKEN = re.compile(r"ro:[0-9]+:(?:single|all):([0-9]+):[0-9a-fA-F]+")
+
+
+def lighter_headers() -> dict[str, str]:
+    """Headers for this server's own Lighter requests: with OVERSEER_LIGHTER_TOKEN
+    set, its read-only token, so Lighter counts them against that account rather
+    than our IP. Lighter answers 401 to any request with a bad or expired token,
+    public reads included, so either stops startup here instead."""
+    headers = {"User-Agent": "overseer/0.1"}
+    token = settings.lighter_token
+    if token is not None:
+        match = READ_ONLY_TOKEN.fullmatch(token)
+        if match is None:
+            raise ValueError("OVERSEER_LIGHTER_TOKEN must be a Lighter read-only token (ro:…), "
+                             "not a trading API key")
+        if int(match.group(1)) <= time.time():
+            raise ValueError("OVERSEER_LIGHTER_TOKEN has expired: create a new read-only token")
+        headers["Authorization"] = token
+    return headers
+
 
 _RESOLUTIONS: dict[Timeframe, str] = {
     Timeframe.M1: "1m", Timeframe.M5: "5m", Timeframe.M15: "15m",
@@ -49,10 +74,7 @@ class LighterScraper(BaseExchangeScraper):
         # Lighter allows 60 unweighted requests per rolling minute per IP, and
         # trips a 60 s firewall cooldown past it; opening the trade stream counts
         # as one. The rest is left for the execution reader and the web.
-        return HttpClient(
-            limiter=RateLimiter.per_minute(48, burst=4),
-            default_headers={"User-Agent": "overseer/0.1"},
-        )
+        return HttpClient(limiter=RateLimiter.per_minute(48, burst=4), default_headers=lighter_headers())
 
 
     def to_symbol(self, native: str) -> str:

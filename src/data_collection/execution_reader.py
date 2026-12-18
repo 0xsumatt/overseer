@@ -11,6 +11,7 @@ import time
 
 from aiosonic.exceptions import BaseTimeout
 
+from data_collection.exchanges.lighter import lighter_headers
 from data_collection.execution import DecimalHttpClient, DepthUnavailable, ExecutionDepth, number
 from data_collection.http import HttpError
 from data_collection.ratelimit import RateLimiter
@@ -118,9 +119,10 @@ class ExecutionReader:
             "fx": RateLimiter.per_minute(60, burst=2),
         }
         for venue, limiter in limits.items():
+            headers = lighter_headers() if venue == "lighter" else {"User-Agent": "overseer/0.1"}
             self._clients[venue] = DecimalHttpClient(limiter=limiter, max_retries=0,
                                                     connect_timeout=4, read_timeout=8,
-                                                    default_headers={"User-Agent": "overseer/0.1"})
+                                                    default_headers=headers)
         self._provider = ExecutionDepth(self._clients)
         self._parallel = asyncio.Semaphore(self.parallelism)
         self._fx_lock = asyncio.Lock()

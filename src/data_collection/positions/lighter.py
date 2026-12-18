@@ -11,6 +11,7 @@ from core.positions import (
     CurrencyAmount, FundingEvent, FundingPage, Position, PositionReadError,
     PositionSnapshot, number,
 )
+from data_collection.exchanges.lighter import READ_ONLY_TOKEN
 from data_collection.http import HttpClient, HttpError
 from data_collection.ratelimit import RateLimiter
 
@@ -248,9 +249,7 @@ class LighterPositions:
         cursor: dict | None = None, token: str | None = None,
     ) -> FundingPage:
         address = _index(address)
-        if token is not None and (not isinstance(token, str) or not re.fullmatch(
-            r"ro:[0-9]+:(?:single|all):[0-9]+:[0-9a-fA-F]+", token
-        )):
+        if token is not None and (not isinstance(token, str) or not READ_ONLY_TOKEN.fullmatch(token)):
             raise PositionReadError("Lighter requires an official ro: read-only token, not a trading API key.")
         try:
             await self._metadata()
