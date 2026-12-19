@@ -37,6 +37,14 @@ class Settings:
         default_factory=lambda: os.getenv("OVERSEER_LIGHTER_TOKEN") or None
     )
 
+    # DB-IP's free IP-to-country database, refreshed monthly by
+    # deploy/systemd/overseer-geoip.timer (`python -m core.geoip`).
+    geoip_db: str = field(
+        default_factory=lambda: os.getenv(
+            "OVERSEER_GEOIP_DB", "/var/lib/overseer/dbip-country-lite.mmdb"
+        )
+    )
+
     flask_secret_key: str = field(
         default_factory=lambda: os.getenv("FLASK_SECRET_KEY", "")
     )

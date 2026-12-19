@@ -25,12 +25,14 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from core.config import settings
+from core.geoip import CountryLookup
 from core.symbols import read_symbols
 from data_collection.execution_reader import ExecutionReader
 from storage.queries import ReadStorage
 from web import auth as auth_module
 from web.cache import Memo, ResponseCache
 from web.position_reader import PositionReader
+from web.referrals import load_referrals
 from web.views import api, execution, margin, pages, positions
 from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
 
@@ -149,6 +151,8 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["execution_reader"] = ExecutionReader()
     app.extensions["response_cache"] = ResponseCache(ttl_seconds=30)
     app.extensions["fill_rollup"] = Memo(ttl_seconds=FILL_ROLLUP_TTL_SECONDS)
+    app.extensions["country_lookup"] = CountryLookup(settings.geoip_db)
+    app.extensions["referrals"] = load_referrals(symbols.tables)
 
     auth_module.init_auth(app, storage)
     app.register_blueprint(pages.bp)

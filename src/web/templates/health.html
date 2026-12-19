@@ -59,7 +59,7 @@
 
 <h2 class="section-label">Series freshness</h2>
 <p class="caption mb-3">A series is stale when its newest bar is more than three bar intervals old, or it has none.</p>
-<div class="table-card scroll-thin max-h-[32rem] overflow-auto sm:max-h-none">
+<div class="table-card scroll-thin mb-6 max-h-[32rem] overflow-auto sm:max-h-none">
   <table class="data-table min-w-[40rem]">
     <caption class="sr-only">Age of the newest bar per series, as a multiple of the bar interval</caption>
     <thead>
@@ -84,6 +84,31 @@
       {% else %}
       <tr><td colspan="4" class="empty-cell">No series are configured for collection.</td></tr>
       {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="section-label">Visitor country</h2>
+<p class="caption mb-3">Referral links show only where a visitor's country is known and is not the UK.
+  DB-IP's free database, refreshed monthly by <code>overseer-geoip.timer</code>.</p>
+<div class="table-card scroll-thin overflow-auto">
+  <table class="data-table min-w-[40rem]">
+    <caption class="sr-only">Country database and this visit's lookup</caption>
+    <tbody class="font-mono">
+      <tr {% if geo.stale %}class="bg-loss/5"{% endif %}>
+        <th scope="row" class="whitespace-nowrap text-body">Database</th>
+        <td class="w-full text-dim">
+          {% if geo.built %}
+          built <time datetime="{{ geo.built.isoformat() }}">{{ geo.built | utc_time }}</time>
+          <span class="{{ 'text-loss' if geo.stale else 'text-faint' }}">· {{ geo.age | age }} ago{{ ', stale' if geo.stale }}</span>
+          {% else %}<span class="text-loss">not loaded</span> <span class="text-faint">· {{ geo.path }}</span>{% endif %}
+        </td>
+      </tr>
+      <tr>
+        <th scope="row" class="whitespace-nowrap text-body">This visit</th>
+        <td class="text-dim">{{ geo.address or '—' }} → {{ geo.country or 'unknown' }}
+          <span class="text-faint">· referral links {{ 'shown' if geo.referrals else 'hidden' }}</span></td>
+      </tr>
     </tbody>
   </table>
 </div>

@@ -129,13 +129,10 @@
        screen. #}
     <div id="fcard" class="table-card funding-markets">
       <div class="meta-line border-b border-line-soft mx-3 py-2">
-        <span id="refresh-status" class="inline-flex items-center gap-1.5">
-          <span id="refresh-dot" class="status-dot text-faint" aria-hidden="true"></span>
-          <span id="refresh-label">Data · time unknown</span>
-        </span>
-        <span><span class="text-gain">+</span> long pays short</span>
-        <span><span class="text-loss">−</span> short pays long</span>
         <span id="table-help">Sorted by widest APR spread</span>
+        {% if referrals %}
+        <span>Underlined venue headers are our referral sign-up links; they never change the data or its order</span>
+        {% endif %}
         <span id="layout-note" class="text-phosphor" hidden>Too narrow for columns · showing summary</span>
       </div>
       <div id="fmarkets" class="funding-markets-scroll scroll-thin scroll-fade">
@@ -254,5 +251,7 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/lightweight-charts.standalone.js') }}"></script>
 <script src="{{ url_for('static', filename='js/venues.js') }}"></script>
+{# Empty for visitors who may not see referral links (web/referrals.py). #}
+<script>const REFERRALS = {{ referrals | tojson }};</script>
 <script src="{{ url_for('static', filename='js/funding.js') }}"></script>
 {% endblock %}

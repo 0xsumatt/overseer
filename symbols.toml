@@ -587,6 +587,17 @@ group = "etfs"
 label = "ProShares UltraPro QQQ"
 
 
+# -- referral links -------------------------------------------------------------
+# Sign-up links carrying our referral codes, by exchange id. The funding table's
+# venue headers link to them, for visitors whose country is known and is not
+# the UK (web/referrals.py); market links stay direct. Read at web startup.
+
+[referrals]
+extended = "https://app.extended.exchange/join/SUMATT"
+lighter  = "https://app.lighter.xyz/?referral=OVER"
+qfex     = "https://qfex.com/@r4ace012"
+rise     = "https://www.rise.trade/invite/over"
+
 
 # -- tracked wallets ------------------------------------------------------------
 # Every fill of these accounts is stored from the venue's trade stream (venues

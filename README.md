@@ -98,6 +98,14 @@ vertically inside the card, which always has room for at least eight rows
 just above the fold and
 shows more; on shorter screens it keeps eight rows and runs past the fold. A
 fade marks the bottom edge while more rows remain.
+`[referrals]` maps an exchange id to a sign-up link carrying our referral code.
+In the Columns layout that venue's header links to it (`rel="sponsored"`), and
+the line above the table says so; rates and cards still open the market
+directly, and the data and its order never change. The links reach only
+visitors whose country is known and is not the UK (`web/referrals.py`; see
+deployment step 7): everyone else, including every visitor while the country
+database is missing, sees plain headers. An unknown exchange id or a link that
+is not https stops the web app at startup.
 Set `orderbook = true` on a venue to retain one best-bid/ask snapshot per
 configured market every 60 seconds. Override that cadence with
 `orderbook_poll_seconds`. Snapshots are compressed after two days, in one-day
@@ -1415,6 +1423,25 @@ Gunicorn listens only on `127.0.0.1:8000`.
    sudo nginx -t                          # always run before reloading Nginx
    ```
 
+7. Install the monthly refresh of the visitor-country database. Referral links
+   are shown only to visitors whose country is known and is not the UK
+   (`web/referrals.py`), so until the first run they are hidden from everyone:
+
+   ```sh
+   sudo install -m 0644 deploy/systemd/overseer-geoip.service \
+     deploy/systemd/overseer-geoip.timer /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now overseer-geoip.timer
+   sudo systemctl start overseer-geoip.service
+   ```
+
+   The service (`python -m core.geoip`) downloads DB-IP's free IP-to-Country
+   Lite release into `/var/lib/overseer/dbip-country-lite.mmdb`, checks that it
+   opens and places a known address, then swaps it in; the timer repeats this
+   on the 3rd of each month, after DB-IP's release on the 1st. Web workers
+   pick up a new file within a minute, without a reload. `OVERSEER_GEOIP_DB`
+   moves the file. The data is CC BY 4.0, credited in the site footer.
+
 Request flow: browser → Nginx/TLS → Gunicorn → Flask → TimescaleDB. Nginx
 overwrites the forwarded client and scheme headers; Flask trusts exactly one
 proxy hop.
@@ -1531,3 +1558,6 @@ Notes:
   looks up the newest bar of each series `symbols.toml` collects, one index probe
   each, so it costs the same however much history is stored, and lists a
   configured series with no bars at all as stale.
+* Visitor country: the bottom of `/health` shows when the loaded country
+  database was built (stale after 45 days, so a stopped timer shows) and what
+  this visit resolved to; `journalctl -u overseer-geoip` has each refresh.

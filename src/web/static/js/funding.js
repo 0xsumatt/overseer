@@ -4,11 +4,10 @@
 const escapeHtml = Fmt.escape;
 
 // ---- venue links --------------------------------------------------------------
-// Trade deep-links open the market directly. Referral attribution on most
-// venues happens at SIGNUP, not per trade click — so paste your codes below
-// and the venue column headers become your join/invite links (the income
-// path), while cells stay direct trade links. Empty code = plain header.
-const REFS = { binance: '', bybit: '', hyperliquid: '', lighter: '', extended: '', bulk: '' };
+// Cells and cards open the market directly. Referral attribution happens at
+// sign-up, so a venue's column header links to its sign-up link from
+// REFERRALS (symbols.toml [referrals], set by the page only for visitors who
+// may see them; empty otherwise).
 
 const TRADE_URLS = {
   binance:     s => `https://www.binance.com/en/futures/${s.replace('/','')}`,
@@ -21,14 +20,6 @@ const TRADE_URLS = {
   bulk:        s => `https://app.bulk.trade/trade/${s}`,
   qfex:        s => `https://www.qfex.com/trade/${s}`,
   phoenix:     s => `https://www.phoenix.trade/markets/${s}`,
-};
-const JOIN_URLS = {
-  binance:     c => `https://accounts.binance.com/register?ref=${c}`,
-  bybit:       c => `https://www.bybit.com/invite?ref=${c}`,
-  hyperliquid: c => `https://app.hyperliquid.xyz/join/${c}`,
-  lighter:     c => `https://app.lighter.xyz/join/${c}`,
-  extended:    c => `https://app.extended.exchange/join/${c}`,
-  bulk:        c => `https://app.bulk.trade/join/${c}`,
 };
 const tradeUrl = (ex, sym) => (TRADE_URLS[ex] || (() => null))(sym);
 
@@ -154,13 +145,12 @@ function rankingFor(rows) {
 
 function marketTableHead(venues) {
   return '<th scope="col" class="coin-col">Asset</th>' + venues.map(venue => {
-    const code = REFS[venue.exchange];
-    const joinUrl = JOIN_URLS[venue.exchange];
+    const referral = REFERRALS[venue.exchange];
     // Long names may break after "hip3:", never inside a word.
     const label = escapeHtml(venue.label).replace(':', ':<wbr>');
     return `<th scope="col" class="num venue-col">${
-      code && joinUrl
-        ? `<a href="${escapeHtml(joinUrl(code))}" target="_blank" rel="noopener"
+      referral
+        ? `<a href="${escapeHtml(referral)}" target="_blank" rel="sponsored noopener"
               class="underline decoration-faint decoration-dotted hover:text-body">${label}</a>`
         : label}</th>`;
   }).join('');
@@ -710,7 +700,6 @@ document.fonts?.ready.then(() => scheduleMarkets(true));
 // and on retry. Filters, search and the rate mode re-render the rows already
 // loaded instead of asking the server again.
 async function load({ forceRefresh = false } = {}) {
-  const dot = document.getElementById('refresh-dot');
   fundingState.loading('Loading current funding rates');
   try {
     const data = await Overseer.requestJSON('/api/funding', { forceRefresh });
@@ -723,23 +712,7 @@ async function load({ forceRefresh = false } = {}) {
     renderFunding(data);
     if (Object.keys(data).length) fundingState.ready();
     else fundingState.empty('No funding rates yet. Settlements usually arrive within the hour.');
-    const latestRateTimestamp = Math.max(
-      ...Object.values(data).flat()
-        .map(row => Date.parse(row.rate_ts))
-        .filter(Number.isFinite),
-    );
-    const latestRateAt = Number.isFinite(latestRateTimestamp) ? Fmt.time(latestRateTimestamp) : null;
-    const refreshLabel = document.getElementById('refresh-label');
-    dot.classList.remove('text-faint', 'text-loss');
-    dot.classList.add('text-gain');
-    refreshLabel.textContent = `Data · ${latestRateAt || 'time unknown'}`;
-    document.getElementById('refresh-status').title = latestRateAt
-      ? `Newest funding observation: ${Fmt.dateTime(latestRateTimestamp)}`
-      : 'The newest funding timestamp is unavailable';
-  } catch (e) {
-    dot.classList.remove('text-faint', 'text-gain');
-    dot.classList.add('text-loss');
-    document.getElementById('refresh-label').textContent = 'Refresh failed — retrying';
+  } catch {
     fundingState.error('Funding rates', load);
   }
 }
@@ -806,7 +779,7 @@ function renderFunding(data) {
   // so both legs of a spread open without tripping the popup blocker.
   const card = (label, big, cls, sub, href, href2) => `
     <a ${href ? `href="${escapeHtml(href)}" target="_blank" rel="noopener"` : ''}
-       ${href2 ? `data-href2="${escapeHtml(href2)}"` : ''}
+       ${href2 ? `data-href2="${escapeHtml(href2)}" title="Opens both venues"` : ''}
        class="kpi block transition-colors hover:bg-panel2/40">
       <p class="kpi-label">${label}</p>
       <p class="kpi-value ${cls}">${big}</p>
@@ -816,7 +789,7 @@ function renderFunding(data) {
   document.getElementById('market-pulse').hidden = false;
   hl.innerHTML = [
     spreads2[0] && card('Largest APR spread', Fmt.percent(spreads2[0].spread, 2), 'text-body',
-      `${spreads2[0].coin} · ${spreads2[0].hi.venue_label} vs ${spreads2[0].lo.venue_label} · opens both`,
+      `${spreads2[0].coin} · ${spreads2[0].hi.venue_label} vs ${spreads2[0].lo.venue_label}`,
       tradeUrl(spreads2[0].hi.exchange, spreads2[0].hi.symbol),
       tradeUrl(spreads2[0].lo.exchange, spreads2[0].lo.symbol)),
     richest && card('Highest APR', Fmt.signedPercent(richest.apr_pct, 2),

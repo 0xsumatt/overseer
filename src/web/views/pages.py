@@ -10,6 +10,8 @@ from flask import (Blueprint, current_app, flash, redirect, render_template,
 from flask_login import login_required, login_user, logout_user
 
 from web.auth import role_required, verify_credentials
+from web.referrals import referral_links, referral_links_allowed, visitor_country
+from core.geoip import STALE_AFTER
 from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution import MAX_BOOK_AGE_SECONDS, NOTIONALS
 from core.execution_fees import DISCOUNT_PROGRAMS, FEE_SCHEDULES, execution_listings
@@ -119,8 +121,9 @@ def basis():
 
 @bp.get("/funding")
 def funding():
-    # data comes client-side from /api/funding; the page is just the shell
-    return render_template("funding.html")
+    # data comes client-side from /api/funding; the page is just the shell,
+    # plus this visitor's referral links for the venue headers
+    return render_template("funding.html", referrals=referral_links())
 
 
 @bp.get("/flow")
@@ -244,4 +247,13 @@ def health():
     })
     freshness = [dict(row, stale=row["last_ts"] is None or row["stale_factor"] > 3)
                  for row in _store().freshness(series)]
-    return render_template("health.html", freshness=freshness, jobs=_store().job_health())
+    lookup = current_app.extensions["country_lookup"]
+    built = lookup.built()
+    age = datetime.now(UTC) - built if built else None
+    geo = {
+        "path": lookup.path, "built": built, "age": age,
+        "stale": age is None or age > STALE_AFTER,
+        "address": request.remote_addr, "country": visitor_country(),
+        "referrals": referral_links_allowed(),
+    }
+    return render_template("health.html", freshness=freshness, jobs=_store().job_health(), geo=geo)

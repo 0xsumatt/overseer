@@ -1,0 +1,16 @@
+[Unit]
+Description=Overseer DB-IP country database refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=overseer
+Group=overseer
+WorkingDirectory=/opt/overseer
+# Creates /var/lib/overseer for the database file, owned by overseer.
+StateDirectory=overseer
+ExecStart=/opt/overseer/.venv/bin/python -m core.geoip /var/lib/overseer/dbip-country-lite.mmdb
+Nice=10
+PrivateTmp=true
+NoNewPrivileges=true
