@@ -1,0 +1,13 @@
+@layer components {
+  /* About: one readable column of short sections. */
+  .about { @apply max-w-3xl space-y-8; }
+  .about-section > p { @apply mt-2 font-sans text-data leading-relaxed text-dim; }
+  .about-section p a {
+    @apply text-body underline decoration-line-strong underline-offset-4 transition-colors hover:text-phosphor;
+  }
+  .referral-list { @apply mt-3 grid gap-2 sm:grid-cols-2; }
+  .referral-link {
+    @apply flex items-center justify-between gap-3 rounded border border-line-soft bg-panel px-3 py-2
+      font-mono text-data text-body transition-colors hover:border-line-strong;
+  }
+}

@@ -126,6 +126,19 @@ def funding():
     return render_template("funding.html", referrals=referral_links())
 
 
+@bp.get("/about")
+def about():
+    # The referral list follows the same rule as the funding headers; the UK
+    # notice shows whether or not this visitor gets the links.
+    labels = current_app.extensions["symbols"].venue_labels()
+    referrals = sorted(
+        ({"label": labels.get(exchange, exchange), "url": url} for exchange, url in referral_links().items()),
+        key=lambda referral: referral["label"].lower(),
+    )
+    return render_template("about.html", referrals=referrals,
+                           referrals_configured=bool(current_app.extensions["referrals"]))
+
+
 @bp.get("/flow")
 def flow():
     # data comes client-side from /api/trade-flow; only assets a streaming

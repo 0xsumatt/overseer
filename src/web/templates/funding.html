@@ -132,6 +132,8 @@
         <span id="table-help">Sorted by widest APR spread</span>
         {% if referrals %}
         <span>Underlined venue headers are our referral sign-up links; they never change the data or its order</span>
+        <a href="{{ url_for('pages.about') }}#referrals"
+           class="underline decoration-line-strong underline-offset-4 transition-colors hover:text-body">about referrals</a>
         {% endif %}
         <span id="layout-note" class="text-phosphor" hidden>Too narrow for columns · showing summary</span>
       </div>

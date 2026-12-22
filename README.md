@@ -105,7 +105,11 @@ directly, and the data and its order never change. The links reach only
 visitors whose country is known and is not the UK (`web/referrals.py`; see
 deployment step 7): everyone else, including every visitor while the country
 database is missing, sees plain headers. An unknown exchange id or a link that
-is not https stops the web app at startup.
+is not https stops the web app at startup. The public About page (`/about`,
+linked from the footer, the funding note and the go-to prompt) says what the
+site is, where its data comes from and that it is not advice, lists the same
+links under the same rule, and states that they are not available to UK
+residents, whether or not this visit gets them.
 Set `orderbook = true` on a venue to retain one best-bid/ask snapshot per
 configured market every 60 seconds. Override that cadence with
 `orderbook_poll_seconds`. Snapshots are compressed after two days, in one-day

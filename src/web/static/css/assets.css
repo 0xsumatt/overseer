@@ -20,6 +20,7 @@
 @import "./pages/positions.css";
 @import "./pages/margin.css";
 @import "./pages/depth.css";
+@import "./pages/about.css";
 @import "tailwindcss/utilities";
 
 /* Touch devices get finger-sized targets regardless of viewport width;

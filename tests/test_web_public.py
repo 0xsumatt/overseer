@@ -25,7 +25,7 @@ def client(monkeypatch):
 
 
 def test_analytics_are_public_but_health_remains_internal(client) -> None:
-    for path in ("/", "/basis", "/funding", "/flow", "/large-trades", "/wallets"):
+    for path in ("/", "/basis", "/funding", "/flow", "/large-trades", "/wallets", "/about"):
         response = client.get(path)
         assert response.status_code == 200
         assert b"OVERSEER" in response.data
@@ -38,16 +38,16 @@ def test_analytics_are_public_but_health_remains_internal(client) -> None:
     assert health.headers["Location"].startswith("/login?next=")
 
 
+@pytest.mark.parametrize("path", ["/funding", "/about"])
 @pytest.mark.parametrize(("country", "shown"), [("US", True), ("GB", False), (None, False)])
-def test_referral_links_reach_only_visitors_known_to_be_outside_the_uk(client, country, shown) -> None:
+def test_referral_links_reach_only_visitors_known_to_be_outside_the_uk(client, path, country, shown) -> None:
     app = client.application
     app.extensions["referrals"] = {"lighter": "https://example.com/join/OVER"}
     app.extensions["country_lookup"] = SimpleNamespace(country=lambda ip: country)
 
-    html = client.get("/funding").get_data(as_text=True)
+    html = client.get(path).get_data(as_text=True)
 
     assert ("https://example.com/join/OVER" in html) is shown
-    assert ("referral sign-up links" in html) is shown
 
 
 

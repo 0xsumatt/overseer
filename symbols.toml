@@ -289,6 +289,7 @@ rise = "CL/USDC"
 bullet = "WTIOIL-USD"
 qfex = "CL-USD"
 phoenix = "WTIOIL"
+bulk = "WTI-USD"
 
 [asset_metadata.WTI]
 family = "traditional"
@@ -303,6 +304,7 @@ lighter = "BRENTOIL"
 extended = "XBR-USD"
 rise = "BZ/USDC"
 qfex = "BRENT-USD"
+bulk = "BRENT-USD"
 
 [asset_metadata.BRENT]
 family = "traditional"

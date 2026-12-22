@@ -3,10 +3,11 @@
  * (tools/trade_flow), a word of it (flow) or its initials (tf), then any
  * arguments the page takes (flow eth binance); Tab completes the page, or a
  * venue name once arguments start, Enter goes, Ctrl/⌘+Enter opens a new tab,
- * Esc closes. The commands are the navigation's own links, which base.html
- * marks with data-command (and data-command-args, what each takes), so the
- * prompt offers exactly what the menu does. Arguments travel as ?args=…, which
- * the page reads through Overseer.commandArgs(). Loaded on every page. */
+ * Esc closes. The commands are the site's own links, which base.html marks
+ * with data-command (and data-command-args, what each takes): the menu's, plus
+ * the footer's About, so the prompt offers exactly what the page does.
+ * Arguments travel as ?args=…, which the page reads through
+ * Overseer.commandArgs(). Loaded on every page. */
 (() => {
   'use strict';
 
