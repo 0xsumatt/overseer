@@ -78,19 +78,6 @@ class ReadStorage:
             (bucket_seconds, exchange, market_type, symbol, interval, since, until, limit),
         )
 
-    def chart_series(self) -> list[Row]:
-        """Every (exchange, market_type, symbol, interval) with a bar in the
-        last day: the dashboard and basis pickers. Bounded like funding_table();
-        unbounded, every page load counted every bar ever stored."""
-        return self._fetch(
-            """
-            SELECT DISTINCT exchange, market_type, symbol, interval
-            FROM ohlcv
-            WHERE ts > now() - interval '1 day'
-            ORDER BY 1, 2, 3, 4
-            """
-        )
-
     def orderbook_spreads(
         self,
         market_type: str,
@@ -99,27 +86,23 @@ class ReadStorage:
         since: datetime,
         bucket_minutes: int,
     ) -> list[Row]:
-        """Bucketed executable bid/ask spread history for one canonical asset."""
+        """Average bid/ask spread per bucket for one canonical asset, in basis
+        points of the midpoint."""
         if not symbols or not exchanges:
             return []
         return self._fetch(
             """
-            SELECT exchange, market_type, symbol,
+            SELECT exchange, symbol,
                    date_bin(%s::interval, ts, TIMESTAMPTZ '1970-01-01') AS ts,
                    avg((ask_price - bid_price)
                        / NULLIF((ask_price + bid_price) / 2, 0) * 10000)
-                       AS spread_bps,
-                   avg((ask_price + bid_price) / 2) AS midpoint,
-                   avg(bid_price) AS bid_price,
-                   avg(ask_price) AS ask_price,
-                   avg(bid_size) AS bid_size,
-                   avg(ask_size) AS ask_size
+                       AS spread_bps
             FROM orderbook_snapshots
             WHERE market_type=%s
               AND symbol = ANY(%s)
               AND exchange = ANY(%s)
               AND ts >= %s
-            GROUP BY exchange, market_type, symbol, 4
+            GROUP BY exchange, symbol, 3
             ORDER BY ts ASC, exchange ASC
             """,
             (

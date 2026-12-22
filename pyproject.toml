@@ -12,7 +12,6 @@ dependencies = [
     "flask-login>=0.6.3",
     "gunicorn>=26.0.0",
     "maxminddb>=2.6",
-    "orjson>=3.11.9",
     "picows>=2.1.1",
     "psycopg[binary,pool]>=3.3.4",
     "werkzeug>=3.1.8",

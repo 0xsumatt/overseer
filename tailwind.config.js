@@ -2,6 +2,10 @@
  * Source CSS lives in src/web/static/css (assets.css imports the partials).
  * Rebuild after editing templates, scripts or styles:  npm run css
  */
+// Colour values live in css/base.css as CSS variables, so a palette can change
+// while a page is open; here each only gets its utility names.
+const token = name => `rgb(var(--color-${name}) / <alpha-value>)`;
+
 module.exports = {
   content: [
     "./src/web/templates/**/*.html",
@@ -17,27 +21,10 @@ module.exports = {
       hero:  ['28px', '1.1'],
     },
     extend: {
-      colors: {
-        // Instrument-inspired blue-black surfaces. The three text roles all
-        // clear WCAG AA on every surface: body >=14:1, dim >=7.8:1,
-        // faint >=5.1:1. Faint is genuinely secondary, not illegible.
-        ink:          "#080B12",
-        panel:        "#111721",
-        panel2:       "#192230",
-        "line-soft":  "#263247",
-        line:         "#344156",
-        "line-strong":"#5A687F",
-        phosphor:     "#E6B85C",
-        gain:         "#64D69A",
-        loss:         "#FF7185",
-        // Position direction, deliberately distinct from gain/loss:
-        // a short position is not a loss.
-        long:         "#85B8F4",
-        short:        "#C1A2F2",
-        body:         "#EEF2F7",
-        dim:          "#ADB7C5",
-        faint:        "#8793A4",
-      },
+      colors: Object.fromEntries([
+        "ink", "panel", "panel2", "line-soft", "line", "line-strong",
+        "phosphor", "gain", "loss", "long", "short", "body", "dim", "faint",
+      ].map(name => [name, token(name)])),
       // Mono carries the terminal voice: data, labels, controls, navigation
       // and system status messages. Sans is reserved for page titles and prose.
       // Both families are self-hosted (css/fonts.css).

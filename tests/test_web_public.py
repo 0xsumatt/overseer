@@ -93,6 +93,20 @@ def test_long_candle_windows_are_merged_into_larger_bars_not_cut_short() -> None
         _candle_bucket("minute", 48, 5000)
 
 
+@pytest.mark.parametrize(("hours", "bar_seconds"), [(48, 60), (168, 300)])
+def test_candles_since_returns_the_end_of_the_window_in_the_same_bars(client, hours, bar_seconds) -> None:
+    path = f"/api/candles?exchange=binance&market_type=perp&symbol=BTC/USDT&hours={hours}&limit=5000"
+    window = client.get(path).get_json()
+    # Midway through a merged bar: that bar must still come back whole.
+    newest = client.get(f"{path}&since={window[-5]['time'] + bar_seconds // 2}").get_json()
+    older = client.get(f"{path}&since=0").get_json()
+
+    expected = window[-5:] if bar_seconds > 60 else window[-4:]
+    # A minute may pass between the requests; compare the bars both can hold.
+    assert [bar for bar in newest if bar["time"] < window[-1]["time"]] == expected[:-1]
+    assert len(older) >= len(window) - 1
+
+
 def test_oi_history_widens_bars_too_fine_for_the_window_instead_of_dropping_venues(client) -> None:
     month = client.get("/api/liquidity-history-multi?asset=BTC&hours=720&bucket=5").get_json()
     week = client.get("/api/liquidity-history-multi?asset=BTC&hours=168&bucket=5").get_json()
@@ -232,7 +246,7 @@ def test_funding_api_merges_quote_denominated_symbols(client) -> None:
     assert {"lighter", "bybit"} <= set(liquidity)
 
 
-def test_orderbook_spread_api_returns_bucketed_executable_quotes(client) -> None:
+def test_orderbook_spread_api_sends_only_what_the_chart_plots(client) -> None:
     response = client.get("/api/orderbook-spreads?asset=BTC&market=perp&hours=24")
 
     assert response.status_code == 200
@@ -242,10 +256,9 @@ def test_orderbook_spread_api_returns_bucketed_executable_quotes(client) -> None
     assert payload["bucket_seconds"] == 60
     assert payload["series"]
 
+    # A week for one asset is 16,000 points: every extra field costs ~90 KB.
     point = payload["series"][0]["points"][0]
-    assert point["bid_price"] < point["ask_price"]
-    assert point["bid_size"] > 0
-    assert point["ask_size"] > 0
+    assert set(point) == {"time", "spread_bps"}
     assert point["spread_bps"] > 0
 
 

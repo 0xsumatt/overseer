@@ -215,14 +215,9 @@
 <details class="disclosure mt-6">
   <summary>How this works</summary>
   <div class="disclosure-body">
-    <p>Price: one venue draws candles. Several venues draw close-price lines; the space between lines is
-      the price difference between venues.</p>
-    <p>Spread is the ask minus the bid, in basis points of the midpoint.</p>
-    <p>Realised volatility covers the rolling window and is not annualised. Each point measures the
-      preceding rolling window from completed 1-minute closes: 100 × the square root of the summed
-      squared log returns.</p>
-    <p>A window with missing candles is incomplete and leaves a gap in the line. The legend shows each
-      venue's value and its coverage, the share of the window's minutes with a close.</p>
+    <p>Realised volatility isn't annualised. Each point covers the rolling window before it: 100 × the square root
+      of the summed squared 1-minute log returns. “cov.” is how much of that window has data, and the line breaks
+      where candles are missing.</p>
   </div>
 </details>
 

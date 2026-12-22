@@ -225,25 +225,11 @@
 <details class="disclosure mt-6">
   <summary>How this works</summary>
   <div class="disclosure-body">
-    <p>Positive funding means longs pay shorts; negative funding means shorts pay longs. Each venue settles on
-      its own interval, so the table compares annualised rates by default.</p>
-    <p>Annualised rates assume the current rate holds for a year. Funding changes every period, so they are
-      not a promised return.</p>
-    <p>Markets are sorted by the widest APR spread between venues, so dislocations surface first. The two icons
-      beside the venues switch layouts. The Columns
-      layout gives every venue a column: cell shading deepens with the size of the annualised rate, and the
-      strongest and weakest venue in each row are set in bold. When the columns cannot fit, even at one decimal,
-      the table shows summary rows instead, so it never scrolls sideways.</p>
-    <p>The Summary layout gives each asset one row: a strip puts every venue's annualised rate on one scale from
-      −20% to +60% and highlights the spread between the highest and lowest (a venue beyond the scale sits at its
-      end as a square), Short at and Long at name the highest and lowest venue, and selecting the asset lists
-      every venue.</p>
-    <p>Choose venues above the table to compare only those, in either layout. Switching to rate per period keeps
-      each venue's own interval; the strip and the sort order still follow APR. Hover or focus a rate or a dot for
-      liquidity and settlement details; select it to open that market on the venue.</p>
-    <p>History lines are smoothed per venue with an EWMA (α = 0.35) unless raw is selected. The legend shows each
-      venue's latest raw settlement and total open interest, or their values at the hovered time (UTC). Stacked
-      bars show open interest by venue. Select a venue in the legend to hide or show it.</p>
+    <p>Each venue settles on its own interval, so the table compares annualised rates by default.</p>
+    <p>In the Summary layout the strip runs from −20% to +60%, and a venue beyond either end sits there as a
+      square.</p>
+    <p>History lines are smoothed (EWMA, α = 0.35) unless you pick Raw. The legend always shows the raw
+      settlement.</p>
   </div>
 </details>
 

@@ -411,11 +411,13 @@
       events: new Map(), cursors: new Set(), positionsFailures: 0, fundingFailures: 0,
       nextPositionsAt: 0, nextFundingAt: 0};
   }
+  // The page's own wording, put back once a storage problem clears.
+  const storageMessage = $('positions-storage-message').textContent;
   function persistWatchlist() {
     try {
       if (!accounts.length) sessionStorage.removeItem(storageKey);
       else sessionStorage.setItem(storageKey, JSON.stringify({version: 1, accounts: accounts.map(({id, venue, address, label, created_at}) => ({id, venue, address, label, created_at}))}));
-      $('positions-storage-message').textContent = 'Only this tab’s addresses, labels and local account identifiers use sessionStorage, with no login or server database association. They survive refresh; browser session restoration may retain them. Other fresh tabs are independent. Tokens and financial readings stay only in page memory.';
+      $('positions-storage-message').textContent = storageMessage;
       $('positions-storage-message').className = '';
     } catch (_) {
       $('positions-storage-message').textContent = 'Tab storage is unavailable or full. The latest watchlist change exists only in page memory and may not survive refresh; an older tab list may remain. No tokens or financial readings are saved.';

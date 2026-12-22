@@ -81,10 +81,10 @@
     <div class="table-card">
       <div class="positions-legend">
         <div class="legend">
-          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: var(--color-long)"></span>Long</span>
-          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: var(--color-short)"></span>Short</span>
-          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: var(--color-gain)"></span>Received / gain</span>
-          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: var(--color-loss)"></span>Paid / loss</span>
+          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: rgb(var(--color-long))"></span>Long</span>
+          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: rgb(var(--color-short))"></span>Short</span>
+          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: rgb(var(--color-gain))"></span>Received / gain</span>
+          <span class="legend-item"><span class="legend-swatch" data-shape="dot" style="--swatch: rgb(var(--color-loss))"></span>Paid / loss</span>
         </div>
         <p class="meta-line"><span>Expand an asset for account legs</span><span>expand a value for its exact amount</span><span>~ marks shortened values</span></p>
       </div>
@@ -94,10 +94,11 @@
   <details class="disclosure positions-methodology">
     <summary>How this works</summary>
     <div class="disclosure-body">
-      <p>Positions refresh about every 60 seconds and settled funding about every 5 minutes. Requests run one at a time, so long funding histories can take longer to catch up. Financial readings and read-only tokens stay only in page memory and are lost on refresh.</p>
-      <p>A Lighter single-account read-only token covers only its index; an all-accounts token covers discovered accounts. Without one, private funding may be incomplete. Never enter a signer or trading key.</p>
-      <p id="positions-storage-message" role="status">Addresses and labels use only this tab’s sessionStorage, not a login or address database. They survive refresh; browser session restoration may retain them. Other fresh tabs are independent. Use Manage to clear this tab’s saved list.</p>
-      <p>Longs and shorts offset only within the same asset; different assets are never treated as a hedge. Token balances and collateral are separate from perpetual exposure. Native amounts keep their reported currency with no assumed stablecoin peg. USD estimates use current FX, not historical settlement FX. Unavailable amounts are not zero.</p>
+      <p>Without a Lighter read-only token, its private funding can be missing. A single-account token covers only that
+        account; an all-accounts token covers every one found.</p>
+      <p id="positions-storage-message" role="status">Your addresses and labels are saved only in this tab, not on our server. They survive a refresh, and a restored browser session can bring them back; use Manage to clear them. Tokens and readings aren’t saved anywhere.</p>
+      <p>Longs and shorts only offset within the same asset. USD figures use today's exchange rate, not the rate when
+        funding settled, and anything shown as unavailable isn't zero.</p>
     </div>
   </details>
 </section>

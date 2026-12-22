@@ -67,10 +67,10 @@
     background-image: linear-gradient(var(--rate-tint), var(--rate-tint));
   }
   .funding-markets .rate-cell[data-sign="pos"] {
-    --rate-tint: color-mix(in srgb, theme('colors.gain') calc(var(--heat, 0) * 20%), transparent);
+    --rate-tint: color-mix(in srgb, theme('colors.gain') calc(var(--heat, 0) * var(--rate-tint-max)), transparent);
   }
   .funding-markets .rate-cell[data-sign="neg"] {
-    --rate-tint: color-mix(in srgb, theme('colors.loss') calc(var(--heat, 0) * 20%), transparent);
+    --rate-tint: color-mix(in srgb, theme('colors.loss') calc(var(--heat, 0) * var(--rate-tint-max)), transparent);
   }
   .funding-markets .rate-link { @apply block transition-colors hover:bg-panel2/40; }
   .funding-markets .rate-value { @apply block whitespace-nowrap tabular-nums; }

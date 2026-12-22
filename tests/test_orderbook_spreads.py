@@ -45,13 +45,9 @@ def test_orderbook_spreads_average_snapshots_per_bucket_on_postgres():
 
         # Five-minute buckets average their snapshots (10 and 20 bps around a
         # 100 mid); older rows, other markets and unrequested venues stay out.
-        assert [
-            (row["exchange"], row["ts"], float(row["spread_bps"]),
-             float(row["midpoint"]), float(row["bid_size"]))
-            for row in rows
-        ] == [
-            ("binance", datetime(2026, 11, 3, 10, 0, tzinfo=timezone.utc), pytest.approx(15), pytest.approx(100), 2.0),
-            ("binance", datetime(2026, 11, 3, 10, 5, tzinfo=timezone.utc), pytest.approx(20), pytest.approx(200), 1.0),
+        assert [(row["exchange"], row["ts"], float(row["spread_bps"])) for row in rows] == [
+            ("binance", datetime(2026, 11, 3, 10, 0, tzinfo=timezone.utc), pytest.approx(15)),
+            ("binance", datetime(2026, 11, 3, 10, 5, tzinfo=timezone.utc), pytest.approx(20)),
         ]
     finally:
         store.close()

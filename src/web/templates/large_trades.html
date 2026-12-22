@@ -104,25 +104,12 @@
   <details class="disclosure">
     <summary>How this works</summary>
     <div class="disclosure-body">
-      <p>Large trades come from Hyperliquid's and Lighter's public trade streams, which name both accounts of every
-        trade on every market. A trade of at least each venue's threshold ($100K by default) is kept, whoever made
-        it. The aggressor is the side that took liquidity. Tracked wallets show by label; other accounts link to the
-        venue's explorer. A Lighter account shows the Ethereum address that owns it, as Hyperliquid accounts do, once
-        the scheduler has looked it up (usually within minutes); hover for the account number. Public pools have no
-        owner and keep their number.</p>
-      <p>Liquidations come from Binance's and Bybit's public liquidation streams, BULK's liquidator feed and the
-        forced fills on Lighter's, QFEX's and RISEx's public trade tapes (one forced order filling several makers is
-        one liquidation). They are kept from $10K on Binance, Bybit and Lighter and from
-        {{ liquidation_sizes[0][1] }} on BULK, RISEx and QFEX, whose liquidations run far smaller; the size filter
-        raises the bar. Liquidated is the position closed: a long is sold off, a short bought back. Binance publishes
-        only the largest liquidation per market each second, so its rows are a lower bound; Bybit gives the
-        bankruptcy price rather than the fill price; BULK reports what its liquidator handled, which can be less
-        than the position. Lighter, RISEx and BULK name the liquidated account; the others do not. Hyperliquid
-        publishes no liquidations.</p>
-      <p>Top accounts ranks every account, tracked or not, by the notional of its large trades on either side.
-        Net is bought − sold; Taker is the share it traded as the aggressor. Only large trades count, so this is
-        not an account's whole volume. The ranking is recomputed at most once an hour; the time beside its title
-        says when.</p>
+      <p>Large trades cover Hyperliquid and Lighter, whose trade feeds name both accounts, from $100K.</p>
+      <p>Treat the liquidations as a minimum: Binance only publishes its largest per market each second, BULK only
+        what its liquidator handled, and Hyperliquid publishes none. They start at $10K on Binance, Bybit and Lighter
+        and at {{ liquidation_sizes[0][1] }} on BULK, RISEx and QFEX. Bybit's price is the bankruptcy price, not the
+        fill, and only Lighter, RISEx and BULK say whose position was closed.</p>
+      <p>Top accounts counts large trades only, so it isn't an account's whole volume.</p>
     </div>
   </details>
 </div>

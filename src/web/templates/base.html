@@ -5,6 +5,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}overseer{% endblock %}</title>
+  {# Before the stylesheet, so a saved palette never flashes the default. #}
+  <script>
+    if (localStorage.getItem('overseer.palette')) document.documentElement.dataset.palette = localStorage.getItem('overseer.palette');
+  </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
   <link rel="icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/svg+xml">
   <link rel="icon" href="{{ url_for('static', filename='img/favicon-32.png') }}" sizes="32x32" type="image/png">
@@ -130,7 +134,6 @@
         <span data-freshness-state>Checking</span>
       </span>
     {%- else %}
-      <time data-freshness-timestamp>Latest bar —</time>
       <span data-freshness-check>Checking screen refresh</span>
     {%- endif %}
   {% endcall %}
@@ -154,6 +157,9 @@
         <a href="{{ url_for('pages.about') }}" data-command="about"
            {% if request.endpoint == 'pages.about' %}aria-current="page"{% endif %}
            class="transition-colors hover:text-body">about</a>
+        <button type="button" data-palette-toggle aria-pressed="false"
+                title="Show gains in blue and losses in orange instead of green and red"
+                class="transition-colors hover:text-body">colour-blind mode<span aria-hidden="true"> · <span data-palette-state>off</span></span></button>
         <a href="https://www.tradingview.com/" target="_blank" rel="noopener"
            title="Charts: TradingView Lightweight Charts™, Copyright (c) TradingView, Inc."
            class="transition-colors hover:text-body">charts · TradingView</a>

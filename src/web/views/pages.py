@@ -100,13 +100,28 @@ def logout():
     return redirect(url_for("pages.login"))
 
 
+def _collected_series() -> list[tuple[str, str, str, str]]:
+    """(exchange, market type, symbol, interval) of every series the scheduler
+    collects, keyed as its bars are stored. Read from symbols.toml: finding them
+    in ohlcv scans a day of every market's bars."""
+    ohlcv_targets = load_targets(current_app.extensions["symbols_file"])[0]
+    return sorted({
+        (REGISTRY[t.venue].exchange.value, REGISTRY[t.venue].market_type_for(t.symbol).value,
+         t.symbol, t.interval.value)
+        for t in ohlcv_targets
+    })
+
+
 def _chart_series_with_assets() -> list[dict]:
-    """Every chart series with its canonical asset, so venue-native symbols
+    """Every collected series with its canonical asset, so venue-native symbols
     ("BTC/USDT", "BTC", "BTC-USD") group under one entry and the go-to
-    prompt's asset argument finds them; unmapped symbols keep their raw name."""
+    prompt's asset argument finds them."""
     registry = current_app.extensions["symbols"]
-    return [dict(s, asset=registry.asset_for(s["symbol"]) or s["symbol"])
-            for s in _store().chart_series()]
+    return [
+        {"exchange": exchange, "market_type": market_type, "symbol": symbol, "interval": interval,
+         "asset": registry.asset_for(symbol) or symbol}
+        for exchange, market_type, symbol, interval in _collected_series()
+    ]
 
 
 @bp.get("/")
@@ -155,10 +170,9 @@ def wallets():
         fills[row["symbol"]] += row["fills"]
     symbols = [{"symbol": symbol, "fills": count} for symbol, count in fills.most_common()]
     # Each wallet's fill history loads from /api/wallet-fills on the page's timer.
-    mix_rule = {"points": f"{maker_taker.SHIFT_POINTS:g}", "min_notional": maker_taker.MIN_HOUR_NOTIONAL,
-                "min_fills": maker_taker.MIN_HOUR_FILLS}
     return render_template("wallets.html", wallets=list(wallet_groups(tracked).values()),
-                           symbols=symbols, fill_days=FILL_HISTORY_DAYS, mix_rule=mix_rule)
+                           symbols=symbols, fill_days=FILL_HISTORY_DAYS,
+                           mix_points=f"{maker_taker.SHIFT_POINTS:g}")
 
 
 LIQUIDATION_SIZES = (10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000)
@@ -249,17 +263,10 @@ def depth():
 @bp.get("/health")
 @role_required("can_view_internal")
 def health():
-    # Every series the scheduler collects, keyed as its bars are stored, so a
-    # series that stopped long ago still shows (as stale) without the query
-    # reading all of history.
-    ohlcv_targets = load_targets(current_app.extensions["symbols_file"])[0]
-    series = sorted({
-        (REGISTRY[t.venue].exchange.value, REGISTRY[t.venue].market_type_for(t.symbol).value,
-         t.symbol, t.interval.value)
-        for t in ohlcv_targets
-    })
+    # Read from the configuration, so a series that stopped long ago still
+    # shows (as stale) without the query reading all of history.
     freshness = [dict(row, stale=row["last_ts"] is None or row["stale_factor"] > 3)
-                 for row in _store().freshness(series)]
+                 for row in _store().freshness(_collected_series())]
     lookup = current_app.extensions["country_lookup"]
     built = lookup.built()
     age = datetime.now(UTC) - built if built else None

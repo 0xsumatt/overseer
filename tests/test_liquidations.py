@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from decimal import Decimal as D
 from typing import Any
 
-import orjson
 import pytest
 
 from core.enums import Exchange, MarketType, Side
@@ -26,9 +26,9 @@ TS = datetime.fromtimestamp(T / 1000, tz=timezone.utc)
 
 
 def force_order(side: str, *, st: int = 1, symbol: str = "BTCUSDT") -> bytes:
-    return orjson.dumps({"e": "forceOrder", "E": T + 1005, "o": {
+    return json.dumps({"e": "forceOrder", "E": T + 1005, "o": {
         "s": symbol, "S": side, "o": "LIMIT", "f": "IOC", "q": "2", "p": "44000", "ap": "45000.5",
-        "X": "FILLED", "l": "0.5", "z": "2", "T": T, "ps": symbol, "st": st}})
+        "X": "FILLED", "l": "0.5", "z": "2", "T": T, "ps": symbol, "st": st}}).encode()
 
 
 def test_binance_order_side_is_the_opposite_of_the_liquidated_position() -> None:
@@ -44,19 +44,19 @@ def test_binance_order_side_is_the_opposite_of_the_liquidated_position() -> None
 def test_binance_skips_coin_margined_contracts_and_other_frames() -> None:
     stream = BinanceLiquidationStream()
     assert stream.parse(force_order("SELL", st=2, symbol="SUIUSD_PERP")) == ()
-    assert stream.parse(orjson.dumps({"result": None, "id": 1})) == ()
+    assert stream.parse(json.dumps({"result": None, "id": 1}).encode()) == ()
 
 
 def test_bybit_side_is_the_liquidated_position() -> None:
-    frame = orjson.dumps({"topic": "allLiquidation.STRKUSDT", "type": "snapshot", "ts": T, "data": [
+    frame = json.dumps({"topic": "allLiquidation.STRKUSDT", "type": "snapshot", "ts": T, "data": [
         {"T": T, "s": "STRKUSDT", "S": "Buy", "v": "211413.1", "p": "0.03890"},
         {"T": T + 5, "s": "STRKUSDT", "S": "Sell", "v": "10", "p": "0.04"},
-    ]})
+    ]}).encode()
     rows = BybitLiquidationStream().parse(frame)
     assert [(r.symbol, r.side, r.amount, r.price) for r in rows] == [
         ("STRK/USDT", "long", D("211413.1"), D("0.03890")), ("STRK/USDT", "short", D("10"), D("0.04"))]
     assert len({r.liquidation_id for r in rows}) == 2
-    assert BybitLiquidationStream().parse(orjson.dumps({"op": "pong", "success": True})) == ()
+    assert BybitLiquidationStream().parse(json.dumps({"op": "pong", "success": True}).encode()) == ()
 
 
 # One BULK liquidation as it arrived on 2026-12-18: the backstop's forced fill,
@@ -75,13 +75,13 @@ def bulk_fill(taker_bought: bool, taker: str, *, ms: int = ANT_MS, size: float =
 
 
 def bulk_trades(*fills: dict) -> bytes:
-    return orjson.dumps({"type": "trades", "data": {"trades": list(fills)}, "topic": "trades.ANT-USD"})
+    return json.dumps({"type": "trades", "data": {"trades": list(fills)}, "topic": "trades.ANT-USD"}).encode()
 
 
 def liquidator_event(amount: float, *, kind: str = "liquidator") -> bytes:
-    return orjson.dumps({"type": kind, "topic": "liquidator", "data": {
+    return json.dumps({"type": kind, "topic": "liquidator", "data": {
         "symbol": "ANT-USD", "operation": "offloadPosition", "requestedAmount": amount, "requestedPrice": 144.284,
-        "responseAmount": amount, "responsePrice": 145.16598524999998, "timestamp": ANT_NS}})
+        "responseAmount": amount, "responsePrice": 145.16598524999998, "timestamp": ANT_NS}}).encode()
 
 
 def test_bulk_names_the_liquidated_account_from_the_fill_on_the_liquidators_side() -> None:
@@ -116,7 +116,7 @@ def test_bulk_skips_unhandled_offloads_adl_and_control_messages() -> None:
     stream = BulkLiquidationStream()
     assert stream.parse(liquidator_event(0.0)) == []
     assert stream.parse(liquidator_event(1.0, kind="adlSummary")) == ()
-    assert stream.parse(orjson.dumps({"type": "subscriptionResponse", "topics": ["liquidator"]})) == ()
+    assert stream.parse(json.dumps({"type": "subscriptionResponse", "topics": ["liquidator"]}).encode()) == ()
 
 
 @pytest.mark.asyncio
@@ -124,10 +124,10 @@ async def test_bulk_subscribes_the_liquidator_and_every_open_markets_trades() ->
     def market(symbol: str, status: str = "TRADING") -> dict:
         return {"symbol": symbol, "baseAsset": symbol.split("-")[0], "quoteAsset": "USD", "status": status}
     stream = BulkLiquidationStream(http=FakeHTTP([market("BTC-USD"), market("ANT-USD"), market("OLD-USD", "CLOSED")]))
-    assert [orjson.loads(f) for f in stream.subscribe_frames()] == [
+    assert [json.loads(f) for f in stream.subscribe_frames()] == [
         {"method": "subscribe", "subscription": [{"type": "liquidator"}]}]
     await stream.discover()
-    assert orjson.loads(stream.subscribe_frames()[1]) == {"method": "subscribe", "subscription": [
+    assert json.loads(stream.subscribe_frames()[1]) == {"method": "subscribe", "subscription": [
         {"type": "trades", "symbol": "ANT-USD"}, {"type": "trades", "symbol": "BTC-USD"}]}
 
 
@@ -154,7 +154,7 @@ async def test_bybit_subscribes_every_listed_perp_ten_topics_a_frame() -> None:
 
     await stream.discover()
 
-    frames = [orjson.loads(f) for f in stream.subscribe_frames()]
+    frames = [json.loads(f) for f in stream.subscribe_frames()]
     assert [len(f["args"]) for f in frames] == [10, 10, 3]
     assert {t for f in frames for t in f["args"]} == {f"allLiquidation.C{i:02d}USDT" for i in range(23)}
 
@@ -196,8 +196,8 @@ QFEX_FILLS = [
 
 def qfex_trade(trade_id: str, time: str, size: str, price: str, *, side: str = "SELL",
                execution: str = "LIQUIDATION", symbol: str = "GOLD-USD") -> bytes:
-    return orjson.dumps({"sequence": 1, "type": "trade", "trade_id": trade_id, "time": f"2026-12-18T{time}Z",
-                         "symbol": symbol, "size": size, "price": price, "side": side, "execution_type": execution})
+    return json.dumps({"sequence": 1, "type": "trade", "trade_id": trade_id, "time": f"2026-12-18T{time}Z",
+                         "symbol": symbol, "size": size, "price": price, "side": side, "execution_type": execution}).encode()
 
 
 def test_qfex_merges_a_forced_orders_fills_when_the_next_trade_arrives() -> None:
@@ -215,22 +215,22 @@ def test_qfex_forced_orders_back_to_back_stay_apart_by_market_and_side() -> None
     stream = QfexLiquidationStream()
     assert stream.parse(qfex_trade("a", "10:00:00", "1", "3650")) == []
     [gold] = stream.parse(qfex_trade("b", "10:00:00", "2", "100", side="BUY", symbol="TLT-USD"))
-    [tlt] = stream.parse(orjson.dumps({"type": "trade", "execution_type": "NEW", "symbol": "TLT-USD"}))
+    [tlt] = stream.parse(json.dumps({"type": "trade", "execution_type": "NEW", "symbol": "TLT-USD"}).encode())
     assert (gold.symbol, gold.side, gold.amount) == ("GOLD-USD", "long", D("1"))
     assert (tlt.symbol, tlt.side, tlt.amount) == ("TLT-USD", "short", D("2"))
-    assert stream.parse(orjson.dumps({"type": "subscribed", "channels": ["trade"], "symbols": ["*"]})) == ()
+    assert stream.parse(json.dumps({"type": "subscribed", "channels": ["trade"], "symbols": ["*"]}).encode()) == ()
 
 
 def rise_fill(taker_order: str, fee_liquidation: str, *, maker_side: int = 1, size: str = "0.01",
               market: str = "59") -> bytes:
     """A RISEx trades update as printed on 2026-12-18 (ANT/USDC, a forced buy)."""
-    return orjson.dumps({"channel": "trades", "type": "update", "market_id": market, "data": {
+    return json.dumps({"channel": "trades", "type": "update", "market_id": market, "data": {
         "id": f"0xmaker-{taker_order}", "maker_order_id": "0xmaker", "taker_order_id": taker_order,
         "maker": "0x36dc0d99dcaee443cebaa5fb8c11877d157c26df",
         "taker": "0x6388C72443ca5a0375bb5da03242f5f7373df02b", "maker_side": maker_side,
         "price": "139.804", "size": size, "fee_maker": "-0.000069902", "fee_taker": "0.000419412",
         "fee_liquidation": fee_liquidation},
-        "tx_hash": "0x0e6c", "block_number": 29980999, "log_index": 38, "worker_timestamp": "1797586756266675990"})
+        "tx_hash": "0x0e6c", "block_number": 29980999, "log_index": 38, "worker_timestamp": "1797586756266675990"}).encode()
 
 
 @pytest.mark.asyncio

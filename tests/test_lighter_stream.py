@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-import orjson
 import pytest
 
 from core.enums import Exchange, MarketType, Side
@@ -92,17 +92,17 @@ async def test_discover_configured_keeps_only_listed_symbols() -> None:
 @pytest.mark.asyncio
 async def test_subscribe_frames_use_market_ids() -> None:
     stream = await discovered("BTC", "AAPL")
-    assert [orjson.loads(f) for f in stream.subscribe_frames()] == [
+    assert [json.loads(f) for f in stream.subscribe_frames()] == [
         {"type": "subscribe", "channel": "trade/1"},
         {"type": "subscribe", "channel": "trade/92"},
     ]
-    assert [orjson.loads(f) for f in stream.keepalive_frames()] == [{"type": "ping"}]
+    assert [json.loads(f) for f in stream.keepalive_frames()] == [{"type": "ping"}]
 
 
 @pytest.mark.asyncio
 async def test_parse_taker_side_accounts_and_liquidations() -> None:
     stream = await discovered(all_markets=True)
-    frame = orjson.dumps({
+    frame = json.dumps({
         "channel": "trade:0", "nonce": 30914766606, "type": "update/trade",
         "trades": [
             trade_row(43046888861, 0, maker_ask=False),
@@ -113,7 +113,7 @@ async def test_parse_taker_side_accounts_and_liquidations() -> None:
             trade_row(43046722038, 0, maker_ask=False, kind="liquidation",
                       price="1448.31", size="0.0236", ts=1796999407999),
         ],
-    })
+    }).encode()
 
     trades = stream.parse(frame)
 
@@ -137,7 +137,7 @@ async def test_parse_ignores_snapshot_and_control_messages() -> None:
     for message in (snapshot, {"type": "connected", "session_id": "x"}, {"type": "pong"},
                     {"error": {"code": 30003, "message": "Invalid Channel"}},
                     {"type": "shutdown", "close_in_ms": 7350}):
-        assert stream.parse(orjson.dumps(message)) == ()
+        assert stream.parse(json.dumps(message).encode()) == ()
 
 
 def test_account_ref_is_an_account_index() -> None:

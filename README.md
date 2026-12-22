@@ -107,7 +107,8 @@ deployment step 7): everyone else, including every visitor while the country
 database is missing, sees plain headers. An unknown exchange id or a link that
 is not https stops the web app at startup. The public About page (`/about`,
 linked from the footer, the funding note and the go-to prompt) says what the
-site is, where its data comes from and that it is not advice, lists the same
+site is, where its data comes from, how often each kind is collected (typed in
+`about.html`, so change it with the schedules) and that it is not advice, lists the same
 links under the same rule, and states that they are not available to UK
 residents, whether or not this visit gets them.
 Set `orderbook = true` on a venue to retain one best-bid/ask snapshot per
@@ -221,9 +222,11 @@ like the other public analytics. The table lists markets that reported within
 the last day; the 24h open-interest change compares with the newest snapshot
 from the hour before the 24-hour mark, and is unknown without one. Both bounds
 keep its query to the newest data rather than every snapshot ever stored. For
-the same reason the dashboard and Basis pickers list series with a bar in the
-last day, and the Wallets page's asset list and fill history count the last
-seven days of fills, its longest chart window. The funding history shows every
+the same reason the Wallets page's asset list and fill history count the last
+seven days of fills, its longest chart window, and the dashboard and Basis
+pickers list every series `symbols.toml` collects without reading the database
+(finding them there took about 0.9 s a page load), so a market that has no bars
+yet is offered too. The funding history shows every
 venue for the whole window, up to 30 days. Open-interest bars finer than a
 window allows are not offered (5-minute bars over 30 days would be 8,640 a
 venue); the API widens any finer request to keep each venue to about 2,880 bars.
@@ -840,8 +843,8 @@ estimates and are remembered in the browser. Changing any setting recalculates;
 the status bar (**Order books**) shows when the last calculation captured its
 quotes and how many venues it ranked, with **[refresh]** to recalculate on fresh
 books;
-the winning row is tinted and marked **best** beside the venue name. Column
-definitions and caveats live under **How this works**.
+the winning row is tinted and marked **best** beside the venue name. Caveats the
+table can't show live under **How this works**.
 
 At the same leverage every venue asks for the same margin (size ÷ leverage), so
 margin alone cannot make one venue cheaper. The calculator compares venues at
@@ -1091,8 +1094,9 @@ the counts. Both responses carry the window's totals in `sides` (`buy`/`sell`
 and `long`/`short`, each a count and notional), summed in the database over
 every row in the window, not just the rows listed.
 
-The other refreshes on both pages skip the 30-second response cache, so each
-open page runs its own reads. On a week of synthetic data locally (2.5M fills,
+The live fills skip the shared response cache (see
+[UI development](#ui-development)), so each open page runs that read every 15
+seconds; the rest are shared. On a week of synthetic data locally (2.5M fills,
 175k large trades) the maker/taker day took about 0.3 s and the feed under
 0.1 s; the 7-day fill read (about 0.4 s) and the ranking (0.6 s over 7 days)
 run at most once an hour per web worker and query, so loading either page reads
@@ -1149,10 +1153,18 @@ Mock values and freshness/job states are generated, not observations of live
 markets. Leave `OVERSEER_MOCK` unset for a database-backed deployment.
 
 Styles compile from `src/web/static/css/assets.css`, which imports `fonts.css`
-(self-hosted IBM Plex Mono and Plex Sans), `base.css` (element defaults and the
-colour tokens published as CSS variables), `components.css` (shared components)
-and one partial per page under `css/pages/`. Rebuild `app.css` with
-`npm run css` after template, JavaScript-class or style changes.
+(self-hosted IBM Plex Mono and Plex Sans), `base.css` (the palette and element
+defaults), `components.css` (shared components) and one partial per page under
+`css/pages/`. Rebuild `app.css` with `npm run css` after template,
+JavaScript-class or style changes.
+
+The 14 colours are CSS variables in `base.css`, written as `r g b` channels;
+`tailwind.config.js` maps each to its utilities and `CHART_THEME` in `venues.js`
+hands them to the charts, so changing a variable recolours everything. The
+footer's **colour-blind mode** does that: it sets `data-palette="blue-orange"` on
+`<html>`, showing gains in blue and losses in orange, and remembers the choice in
+`localStorage`. Pages with charts reload to redraw them; the others change in
+place, so Positions keeps its unsaved tokens. Venue colours stay as they are.
 
 Every page has the same frame: navigation, a one-line status bar saying how
 current the page's data is (`status_bar` macro), then the `page_header`,
@@ -1184,8 +1196,10 @@ shared by Execution and Margin (`.venue-heading`, `.venue-meta`), notices,
 empty states, skeletons, scroll boxes that fade when more rows remain
 (`.scroll-fade` with `Overseer.scrollFade`), disclosures, tooltips and
 popovers. Mono carries data, labels, controls and system messages; sans is
-reserved for titles and prose, and explanations live in each page's **How this
-works** rather than the main view. Page JavaScript lives in `static/js/`, one
+reserved for titles and prose. A page's **How this works** holds only what the
+page can't show itself: venue limits, exclusions and measures whose names don't
+explain them. Anything a label, subtitle or tooltip already says stays out, so
+Basis has none. Page JavaScript lives in `static/js/`, one
 file per page, with any server values passed in a JSON config script.
 
 Every displayed number, amount, time and age goes through `static/js/format.js`
@@ -1218,8 +1232,9 @@ neutral. Visible text avoids characters the bundled Plex subsets lack (Δ, Σ, �
 ≈, →), which would otherwise render in a fallback font.
 
 On the market pages the status bar is the market feed: it leads with the age
-of the newest ingested bar, its UTC timestamp, and an explicit Fresh / Delayed /
-Stale state. It measures pipeline freshness across all markets, not every
+of the newest ingested bar and an explicit Fresh / Delayed / Stale state. The
+bar's exact UTC time is in the tooltip, not beside the age, where it nearly
+repeated the header's clock. It measures pipeline freshness across all markets, not every
 displayed chart or funding rate. Age advances between checks; existing
 thresholds remain 2 minutes for fresh and 5 minutes before stale.
 Screen-refresh activity is labelled separately and never replaces the data age.
@@ -1235,6 +1250,14 @@ also refresh on their own when settings change or on a timer); the login page
 has none. On phones the bar keeps its label, value, state and [refresh] on one
 line by dropping secondary words such as "8/8 captured" (`.status-bar-wide`),
 which screen readers still hear; warnings and errors always show.
+
+How new an answer must be is one option, `refresh`, on `Overseer.requestJSON`
+(`reliability.js`). A changed filter may reuse the browser's own copy. Page
+loads and scheduled refreshes (`Overseer.poll`) use `'server'`: the server
+answers from the response cache every visitor shares, at most 30 seconds old (an
+hour for the account ranking), so database reads do not grow with the number of
+open pages. `'database'` sends `no-cache` and reads storage: **[retry]**, the
+feed age in the status bar and the live fills.
 
 Navigation keeps Charts, Basis, and Funding as primary pages. Tools opens a
 disclosure containing Trade flow, Large trades, Tracked wallets, Positions,
@@ -1296,14 +1319,19 @@ Price charts use 1-minute bars up to 48h. A week of them is 10,080, twice the
 5,000 a chart loads, so the 7d window merges them into 5-minute bars that cover
 the whole week. `/api/candles` merges any window longer than its `limit` into the
 smallest bar (5m, 15m, 1h, 4h, 1d) that fits, and a CSV export's filename names
-that bar. The Basis page's 7d window loads every minute of the week.
+that bar. With `since` (Unix seconds) it returns only the bars from that time
+on, merged bars whole. An open price chart refreshes this way each minute: it
+asks from five bars back, since venues still revise the newest, and loads the
+whole window again every 15 minutes so bars backfilled after an outage appear.
+The spread chart's `/api/orderbook-spreads` sends each point's time and spread
+only. The Basis page's 7d window loads every minute of the week.
 `/api/realised-volatility` reads completed 1-minute candles plus the warm-up
 history and computes `100 * sqrt(sum(log(close / previous_close)^2))`, without
 annualisation. Plot points are sampled every 1/5/15 minutes for 24h/48h/7d views,
 but every calculation still uses the underlying 1-minute returns.
 
-The page's **How this works** disclosure explains the candles-or-lines view
-and holds the volatility formula and missing-data explanation. On narrow
+The page's **How this works** disclosure holds the volatility formula and what
+its coverage figure and gaps mean. On narrow
 screens, all metric labels fit their selector while retaining 44px touch
 targets.
 
@@ -1398,7 +1426,12 @@ Gunicorn listens only on `127.0.0.1:8000`.
    ```
 
    Nginx serves `/static/` directly and proxies every other request to
-   Gunicorn. Port 8000 stays private; only ports 80 and 443 belong in the
+   Gunicorn. It speaks HTTP/2 (`http2` on the `listen` lines; Certbot's own
+   lines lack it), so a page's requests share one connection instead of
+   queueing six at a time. Update nginx before turning that on: its HTTP/2
+   memory bugs (CVE-2026-123007, CVE-2026-123633) are fixed from Ubuntu 22.04's
+   `1.18.0-6ubuntu14.23`, and `dpkg-query -W nginx` shows what is installed.
+   Port 8000 stays private; only ports 80 and 443 belong in the
    public firewall. It gzips JSON, CSS, JavaScript and SVG (`/api/funding`
    shrinks from 86 KB to 11 KB) and lets browsers keep versioned static files
    (`?v=…`) for a year and unversioned ones for an hour. Every static URL a

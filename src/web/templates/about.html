@@ -7,16 +7,33 @@
 <div class="about">
   <section class="about-section" aria-labelledby="about-what">
     <h2 id="about-what" class="section-label">What it is</h2>
-    <p>Overseer is a market-data dashboard primarily for perpetual futures although spot markets are added occasionally. It collects funding rates, prices, trades,
-      liquidations and order books from centralised and on-chain venues and lays them side by side, so carry, cost
-      and flow can be compared across venues in one place no account required.</p>
+    <p>Overseer is a market-data dashboard primarily for perpetual futures, although spot markets are added
+      occasionally. It collects funding rates, prices, trades, liquidations and order books from centralised and
+      on-chain venues and lays them side by side, so carry, cost and flow can be compared across venues in one
+      place, no account required.</p>
   </section>
 
   <section class="about-section" aria-labelledby="about-data">
     <h2 id="about-data" class="section-label">Data</h2>
-    <p>Everything comes from each venue's public market data (on chain data coming soon) and is shown as collected, with times in UTC. It can be
-      delayed, incomplete or wrong, so check on the venue before you trade.</p>
+    <p>Everything comes from each venue's public market data (on-chain data coming soon) and is shown as
+      collected, with times in UTC. It can be delayed, incomplete or wrong, so check on the venue before you
+      trade.</p>
     <p>Nothing here is investment advice or a recommendation to trade.</p>
+    {# Typed by hand: update with the schedules in scheduler/targets.py, main.py and jobs.py. #}
+    <div class="table-card mt-3">
+      <table class="data-table">
+        <caption class="sr-only">How often each kind of data is collected</caption>
+        <thead><tr><th scope="col">Data</th><th scope="col">Collected</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Trades and liquidations</th><td>Live</td></tr>
+          <tr><th scope="row">Prices and spreads</th><td>Every minute</td></tr>
+          <tr><th scope="row">Funding rates, open interest, order-book depth, wallet positions</th><td>Every 5 minutes</td></tr>
+          <tr><th scope="row">Settled funding</th><td>Every hour</td></tr>
+          <tr><th scope="row">Venue volume</th><td>Once a day</td></tr>
+          <tr><th scope="row">Execution and Margin</th><td>Live, on each refresh</td></tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 
   {% if referrals_configured %}

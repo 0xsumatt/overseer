@@ -136,7 +136,14 @@ function saveSelectedExchanges(exchanges) {
   dashboardFilters.setList(SHARED_EXCHANGES_KEY, exchanges);
 }
 
-async function fetchCandles(series, hours, { forceRefresh = false } = {}) {
+// A scheduled refresh extends the candles already held instead of loading the
+// window again: it asks from CANDLE_OVERLAP bars back, since venues still revise
+// the newest ones. Every CANDLE_RELOAD_MS the whole window loads again, so bars
+// backfilled after an outage appear.
+const CANDLE_OVERLAP = 5;
+const CANDLE_RELOAD_MS = 15 * 60_000;
+
+async function fetchCandles(series, hours, { held = null, refresh = null } = {}) {
   const qs = new URLSearchParams({
     exchange: series.exchange,
     market_type: series.market_type,
@@ -145,10 +152,15 @@ async function fetchCandles(series, hours, { forceRefresh = false } = {}) {
     hours,
     limit: 5000,
   });
-  return Overseer.requestJSON(`/api/candles?${qs}`, { forceRefresh });
+  if (held?.length) qs.set('since', (held.at(-CANDLE_OVERLAP) ?? held[0]).time);
+  const rows = await Overseer.requestJSON(`/api/candles?${qs}`, { refresh });
+  if (!held?.length) return rows;
+  const windowStart = Date.now() / 1000 - hours * 3600;
+  const firstNew = rows[0]?.time ?? Infinity;
+  return [...held.filter(row => row.time >= windowStart && row.time < firstNew), ...rows];
 }
 
-async function fetchVolatility(series, hours, windowHours, { forceRefresh = false } = {}) {
+async function fetchVolatility(series, hours, windowHours, { refresh = null } = {}) {
   const qs = new URLSearchParams({
     exchange: series.exchange,
     market_type: series.market_type,
@@ -156,12 +168,12 @@ async function fetchVolatility(series, hours, windowHours, { forceRefresh = fals
     hours,
     window_hours: windowHours,
   });
-  return Overseer.requestJSON(`/api/realised-volatility?${qs}`, { forceRefresh });
+  return Overseer.requestJSON(`/api/realised-volatility?${qs}`, { refresh });
 }
 
-async function fetchSpreads(asset, hours, { forceRefresh = false } = {}) {
+async function fetchSpreads(asset, hours, { refresh = null } = {}) {
   const qs = new URLSearchParams({ asset, market, hours });
-  return Overseer.requestJSON(`/api/orderbook-spreads?${qs}`, { forceRefresh });
+  return Overseer.requestJSON(`/api/orderbook-spreads?${qs}`, { refresh });
 }
 
 class MarketChartCard {
@@ -200,7 +212,9 @@ class MarketChartCard {
     this.emptyHint.className = 'empty-state-hint';
     this.empty.append(this.emptyTitle, this.emptyHint);
     root.querySelector('[data-chart-canvas]').append(this.empty);
-    this.retry?.addEventListener('click', () => this.load());
+    // Which window this.data's candles cover, and when it last loaded whole.
+    this.candles = { key: null, loadedAt: 0 };
+    this.retry?.addEventListener('click', () => this.load({ refresh: 'database' }));
   }
 
   setStatus(message, { retry = false, busy = false } = {}) {
@@ -253,7 +267,7 @@ class MarketChartCard {
     this.handles = [];
   }
 
-  async load({ forceRefresh = false } = {}) {
+  async load({ refresh = null } = {}) {
     const version = ++this.loadVersion;
     const requestedMetric = chartMetric;
     const requestedWindow = volatilityHours;
@@ -263,7 +277,7 @@ class MarketChartCard {
 
     if (requestedMetric === 'spread') {
       try {
-        const payload = await fetchSpreads(this.asset, hours, { forceRefresh });
+        const payload = await fetchSpreads(this.asset, hours, { refresh });
         if (version !== this.loadVersion) return;
         payload.series.forEach(series => {
           discoveredExchanges[payload.market].add(series.exchange);
@@ -292,7 +306,7 @@ class MarketChartCard {
         this.render();
         this.setStatus('Load failed', { retry: true });
         if (dashboardView === 'overview') {
-          dashboardState.error('Spread series', () => this.load());
+          dashboardState.error('Spread series', options => this.load(options));
         }
       }
       return;
@@ -315,12 +329,17 @@ class MarketChartCard {
       this.setStatus(`No ${market} series`);
       return;
     }
+    const key = `${market} ${this.asset} ${hours}`;
+    const extend = refresh === 'server' && !isVolatility && this.metric === 'price'
+      && this.candles.key === key && Date.now() - this.candles.loadedAt < CANDLE_RELOAD_MS;
+    const candles = extend ? this.candles : { key, loadedAt: Date.now() };
     const results = await Promise.allSettled(
       venues.map(venue => isVolatility
-        ? fetchVolatility(byVenue[venue], hours, requestedWindow, { forceRefresh })
-        : fetchCandles(byVenue[venue], hours, { forceRefresh }))
+        ? fetchVolatility(byVenue[venue], hours, requestedWindow, { refresh })
+        : fetchCandles(byVenue[venue], hours, { held: extend ? this.data[venue] : null, refresh }))
     );
     if (version !== this.loadVersion) return;
+    this.candles = candles;
     this.metric = requestedMetric;
     this.volatilityWindow = requestedWindow;
     this.volatilityCloses = {};
@@ -348,7 +367,8 @@ class MarketChartCard {
     } else if (failures === results.length) {
       this.setStatus('Load failed', { retry: true });
       if (dashboardView === 'overview') {
-        dashboardState.error(isVolatility ? 'Realised volatility' : 'Price series', () => this.load());
+        dashboardState.error(isVolatility ? 'Realised volatility' : 'Price series',
+          options => this.load(options));
       }
     } else {
       this.setStatus(isVolatility ? 'No complete windows' : 'No bars in window');
@@ -702,15 +722,15 @@ function syncMultiCards() {
   refreshPanels();
 }
 
-async function loadActiveCharts({ forceRefresh = false } = {}) {
+async function loadActiveCharts({ refresh = null } = {}) {
   if (dashboardView === 'overview') {
     overviewCard.asset = document.getElementById('token').value;
-    await overviewCard.load({ forceRefresh });
+    await overviewCard.load({ refresh });
     return;
   }
   syncMultiCards();
   await Promise.all(
-    [...multiCards.values()].map(card => card.load({ forceRefresh })),
+    [...multiCards.values()].map(card => card.load({ refresh })),
   );
 }
 
@@ -1025,7 +1045,7 @@ function renderVolumeOiRatio(payload) {
     : 'No volume to open interest ratio history is available.';
 }
 
-async function loadVolumeOiRatio({ forceRefresh = false } = {}) {
+async function loadVolumeOiRatio({ refresh = null } = {}) {
   if (dashboardView !== 'overview') return;
   const requestId = ++volumeOiRequest;
   const status = document.getElementById('volume-oi-status');
@@ -1034,7 +1054,7 @@ async function loadVolumeOiRatio({ forceRefresh = false } = {}) {
   try {
     const payload = await Overseer.requestJSON(
       `/api/volume-oi-ratio?${new URLSearchParams({ hours })}`,
-      { forceRefresh },
+      { refresh },
     );
     if (requestId !== volumeOiRequest) return;
     renderVolumeOiRatio(payload);
@@ -1052,11 +1072,9 @@ async function loadVolumeOiRatio({ forceRefresh = false } = {}) {
   }
 }
 
-
-async function loadOverview({ forceRefresh = false } = {}) {
-  if (dashboardView !== 'overview') return;
+async function loadVenueVolume({ refresh = null } = {}) {
   try {
-    const vv = await Overseer.requestJSON('/api/venue-volume', { forceRefresh });
+    const vv = await Overseer.requestJSON('/api/venue-volume', { refresh });
     const latest = vv.latest.sort((a, b) => b.total - a.total);
     const max = latest[0]?.total || 0;
     const cexTotal = latest.filter(v => ['binance','bybit'].includes(v.exchange))
@@ -1070,11 +1088,13 @@ async function loadOverview({ forceRefresh = false } = {}) {
            <p class="empty-state-hint">Daily totals arrive after 00:37 UTC.</p></div>`;
     dashboardState.ready('venue-volume');
   } catch (error) {
-    dashboardState.error('Venue-volume summary', loadOverview, 'venue-volume');
+    dashboardState.error('Venue-volume summary', loadVenueVolume, 'venue-volume');
   }
+}
 
+async function loadOpenInterest({ refresh = null } = {}) {
   try {
-    const fu = await Overseer.requestJSON('/api/funding', { forceRefresh });
+    const fu = await Overseer.requestJSON('/api/funding', { refresh });
     const oi = Object.entries(fu).map(([coin, rows]) => [coin,
         rows.reduce((s, r) => s + (r.oi_notional || 0), 0)])
       .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
@@ -1084,18 +1104,20 @@ async function loadOverview({ forceRefresh = false } = {}) {
       : `<div class="empty-state"><p class="empty-state-title">No open interest yet</p>
            <p class="empty-state-hint">Perp venues have not reported open interest.</p></div>`;
     dashboardState.ready('open-interest');
-
   } catch (error) {
-    dashboardState.error('Open-interest summary', loadOverview, 'open-interest');
+    dashboardState.error('Open-interest summary', loadOpenInterest, 'open-interest');
   }
+}
 
-  await loadVolumeOiRatio({ forceRefresh });
+async function loadOverview(options) {
+  if (dashboardView !== 'overview') return;
+  await Promise.all([loadVenueVolume(options), loadOpenInterest(options), loadVolumeOiRatio(options)]);
 }
 
 Overseer.poll(loadOverview, 300);
 
 // ---- basis snapshot: same-venue spot/perp pairs, latest bar -----------------
-async function loadBasis({ forceRefresh = false } = {}) {
+async function loadBasis({ refresh = null } = {}) {
   if (dashboardView !== 'overview') return;
   const pairs = [];
   for (const s of SERIES.filter(x => x.market_type === 'spot')) {
@@ -1107,7 +1129,7 @@ async function loadBasis({ forceRefresh = false } = {}) {
     const results = await Promise.all(shown.map(async p => {
       const qs = new URLSearchParams({ spot_exchange: p.exchange, spot_symbol: p.symbol,
         perp_exchange: p.exchange, perp_symbol: p.symbol, interval: '1m', limit: 1 });
-      const d = await Overseer.requestJSON(`/api/basis?${qs}`, { forceRefresh });
+      const d = await Overseer.requestJSON(`/api/basis?${qs}`, { refresh });
       return d.length ? { symbol: p.symbol, bps: d[d.length-1].basis_pct * 100 } : null;
     }));
     const rows = results.filter(Boolean).sort((a, b) => Math.abs(b.bps) - Math.abs(a.bps));

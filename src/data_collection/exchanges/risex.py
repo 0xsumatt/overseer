@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import ClassVar
 
-import orjson
 from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
@@ -15,6 +15,7 @@ from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBoo
 from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
+from data_collection.ws import json_frame
 
 log = logging.getLogger("overseer.rise")
 
@@ -35,7 +36,7 @@ def _from_ns(ns: int | str) -> datetime:
     return datetime.fromtimestamp(int(ns) / _NS, tz=timezone.utc)
 
 
-_SUBSCRIBE_ESTIMATES = orjson.dumps(
+_SUBSCRIBE_ESTIMATES = json_frame(
     {"method": "subscribe", "params": {"channel": "expected_funding_rate", "market_ids": []}}
 )
 
@@ -52,7 +53,7 @@ class _EstimateListener(WSListener):
     def on_ws_frame(self, transport: WSTransport, frame: WSFrame) -> None:
         if frame.msg_type != WSMsgType.TEXT or self.done.done():
             return
-        message = orjson.loads(frame.get_payload_as_bytes())
+        message = json.loads(frame.get_payload_as_bytes())
         if message.get("channel") == "expected_funding_rate" and message.get("type") == "update":
             self.done.set_result({str(row["market_id"]): row for row in message.get("data") or []})
 

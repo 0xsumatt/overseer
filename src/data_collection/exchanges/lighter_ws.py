@@ -1,11 +1,10 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import ClassVar
-
-import orjson
 
 from core.enums import Exchange, MarketType, Side
 from core.models import Trade
@@ -13,8 +12,9 @@ from data_collection.base import Capability
 from data_collection.exchanges.lighter import LighterScraper
 from data_collection.http import HttpClient
 from data_collection.streams import BaseExchangeStream
+from data_collection.ws import json_frame
 
-_PING = orjson.dumps({"type": "ping"})
+_PING = json_frame({"type": "ping"})
 
 
 class LighterTradesStream(BaseExchangeStream):
@@ -76,7 +76,7 @@ class LighterTradesStream(BaseExchangeStream):
 
     def subscribe_frames(self) -> Sequence[bytes]:
         return [
-            orjson.dumps({"type": "subscribe", "channel": f"trade/{self._ids[symbol]}"})
+            json_frame({"type": "subscribe", "channel": f"trade/{self._ids[symbol]}"})
             for symbol in self.markets
             if symbol in self._ids
         ]
@@ -85,7 +85,7 @@ class LighterTradesStream(BaseExchangeStream):
         return [_PING]
 
     def parse(self, payload: bytes) -> Sequence[Trade]:
-        message = orjson.loads(payload)
+        message = json.loads(payload)
         if message.get("type") != "update/trade":
             return ()
         out: dict[str, Trade] = {}

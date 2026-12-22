@@ -78,7 +78,7 @@
     }
   }
 
-  async function load({ forceRefresh = false } = {}) {
+  async function load({ refresh = null } = {}) {
     const request = ++basisRequest;
     const [se, ss] = document.getElementById('spot').value.split('|');
     const [pe, ps] = document.getElementById('perp').value.split('|');
@@ -95,8 +95,8 @@
     basisState.loading('Loading basis and funding history');
     try {
       const [data, fdata] = await Promise.all([
-        Overseer.requestJSON(`/api/basis?${qs}`, { forceRefresh }),
-        Overseer.requestJSON(`/api/funding-history?${fqs}`, { forceRefresh }),
+        Overseer.requestJSON(`/api/basis?${qs}`, { refresh }),
+        Overseer.requestJSON(`/api/funding-history?${fqs}`, { refresh }),
       ]);
       if (request !== basisRequest) return;
       basisRows = data;

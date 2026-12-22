@@ -46,11 +46,18 @@ def candles():
         return jsonify(error=f"missing query param: {missing}"), 400
     limit = int_arg("limit", 1000, 1, 5000)
     hours = float_arg("hours", 48, 1, None)
-    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=hours)
     try:
         bucket = _candle_bucket(interval, hours, limit)
     except ValueError:
         return jsonify(error="interval must be a number of minutes, hours or days, e.g. 1m"), 400
+    # Only the window's end, for a chart that already holds the rest. Merged
+    # bars start on multiples of their length, so the first one stays whole.
+    newer = int_arg("since", None, 0, int(now.timestamp()))
+    if newer is not None:
+        newer -= newer % bucket[0] if bucket else 0
+        since = max(since, datetime.fromtimestamp(newer, timezone.utc))
 
     rows = _store().candles(exchange, market_type, symbol, interval, since=since, limit=limit,
                             bucket_seconds=bucket[0] if bucket else None)
@@ -124,12 +131,7 @@ def orderbook_spreads():
         key = (row["exchange"], row["symbol"])
         grouped.setdefault(key, []).append({
             "time": int(row["ts"].timestamp()),
-            "spread_bps": float(row["spread_bps"]),
-            "midpoint": float(row["midpoint"]),
-            "bid_price": float(row["bid_price"]),
-            "ask_price": float(row["ask_price"]),
-            "bid_size": float(row["bid_size"]),
-            "ask_size": float(row["ask_size"]),
+            "spread_bps": round(float(row["spread_bps"]), 4),
         })
     return jsonify({
         "asset": asset,

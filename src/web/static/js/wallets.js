@@ -19,9 +19,9 @@ const fillRow = r => `
   </tr>`;
 
 let fillsAsOf = 0;   // the snapshot on screen; another worker's can be older
-async function loadFills({ forceRefresh = false } = {}) {
+async function loadFills({ refresh = null } = {}) {
   try {
-    const data = await Overseer.requestJSON('/api/wallet-fills', { forceRefresh });
+    const data = await Overseer.requestJSON('/api/wallet-fills', { refresh });
     if (data.as_of >= fillsAsOf) {
       fillsAsOf = data.as_of;
       document.getElementById('fills-scope').textContent =
@@ -105,9 +105,9 @@ if (positionsBody) {
       ? `Open perps · ${POSITION_ROWS} of ${Fmt.number(rows.length, 0)} shown` : 'Open perps · a snapshot every 5 minutes';
   };
 
-  const loadPositions = async ({ forceRefresh = false } = {}) => {
+  const loadPositions = async ({ refresh = null } = {}) => {
     try {
-      positionsData = await Overseer.requestJSON('/api/wallet-positions', { forceRefresh });
+      positionsData = await Overseer.requestJSON('/api/wallet-positions', { refresh });
       document.getElementById('positions-cards').innerHTML = positionsData.wallets.map(positionCard).join('');
       renderPositions();
       walletState.ready('positions');
@@ -157,13 +157,13 @@ if (feedBody) {
     </tr>`;
   };
 
-  const loadFeed = async ({ forceRefresh = false } = {}) => {
+  const loadFeed = async ({ refresh = null } = {}) => {
     const request = ++feedRequest;
     const wallet = document.getElementById('feed-wallet').value;
     const query = new URLSearchParams({ min_usd: document.getElementById('feed-min').value, limit: 100 });
     if (wallet) query.set('wallet', wallet);
     try {
-      const data = await Overseer.requestJSON(`/api/wallet-feed?${query}`, { forceRefresh });
+      const data = await Overseer.requestJSON(`/api/wallet-feed?${query}`, { refresh });
       if (request !== feedRequest) return;
       const hint = data.min_usd > 0 ? ' Choose a smaller minimum size.' : '';
       feedBody.innerHTML = data.fills.length
@@ -192,7 +192,8 @@ if (feedBody) {
       loadFeed();
     });
   }
-  Overseer.poll(loadFeed, 15);
+  // The one live list: shared-cache answers could trail it by two refreshes.
+  Overseer.poll(loadFeed, 15, { refresh: 'database' });
 }
 
 // Go-to prompt (`wallets btc`): save the asset as if picked in #wsym, before
@@ -238,7 +239,7 @@ const FLOW_FORMAT = { type: 'custom', minMove: 0.01, formatter: v => Fmt.number(
 let handles = [];
 let walletRequest = 0;
 
-async function loadWallets({ forceRefresh = false } = {}) {
+async function loadWallets({ refresh = null } = {}) {
   const request = ++walletRequest;
   const symbol = document.getElementById('wsym').value;
   const hours = document.getElementById('whours').value;
@@ -254,9 +255,9 @@ async function loadWallets({ forceRefresh = false } = {}) {
     const [flows, candles] = await Promise.all([
       Overseer.requestJSON(
         `/api/${positions ? 'wallet-position-history' : 'wallet-flows'}?${new URLSearchParams({ symbol, hours })}`,
-        { forceRefresh },
+        { refresh },
       ),
-      Overseer.requestJSON(`/api/candles?${pxQs}`, { forceRefresh }),
+      Overseer.requestJSON(`/api/candles?${pxQs}`, { refresh }),
     ]);
     if (request !== walletRequest) return;
     document.getElementById('wchart-name').textContent = positions ? 'Position vs price' : 'Net flow vs price';
@@ -357,9 +358,9 @@ function meter(w) {
   </div>`;
 }
 
-async function loadShare({ forceRefresh = false } = {}) {
+async function loadShare({ refresh = null } = {}) {
   try {
-    const rows = await Overseer.requestJSON('/api/wallet-share', { forceRefresh });
+    const rows = await Overseer.requestJSON('/api/wallet-share', { refresh });
     // Colour and line style per label, as on the chart lines, so a wallet
     // looks the same everywhere on this page.
     const host = document.getElementById('wshare');
@@ -424,9 +425,9 @@ function mixCard(w, rule) {
   </div>`;
 }
 
-async function loadMix({ forceRefresh = false } = {}) {
+async function loadMix({ refresh = null } = {}) {
   try {
-    const data = await Overseer.requestJSON('/api/wallet-maker-taker', { forceRefresh });
+    const data = await Overseer.requestJSON('/api/wallet-maker-taker', { refresh });
     document.getElementById('mix-cards').innerHTML = data.wallets.map(w => mixCard(w, data)).join('');
     mixHandles.forEach(h => mixChart.removeSeries(h));
     mixHandles = [];

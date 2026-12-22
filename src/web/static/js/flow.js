@@ -55,7 +55,7 @@ const activeVenues = () => presentVenues().filter(v => !hidden.has(v));
 const syncFilters = Overseer.filtersFold(document.getElementById('flow-filters'),
   () => `${document.getElementById('asset').value} · ${windowLabel()} · ${activeVenues().length} venues`);
 
-async function load({ forceRefresh = false } = {}) {
+async function load({ refresh = null } = {}) {
   const request = ++flowRequest;
   const asset = document.getElementById('asset').value;
   const hours = document.getElementById('hours').value;
@@ -63,7 +63,7 @@ async function load({ forceRefresh = false } = {}) {
   try {
     const next = await Overseer.requestJSON(
       `/api/trade-flow?asset=${encodeURIComponent(asset)}&hours=${hours}`,
-      { forceRefresh },
+      { refresh },
     );
     if (request !== flowRequest) return;
     data = next;

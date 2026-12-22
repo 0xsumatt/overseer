@@ -5,6 +5,9 @@
   .about-section p a {
     @apply text-body underline decoration-line-strong underline-offset-4 transition-colors hover:text-phosphor;
   }
+  .about-section .data-table { @apply font-sans; }
+  .about-section .data-table tbody th { @apply text-body; }
+  .about-section .data-table tbody td { @apply text-dim; }
   .referral-list { @apply mt-3 grid gap-2 sm:grid-cols-2; }
   .referral-link {
     @apply flex items-center justify-between gap-3 rounded border border-line-soft bg-panel px-3 py-2

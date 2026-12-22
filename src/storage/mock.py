@@ -445,28 +445,21 @@ class MockStorage:
                     continue
                 yield venue, exchange, mt, pat.format(a=asset), asset, base, fh
 
-    def chart_series(self) -> list[Row]:
-        out = [
-            {"exchange": exchange, "market_type": mt, "symbol": symbol, "interval": "1m"}
-            for _, exchange, mt, symbol, _a, _b, _f in self._series()
-        ]
-        out.sort(key=lambda r: (r["exchange"], r["market_type"], r["symbol"]))
-        return out
-
     def candles(self, exchange, market_type, symbol, interval,
                 since=None, until=None, limit: int = 1000,
                 bucket_seconds: int | None = None) -> list[Row]:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         until = min(until or now, now)
         since = since or (until - timedelta(minutes=limit))
-        minutes = max(2, int((until - since).total_seconds() // 60))
+        end_i = int(until.timestamp() // 60)
+        # Every minute from the first bar at or after `since`, as the query reads them.
+        minutes = max(2, end_i - math.ceil(since.timestamp() / 60) + 1)
         # Merged windows need every minute in them; raw ones only the newest `limit`.
         n = minutes if bucket_seconds else min(limit, minutes)
         base = next((b for *_x, sym, _a, b, _f in
                      ((v, e, m, s, a, bb, f) for v, e, m, s, a, bb, f in self._series())
                      if sym == symbol), 100.0)
         seed = f"{exchange}:{market_type}:{symbol}"
-        end_i = int(until.timestamp() // 60)
         rows: list[Row] = []
         for k in range(n):
             i = end_i - (n - 1 - k)
@@ -500,7 +493,7 @@ class MockStorage:
         step = bucket_minutes * 60
         count = max(2, int((now - since).total_seconds() // step))
         out: list[Row] = []
-        for _, exchange, mt, symbol, _asset, base, _funding in self._series():
+        for _, exchange, mt, symbol, _asset, _base, _funding in self._series():
             if mt != market_type or symbol not in symbols or exchange not in exchanges:
                 continue
             seed = f"book:{exchange}:{market_type}:{symbol}"
@@ -511,28 +504,17 @@ class MockStorage:
                     tz=UTC,
                 )
                 i = int(ts.timestamp() // 60)
-                midpoint = _px(seed, base, i)
                 spread_bps = max(
                     0.05,
                     base_spread * (
                         1 + 0.22 * math.sin(i / 43 + _u(seed, 3) * math.pi)
                     ) + 0.08 * _u(seed, i + 41),
                 )
-                half_spread = midpoint * spread_bps / 20_000
-                size = max(0.001, base * (0.02 + 0.03 * abs(_u(seed, i + 73))) / midpoint)
                 out.append({
                     "exchange": exchange,
-                    "market_type": market_type,
                     "symbol": symbol,
                     "ts": ts,
                     "spread_bps": Decimal(f"{spread_bps:.6f}"),
-                    "midpoint": Decimal(f"{midpoint:.8f}"),
-                    "bid_price": Decimal(f"{midpoint - half_spread:.8f}"),
-                    "ask_price": Decimal(f"{midpoint + half_spread:.8f}"),
-                    "bid_size": Decimal(f"{size:.8f}"),
-                    "ask_size": Decimal(
-                        f"{size * (0.8 + 0.4 * abs(_u(seed, i + 91))):.8f}"
-                    ),
                 })
         out.sort(key=lambda row: (row["ts"], row["exchange"]))
         return out

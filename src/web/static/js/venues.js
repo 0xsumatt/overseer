@@ -40,11 +40,13 @@ const VENUE_COLORS = {
 const VENUE_ORDER = Object.keys(VENUE_COLORS);
 
 /* Chart chrome follows the application tokens, read from the CSS custom
- * properties published in css/base.css, so canvases can never drift from the
- * DOM palette. The stylesheet is render-blocking, so the values exist here. */
+ * properties in css/base.css, so canvases can never drift from the DOM
+ * palette. The stylesheet is render-blocking, so the values exist here. Tokens
+ * are "r g b" channels; the chart library wants hex. */
 const CHART_THEME = (() => {
   const css = getComputedStyle(document.documentElement);
-  const token = name => css.getPropertyValue(`--color-${name}`).trim();
+  const token = name => `#${css.getPropertyValue(`--color-${name}`).trim().split(/\s+/)
+    .map(channel => Number(channel).toString(16).padStart(2, '0')).join('')}`;
   return Object.freeze({
     text: token('dim'),
     body: token('body'),

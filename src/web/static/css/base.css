@@ -1,24 +1,41 @@
-/* Element defaults and published tokens. Values come from tailwind.config.js
- * through theme(); nothing here restates a colour by hand. */
+/* The palette and element defaults. Every colour on the site is one of these
+ * tokens; tailwind.config.js turns each into utilities and theme() values. */
 @layer base {
-  /* Charts read these through venues.js, so canvas chrome tracks the same
-     tokens as the DOM instead of a hand-copied palette. */
+  /* Written as channels so utilities can add their own opacity. Charts read
+     them through venues.js, so canvases match the DOM.
+     Instrument-inspired blue-black surfaces. The three text roles all clear
+     WCAG AA on every surface: body >=14:1, dim >=7.8:1, faint >=5.1:1. Faint
+     is genuinely secondary, not illegible. */
   :root {
-    --color-ink: theme('colors.ink');
-    --color-panel: theme('colors.panel');
-    --color-panel2: theme('colors.panel2');
-    --color-line-soft: theme('colors.line-soft');
-    --color-line: theme('colors.line');
-    --color-line-strong: theme('colors.line-strong');
-    --color-phosphor: theme('colors.phosphor');
-    --color-gain: theme('colors.gain');
-    --color-loss: theme('colors.loss');
-    --color-long: theme('colors.long');
-    --color-short: theme('colors.short');
-    --color-body: theme('colors.body');
-    --color-dim: theme('colors.dim');
-    --color-faint: theme('colors.faint');
+    --color-ink: 8 11 18;             /* #080B12 */
+    --color-panel: 17 23 33;          /* #111721 */
+    --color-panel2: 25 34 48;         /* #192230 */
+    --color-line-soft: 38 50 71;      /* #263247 */
+    --color-line: 52 65 86;           /* #344156 */
+    --color-line-strong: 90 104 127;  /* #5A687F */
+    --color-phosphor: 230 184 92;     /* #E6B85C */
+    --color-gain: 100 214 154;        /* #64D69A */
+    --color-loss: 255 113 133;        /* #FF7185 */
+    /* Position direction, deliberately distinct from gain/loss: a short
+       position is not a loss. */
+    --color-long: 133 184 244;        /* #85B8F4 */
+    --color-short: 193 162 242;       /* #C1A2F2 */
+    --color-body: 238 242 247;        /* #EEF2F7 */
+    --color-dim: 173 183 197;         /* #ADB7C5 */
+    --color-faint: 135 147 164;       /* #8793A4 */
+    --rate-tint-max: 20%;             /* strongest funding-cell tint */
     --font-mono: theme('fontFamily.mono');
+  }
+
+  /* The footer's colour-blind mode. Green and red are nearly the same colour
+     without green-sensitive cones (a CIELAB difference of 9, from 103); these
+     stay at least 80 apart in every kind of colour vision and clear of the
+     blue long, violet short and amber accent. Blue is darker than green, so
+     its tint is softer to keep a rate readable on it. */
+  :root[data-palette='blue-orange'] {
+    --color-gain: 98 150 255;         /* #6296FF */
+    --color-loss: 238 133 103;        /* #EE8567 */
+    --rate-tint-max: 14%;
   }
 
   /* Native form controls (select popups, scrollbars, pickers) render light

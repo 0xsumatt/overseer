@@ -696,18 +696,18 @@ new ResizeObserver(() => scheduleMarkets()).observe(document.body);
 window.addEventListener('resize', () => scheduleMarkets());
 document.fonts?.ready.then(() => scheduleMarkets(true));
 
-// Rates are fetched only here: on open, every five minutes (past every cache)
-// and on retry. Filters, search and the rate mode re-render the rows already
-// loaded instead of asking the server again.
-async function load({ forceRefresh = false } = {}) {
+// Rates are fetched only here: on open, every five minutes and on retry.
+// Filters, search and the rate mode re-render the rows already loaded instead
+// of asking the server again.
+async function load({ refresh = null } = {}) {
   fundingState.loading('Loading current funding rates');
   try {
-    const data = await Overseer.requestJSON('/api/funding', { forceRefresh });
+    const data = await Overseer.requestJSON('/api/funding', { refresh });
     reconcileWatchedAssetAliases(data);
     lastFundingData = data;
     populateCoinSelector(data);
-    if (activeView === 'history' && (lastHistoryData === null || forceRefresh)) {
-      await loadHistory({ forceRefresh });
+    if (activeView === 'history' && (lastHistoryData === null || refresh)) {
+      await loadHistory({ refresh });
     }
     renderFunding(data);
     if (Object.keys(data).length) fundingState.ready();
@@ -1136,7 +1136,7 @@ function syncBucketOptions() {
   }
 }
 
-async function loadHistory({ forceRefresh = false } = {}) {
+async function loadHistory({ refresh = null } = {}) {
   const asset = document.getElementById('hcoin').value;
   const hours = document.getElementById('hhours').value;
   const bucket = document.getElementById('hbucket').value;
@@ -1150,9 +1150,9 @@ async function loadHistory({ forceRefresh = false } = {}) {
     const [history, liquidity] = await Promise.all([
       Overseer.requestJSON(
         `/api/funding-history-multi?${new URLSearchParams({ asset, hours })}`,
-        { forceRefresh },
+        { refresh },
       ),
-      Overseer.requestJSON(`/api/liquidity-history-multi?${qs}`, { forceRefresh }),
+      Overseer.requestJSON(`/api/liquidity-history-multi?${qs}`, { refresh }),
     ]);
     if (request !== historyRequest) return;
     lastHistoryData = history;

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from decimal import Decimal
 
-import orjson
 import pytest
 
 from core.enums import Exchange, MarketType, Side
@@ -26,10 +26,10 @@ def trade(symbol="BTC", side=Side.BUY, buyer=OTHER, seller=WINTERMUTE, price="50
 
 
 def test_hyperliquid_trades_name_both_accounts_in_lower_case():
-    frame = orjson.dumps({"channel": "trades", "data": [{
+    frame = json.dumps({"channel": "trades", "data": [{
         "coin": "xyz:NVDA", "side": "A", "px": "180.5", "sz": "2", "time": 1796998659403, "tid": 42,
         "hash": "0x00", "users": [OTHER.upper().replace("0X", "0x"), WINTERMUTE.upper().replace("0X", "0x")],
-    }]})
+    }]}).encode()
     [parsed] = HyperliquidTradesStream(["BTC"]).parse(frame)
     assert (parsed.symbol, parsed.side, parsed.buyer, parsed.seller) == ("xyz:NVDA", Side.SELL, OTHER, WINTERMUTE)
     assert parsed.notional == D("361.0")

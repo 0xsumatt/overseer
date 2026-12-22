@@ -43,18 +43,18 @@ Two details that are easy to get backwards
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import ClassVar
-
-import orjson
 
 from core.enums import Exchange, MarketType, Side
 from core.models import Trade
 from data_collection.base import Capability
 from data_collection.exchanges.binance import to_canonical
 from data_collection.streams import BaseExchangeStream
+from data_collection.ws import json_frame
 
 
 class BinanceFuturesTradesStream(BaseExchangeStream):
@@ -71,10 +71,10 @@ class BinanceFuturesTradesStream(BaseExchangeStream):
     def subscribe_frames(self) -> Sequence[bytes]:
         # Stream names are lower-case native symbols: "BTC/USDT" -> "btcusdt".
         params = [f"{s.replace('/', '').lower()}@aggTrade" for s in self.symbols]
-        return [orjson.dumps({"method": "SUBSCRIBE", "params": params, "id": 1})]
+        return [json_frame({"method": "SUBSCRIBE", "params": params, "id": 1})]
 
     def parse(self, payload: bytes) -> Sequence[Trade]:
-        message = orjson.loads(payload)
+        message = json.loads(payload)
         if message.get("e") != "aggTrade":
             return ()                      # {"result":null,"id":1} acks, errors
 

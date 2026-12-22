@@ -246,15 +246,15 @@
     else pageState.empty(`No depth stored for ${data.asset} on ${labelFor(data.identity)} in this window. Snapshots are saved every 5 minutes while the scheduler runs.`);
     showLatest();
   }
-  async function load({forceRefresh = false} = {}) {
+  async function load({refresh = null} = {}) {
     const current = ++request;
     const params = new URLSearchParams({asset: assetSelect.value, venue: venueSelect.value, hours: windowSelect.value});
     pageState.loading('Loading depth');
     try {
-      const data = await Overseer.requestJSON(`${config.endpoint}?${params}`, {forceRefresh});
+      const data = await Overseer.requestJSON(`${config.endpoint}?${params}`, {refresh});
       if (current === request) render(data);
     } catch (_) {
-      if (current === request) pageState.error('Depth', () => load({forceRefresh: true}));
+      if (current === request) pageState.error('Depth', load);
     }
   }
 

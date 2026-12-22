@@ -1,5 +1,6 @@
 /* The site frame's own behaviour: the UTC clock, the Tools menu (desktop and
- * phone) and the phone navigation drawer. Loaded on every page by base.html. */
+ * phone), the phone navigation drawer and the footer's colour-blind mode.
+ * Loaded on every page by base.html. */
 (() => {
   'use strict';
 
@@ -10,6 +11,29 @@
     });
     setTimeout(tick, 1000);
   })();
+
+  // Gains and losses in blue and orange (css/base.css). base.html applies the
+  // saved choice before the page paints. Charts read their colours once, when
+  // they are made, so a page that has any reloads.
+  const paletteToggle = document.querySelector('[data-palette-toggle]');
+  const root = document.documentElement;
+  function showPalette() {
+    const on = Boolean(root.dataset.palette);
+    paletteToggle.setAttribute('aria-pressed', String(on));
+    paletteToggle.querySelector('[data-palette-state]').textContent = on ? 'on' : 'off';
+  }
+  paletteToggle?.addEventListener('click', () => {
+    if (root.dataset.palette) {
+      delete root.dataset.palette;
+      localStorage.removeItem('overseer.palette');
+    } else {
+      root.dataset.palette = 'blue-orange';
+      localStorage.setItem('overseer.palette', root.dataset.palette);
+    }
+    showPalette();
+    if (window.LightweightCharts) location.reload();
+  });
+  if (paletteToggle) showPalette();
 
   const toolsNavControls = [...document.querySelectorAll('[data-tools-nav]')];
   function setToolsMenu(control, open, restoreFocus = false) {

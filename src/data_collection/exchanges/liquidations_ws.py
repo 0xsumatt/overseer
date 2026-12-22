@@ -45,14 +45,13 @@ RISEx    wss://ws.rise.trade/ws, channel `trades`, every market by id. A non-
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import ClassVar
-
-import orjson
 
 from core.enums import Exchange
 from core.models import Liquidation
@@ -64,6 +63,7 @@ from data_collection.exchanges.bybit import to_canonical as bybit_symbol
 from data_collection.exchanges.risex import RiseScraper
 from data_collection.http import HttpClient
 from data_collection.streams import BaseExchangeStream
+from data_collection.ws import json_frame
 
 log = logging.getLogger("overseer.liquidations")
 
@@ -87,7 +87,7 @@ class BinanceLiquidationStream(BaseExchangeStream):
         return ()                    # the stream is named in the URL
 
     def parse(self, payload: bytes) -> Sequence[Liquidation]:
-        message = orjson.loads(payload)
+        message = json.loads(payload)
         if message.get("e") != "forceOrder":
             return ()
         order = message["o"]
@@ -131,15 +131,15 @@ class BybitLiquidationStream(BaseExchangeStream):
         self.markets = tuple(sorted({listing.symbol for listing in listings}))
 
     def keepalive_frames(self) -> Sequence[bytes]:
-        return [orjson.dumps({"op": "ping"})]
+        return [json_frame({"op": "ping"})]
 
     def subscribe_frames(self) -> Sequence[bytes]:
         topics = [f"allLiquidation.{symbol.replace('/', '').upper()}" for symbol in self.markets]
-        return [orjson.dumps({"op": "subscribe", "args": topics[i:i + self.TOPICS_PER_FRAME]})
+        return [json_frame({"op": "subscribe", "args": topics[i:i + self.TOPICS_PER_FRAME]})
                 for i in range(0, len(topics), self.TOPICS_PER_FRAME)]
 
     def parse(self, payload: bytes) -> Sequence[Liquidation]:
-        message = orjson.loads(payload)
+        message = json.loads(payload)
         if not (message.get("topic") or "").startswith("allLiquidation."):
             return ()
         return [
@@ -187,9 +187,9 @@ class BulkLiquidationStream(BaseExchangeStream):
         self.markets = tuple(sorted(listing.symbol for listing in listings))
 
     def subscribe_frames(self) -> Sequence[bytes]:
-        frames = [orjson.dumps({"method": "subscribe", "subscription": [{"type": "liquidator"}]})]
+        frames = [json_frame({"method": "subscribe", "subscription": [{"type": "liquidator"}]})]
         if self.markets:
-            frames.append(orjson.dumps({"method": "subscribe", "subscription": [
+            frames.append(json_frame({"method": "subscribe", "subscription": [
                 {"type": "trades", "symbol": symbol} for symbol in self.markets]}))
         return frames
 
@@ -200,7 +200,7 @@ class BulkLiquidationStream(BaseExchangeStream):
         return symbol, int(ms), bool(bought), round(float(size), 8)
 
     def parse(self, payload: bytes) -> Sequence[Liquidation]:
-        message = orjson.loads(payload)
+        message = json.loads(payload)
         kind, data = message.get("type"), message.get("data") or {}
         if kind == "trades":
             now = None
@@ -290,10 +290,10 @@ class QfexLiquidationStream(BaseExchangeStream):
         self._order = _ForcedOrder()
 
     def subscribe_frames(self) -> Sequence[bytes]:
-        return [orjson.dumps({"type": "subscribe", "channels": ["trade"], "symbols": ["*"]})]
+        return [json_frame({"type": "subscribe", "channels": ["trade"], "symbols": ["*"]})]
 
     def parse(self, payload: bytes) -> Sequence[Liquidation]:
-        message = orjson.loads(payload)
+        message = json.loads(payload)
         if message.get("type") != "trade":
             return ()
         if message.get("execution_type") != "LIQUIDATION":
@@ -335,10 +335,10 @@ class RiseLiquidationStream(BaseExchangeStream):
                 await scraper.aclose()
 
     def subscribe_frames(self) -> Sequence[bytes]:
-        return [orjson.dumps({"method": "subscribe", "params": {"channel": "trades"}})]
+        return [json_frame({"method": "subscribe", "params": {"channel": "trades"}})]
 
     def parse(self, payload: bytes) -> Sequence[Liquidation]:
-        message = orjson.loads(payload)
+        message = json.loads(payload)
         if message.get("channel") != "trades" or message.get("type") != "update":
             return ()
         fill = message["data"]

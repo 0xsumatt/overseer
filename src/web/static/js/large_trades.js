@@ -68,9 +68,9 @@ const largeRow = t => `
     <td class="whitespace-nowrap">${party(t.seller)}</td>
   </tr>`;
 
-async function loadLarge({ forceRefresh = false } = {}) {
+async function loadLarge({ refresh = null } = {}) {
   try {
-    const data = await Overseer.requestJSON('/api/large-trades?hours=24&limit=100', { forceRefresh });
+    const data = await Overseer.requestJSON('/api/large-trades?hours=24&limit=100', { refresh });
     document.getElementById('large-scope').textContent =
       `Last ${data.hours}h · newest ${data.trades.length === data.limit ? data.limit : 'first'}`;
     document.getElementById('large-body').innerHTML = data.trades.length
@@ -100,12 +100,12 @@ const liquidationRow = l => `
   </tr>`;
 
 let liquidationRequest = 0;
-async function loadLiquidations({ forceRefresh = false } = {}) {
+async function loadLiquidations({ refresh = null } = {}) {
   const request = ++liquidationRequest;
   const minUsd = document.getElementById('liq-min').value;
   try {
     const data = await Overseer.requestJSON(
-      `/api/liquidations?${new URLSearchParams({ hours: 24, min_usd: minUsd, limit: 100 })}`, { forceRefresh });
+      `/api/liquidations?${new URLSearchParams({ hours: 24, min_usd: minUsd, limit: 100 })}`, { refresh });
     if (request !== liquidationRequest) return;
     document.getElementById('liq-body').innerHTML = data.liquidations.length
       ? data.liquidations.map(liquidationRow).join('')
@@ -150,12 +150,12 @@ let accountsRequest = 0;
 // The snapshot on screen: each web worker caches its own ranking, so a later
 // answer for the same window can be older, which is not worth going back to.
 let accountsShown = { hours: null, asOf: 0 };
-async function loadAccounts({ forceRefresh = false } = {}) {
+async function loadAccounts({ refresh = null } = {}) {
   const request = ++accountsRequest;
   const hours = document.getElementById('accounts-hours').value;
   try {
     const data = await Overseer.requestJSON(
-      `/api/large-trade-accounts?${new URLSearchParams({ hours, limit: 25 })}`, { forceRefresh });
+      `/api/large-trade-accounts?${new URLSearchParams({ hours, limit: 25 })}`, { refresh });
     if (request !== accountsRequest) return;
     if (accountsShown.hours === hours && data.as_of < accountsShown.asOf) {
       pageState.ready('accounts');

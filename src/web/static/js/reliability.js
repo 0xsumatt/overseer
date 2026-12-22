@@ -10,14 +10,21 @@
     }
   }
 
-  async function requestJSON(url, { timeoutMs = 12_000, forceRefresh = false } = {}) {
+  // `refresh` says how new an answer must be. By default the browser's own copy
+  // will do, as when a filter changes back. 'server' asks the server, whose
+  // cache every visitor shares (30 s for most endpoints): page loads and
+  // scheduled refreshes, so database reads don't grow with visitors.
+  // 'database' skips that cache too: [retry], the feed age and the live fills.
+  const FETCH_CACHE = { server: 'no-cache', database: 'reload' };
+
+  async function requestJSON(url, { timeoutMs = 12_000, refresh = null } = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const headers = { Accept: 'application/json' };
-    if (forceRefresh) headers['Cache-Control'] = 'no-cache';
+    if (refresh === 'database') headers['Cache-Control'] = 'no-cache';
     try {
       const response = await fetch(url, {
-        cache: forceRefresh ? 'reload' : 'default',
+        cache: FETCH_CACHE[refresh] ?? 'default',
         headers,
         signal: controller.signal,
       });
@@ -75,7 +82,7 @@
       retry.classList.toggle('hidden', !canRetry);
       retry.onclick = canRetry ? () => {
         retry.disabled = true;
-        retryAction();
+        retryAction({ refresh: 'database' });
       } : null;
       retry.disabled = false;
     }
@@ -143,11 +150,11 @@
     let checkTitle;
     if (checking) {
       checkLabel = 'Screen refreshing';
-      checkTitle = 'Forced screen refresh in progress';
+      checkTitle = 'Screen refresh in progress';
     } else if (Number.isFinite(nextAt)) {
       const delay = formatCheckDelay(nextAt - Date.now());
       checkLabel = `Screen refresh in ${delay}`;
-      checkTitle = `Next forced screen refresh in ${delay}`;
+      checkTitle = `Next screen refresh in ${delay}`;
     } else {
       checkLabel = 'Screen refresh on demand';
       checkTitle = 'This screen refreshes on load or when its controls change';
@@ -165,7 +172,9 @@
     }
   }
 
-  function poll(callback, seconds) {
+  // Runs `callback` now and every `seconds`, telling it how far to reach
+  // (requestJSON's `refresh`).
+  function poll(callback, seconds, { refresh = 'server' } = {}) {
     if (typeof callback !== 'function' || !Number.isFinite(seconds) || seconds <= 0) {
       throw new TypeError('poll requires a callback and a positive interval in seconds');
     }
@@ -196,7 +205,7 @@
       poller.due = false;
       renderScreenCheck();
       try {
-        await callback({ forceRefresh: true });
+        await callback({ refresh });
       } catch (error) {
         console.error('Scheduled screen check failed', error);
       } finally {
@@ -481,13 +490,9 @@
         ? navigator.onLine ? 'Check failed' : 'Offline'
         : emptyData ? 'No bars'
         : { checking: 'Checking', fresh: 'Fresh', delayed: 'Delayed', stale: 'Stale' }[state];
-      const stamp = sample && (age >= 86_400 ? Fmt.dateTime(sample.lastTs) : Fmt.time(sample.lastTs));
-      const timestamp = stamp && stamp !== Fmt.DASH ? stamp : null;
-      const lastConfirmed = checkFailed || !navigator.onLine;
       for (const indicator of indicators) {
         const dot = indicator.querySelector('[data-freshness-dot]');
         const status = indicator.querySelector('[data-freshness-status]');
-        const time = indicator.querySelector('[data-freshness-timestamp]');
         const tone = FRESHNESS_TONE[state];
         indicator.classList.remove(...ALL_BORDER_TONES);
         indicator.classList.add(tone[2]);
@@ -495,11 +500,6 @@
         indicator.dataset.healthTitle = title;
         indicator.querySelector('[data-freshness-label]').textContent = ageLabel;
         indicator.querySelector('[data-freshness-state]').textContent = stateLabel;
-        time.textContent = timestamp
-          ? `${lastConfirmed ? 'Last confirmed bar' : 'Latest bar'} · ${timestamp}`
-          : 'Latest bar · time unknown';
-        if (timestamp) time.dateTime = sample.lastTs;
-        else time.removeAttribute('datetime');
         dot.classList.remove(...ALL_DOT_TONES);
         dot.classList.add(tone[0]);
         status.classList.remove(...ALL_TEXT_TONES);
@@ -517,7 +517,7 @@
       try {
         const result = await requestJSON(
           '/api/freshness',
-          { timeoutMs: 8_000, forceRefresh: true },
+          { timeoutMs: 8_000, refresh: 'database' },
         );
         checkFailed = false;
         if (result.age_seconds == null) {

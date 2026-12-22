@@ -195,34 +195,10 @@
   <details class="disclosure">
     <summary>How this works</summary>
     <div class="disclosure-body">
-      <p>Hyperliquid's and Lighter's public trade streams name both accounts of every trade. Every market on both
-        venues is streamed, so tracked wallets' fills arrive in real time. After a stream reconnects, missed fills are
-        backfilled from the venue's REST API; the backfill is bounded, so a long outage can leave a gap. Large trades
-        and liquidations from every account are on <a class="text-body underline underline-offset-4"
-        href="{{ url_for('pages.large_trades') }}">Large trades</a>.</p>
-      <p>Net flow is cumulative buys − sells in base units from the start of the selected window, so it shows
-        drift from the window-start position, not absolute inventory. Position, from Show, plots the wallet's actual
-        position from its snapshots instead. Price is the Hyperliquid perpetual close.</p>
-      <p>Positions are read from each venue's public account data every five minutes: open perpetual positions
-        only, not spot holdings. Net is long − short notional at the mark price; equity is the venue's own account
-        value, shown only when every address of a wallet reports one (Hyperliquid's unified accounts do not). The
-        1h change is how much was bought (+) or sold (−) since the snapshot an hour earlier, at today's mark;
-        markets closed since then show at zero. Neither venue keeps position history, so it starts with the first
-        snapshot.</p>
-      <p>Addresses sharing a label are one wallet: their fills are summed everywhere on this page. Line colour
-        follows each wallet's venue; two wallets on the same venue are told apart by line style.</p>
-      <p>Wallet share compares a wallet's 24h filled notional with its venue's 24h volume, taken from the daily
-        venue-wide sweep.</p>
-      <p>Maker / taker: a fill took liquidity when the wallet's order crossed the spread, as the venue reports it.
-        The chart plots the taker share of each trailing hour's filled notional. A wallet is marked Taking more or
-        Making more when its last hour's share differs from the day before by at least {{ mix_rule.points }} points,
-        and Quiet when the hour holds less than ${{ '{:,.0f}'.format(mix_rule.min_notional) }} or
-        {{ mix_rule.min_fills }} fills, too little to judge.</p>
-      <p>Live fills lists tracked wallets' newest individual fills of at least the chosen size from the last 24 hours.
-        Rows that arrived since the previous refresh are highlighted.</p>
-      <p>Fill history and the asset list's fill counts cover the last {{ fill_days }} days, across all assets;
-        sizes are in base units. Both come from one read made at most once an hour; the time beside Fill history
-        says when.</p>
+      <p>Net flow starts from zero at the beginning of the window, so it shows what a wallet has added or cut rather
+        than what it holds. Switch Show to Position for its actual size.</p>
+      <p>In Maker / taker, a wallet is marked Taking more or Making more when its taker share over the last hour is at
+        least {{ mix_points }} points away from the day before.</p>
     </div>
   </details>
 </div>

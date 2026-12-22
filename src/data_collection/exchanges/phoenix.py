@@ -7,13 +7,13 @@ from REST."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, ClassVar
 
-import orjson
 from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
@@ -21,6 +21,7 @@ from core.models import OHLCV, FundingRate, Listing, LiquiditySnapshot, TopOfBoo
 from data_collection.base import BaseExchangeScraper, Capability, UnsupportedCapability
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
+from data_collection.ws import json_frame
 
 log = logging.getLogger("overseer.phoenix")
 
@@ -53,14 +54,14 @@ class _MarketStatsListener(WSListener):
 
     def on_ws_connected(self, transport: WSTransport) -> None:
         for symbol in self.symbols:
-            transport.send(WSMsgType.TEXT, orjson.dumps({
+            transport.send(WSMsgType.TEXT, json_frame({
                 "type": "subscribe", "subscription": {"channel": "market", "symbol": symbol},
             }))
 
     def on_ws_frame(self, transport: WSTransport, frame: WSFrame) -> None:
         if frame.msg_type != WSMsgType.TEXT or self.done.done():
             return
-        message = orjson.loads(frame.get_payload_as_bytes())
+        message = json.loads(frame.get_payload_as_bytes())
         if message.get("channel") == "market":
             self.stats.setdefault(message["symbol"], message)
             if len(self.stats) >= len(self.symbols):

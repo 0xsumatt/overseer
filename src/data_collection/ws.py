@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import random
 import time
@@ -11,6 +12,11 @@ from dataclasses import dataclass
 from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
 
 log = logging.getLogger("overseer.ws")
+
+
+def json_frame(message: dict) -> bytes:
+    """One outgoing text frame: `message` as compact JSON."""
+    return json.dumps(message, separators=(",", ":")).encode()
 
 
 @dataclass(frozen=True)
