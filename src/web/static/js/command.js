@@ -27,8 +27,6 @@
   });
   if (!commands.length) return;
 
-  const mac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || '');
-  const shortcut = mac ? '⌘K' : 'Ctrl K';
   const USAGE = { asset: '[asset]', assets: '[asset…]', venue: '[venue]', venues: '[venue…]' };
   const TAKES = { asset: 'one asset', assets: 'assets', venue: 'one venue', venues: 'venues' };
   // Venue names as typed: risex, tradexyz. Overseer.parseArgs reads them back.
@@ -253,12 +251,5 @@
       event.preventDefault();
       open();
     }
-  });
-
-  document.querySelectorAll('[data-command-open]').forEach(button => {
-    button.querySelector('kbd').textContent = shortcut;
-    button.title = `Go to page (${shortcut} or /)`;
-    button.classList.remove('hidden');
-    button.addEventListener('click', open);
   });
 })();

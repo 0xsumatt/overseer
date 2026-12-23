@@ -147,9 +147,6 @@ function accountRow(a) {
 }
 
 let accountsRequest = 0;
-// The snapshot on screen: each web worker caches its own ranking, so a later
-// answer for the same window can be older, which is not worth going back to.
-let accountsShown = { hours: null, asOf: 0 };
 async function loadAccounts({ refresh = null } = {}) {
   const request = ++accountsRequest;
   const hours = document.getElementById('accounts-hours').value;
@@ -157,11 +154,6 @@ async function loadAccounts({ refresh = null } = {}) {
     const data = await Overseer.requestJSON(
       `/api/large-trade-accounts?${new URLSearchParams({ hours, limit: 25 })}`, { refresh });
     if (request !== accountsRequest) return;
-    if (accountsShown.hours === hours && data.as_of < accountsShown.asOf) {
-      pageState.ready('accounts');
-      return;
-    }
-    accountsShown = { hours, asOf: data.as_of };
     const span = document.getElementById('accounts-hours').selectedOptions[0].textContent;
     document.getElementById('accounts-scope').textContent =
       `By large-trade volume · last ${span} · as of ${Fmt.time(data.as_of, { seconds: false })}`;

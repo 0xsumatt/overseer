@@ -115,7 +115,7 @@ ACCOUNT_RANK_MAX_LIMIT = 100
 def large_trade_accounts():
     """Accounts ranked by the notional of their large trades in the last
     `hours`, on either side: who moves size, tracked or not. Computed at most
-    hourly (LONG_CACHE_SECONDS); `as_of` says when."""
+    hourly (CACHE_SECONDS); `as_of` says when."""
     hours = int_arg("hours", 24, 1, LARGE_TRADE_MAX_HOURS)
     limit = int_arg("limit", 25, 1, ACCOUNT_RANK_MAX_LIMIT)
     labels = current_app.extensions.get("wallet_labels", {})

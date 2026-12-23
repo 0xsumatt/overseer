@@ -74,8 +74,6 @@
       </div>
 
       <div class="hidden min-w-0 items-center gap-5 justify-self-end lg:flex">
-        <button type="button" data-command-open aria-keyshortcuts="Control+K Meta+K /"
-                class="command-trigger hidden">go to <kbd class="kbd"></kbd></button>
         <span data-utc-clock class="shrink-0 whitespace-nowrap font-mono text-data tabular-nums text-faint"></span>
         {% if current_user.is_authenticated %}
         <a href="{{ url_for('pages.logout') }}" title="Signed in as {{ current_user.email }}"
@@ -152,7 +150,6 @@
   </main>
   <footer class="border-t border-line-soft">
     <div class="shell flex flex-col items-start gap-x-6 gap-y-1 py-3 font-mono text-label text-faint sm:flex-row sm:items-center sm:justify-between">
-      <span>overseer · market operations console</span>
       <div class="flex flex-wrap items-center gap-x-4">
         <a href="{{ url_for('pages.about') }}" data-command="about"
            {% if request.endpoint == 'pages.about' %}aria-current="page"{% endif %}

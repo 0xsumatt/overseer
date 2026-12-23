@@ -228,7 +228,7 @@ def test_large_trade_accounts_rank_by_notional_on_either_side(app, client):
 
 def test_large_trade_accounts_are_cached_for_an_hour_even_against_no_cache(client, monkeypatch):
     clock = [1_000.0]
-    monkeypatch.setattr("web.cache.monotonic", lambda: clock[0])
+    monkeypatch.setattr("web.cache.time", lambda: clock[0])
     path = "/api/large-trade-accounts?hours=24&limit=25"
     first = client.get(path)
     refreshed = client.get(path, headers={"Cache-Control": "no-cache"})

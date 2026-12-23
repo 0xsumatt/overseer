@@ -294,19 +294,42 @@ def test_proxy_deployment_trusts_one_hop_and_secures_session(monkeypatch) -> Non
     assert "SameSite=Lax" in cookie
 
 
-def test_response_cache_is_size_bounded_and_never_replays_cookies() -> None:
-    bounded = ResponseCache(ttl_seconds=30, max_entries=2, max_bytes=4)
+def test_response_cache_is_size_bounded_and_never_replays_cookies(tmp_path) -> None:
+    bounded = ResponseCache(str(tmp_path / "bounded"), max_bytes=4)
     oversized = bounded.put("large", Response(b"12345"))
     assert oversized.headers["X-Overseer-Cache"] == "BYPASS"
     assert bounded.get("large") is None
 
-    cache = ResponseCache()
+    cache = ResponseCache(str(tmp_path / "cache"))
     original = Response(b"public")
     original.set_cookie("session", "private")
     cache.put("public", original)
     cached = cache.get("public")
     assert cached is not None
     assert "Set-Cookie" not in cached.headers
+
+
+def test_full_response_cache_drops_what_expires_soonest(tmp_path) -> None:
+    cache = ResponseCache(str(tmp_path), max_entries=2)
+    for key, ttl in (("short", 30), ("long", 300), ("longer", 600)):
+        cache.put(key, Response(b"public"), ttl_seconds=ttl)
+    assert [cache.get(key) is not None for key in ("short", "long", "longer")] == [False, True, True]
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_workers_share_cached_responses_until_the_next_deploy(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OVERSEER_MOCK", "1")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("OVERSEER_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("OVERSEER_CACHE_GENERATION", "1")
+    path = "/api/venue-volume"
+    stored = create_app().test_client().get(path)
+    shared = create_app().test_client().get(path)
+    assert (stored.headers["X-Overseer-Cache"], shared.headers["X-Overseer-Cache"]) == ("MISS", "HIT")
+    assert (shared.data, shared.content_type) == (stored.data, stored.content_type)
+
+    monkeypatch.setenv("OVERSEER_CACHE_GENERATION", "2")
+    assert create_app().test_client().get(path).headers["X-Overseer-Cache"] == "MISS"
 
 
 def test_static_urls_change_when_their_file_does(tmp_path, monkeypatch) -> None:

@@ -18,16 +18,23 @@ from core.positions import asset_id
 bp = Blueprint("api", __name__, url_prefix="/api")
 
 
-# Cached longer than the default, and served from cache even to a no-cache
-# request: the account ranking is the wallets page's heaviest read and only
-# changes meaningfully over hours.
-LONG_CACHE_SECONDS = {"api.large_trade_accounts": 3600}
+# How long a response is shared where that is longer than the default 30
+# seconds: none of these gains anything new sooner.
+CACHE_SECONDS = {
+    "api.large_trade_accounts": 3600,       # a ranking over hours or days
+    "api.volume_oi_ratio": 300,             # bars of 15 minutes or more
+    "api.execution_history": 300,           # days of five-minute captures
+    "api.funding_history_multi": 300,       # hourly settlements
+    "api.liquidity_history_multi": 120,     # five-minute snapshots
+}
+# Served from cache even to a no-cache request: the wallets page's heaviest read.
+ALWAYS_CACHED = frozenset({"api.large_trade_accounts"})
 
 
 def _force_refresh() -> bool:
     """A no-cache request must reach storage, then replace the cached response,
-    except on the endpoints in LONG_CACHE_SECONDS."""
-    return request.cache_control.no_cache and request.endpoint not in LONG_CACHE_SECONDS
+    except on the endpoints in ALWAYS_CACHED."""
+    return request.cache_control.no_cache and request.endpoint not in ALWAYS_CACHED
 
 
 @bp.before_request
@@ -44,7 +51,7 @@ def _cache_successful_response(response: Response) -> Response:
         return response
     key = f"{request.endpoint}:{request.full_path}"
     return current_app.extensions["response_cache"].put(
-        key, response, ttl_seconds=LONG_CACHE_SECONDS.get(request.endpoint))
+        key, response, ttl_seconds=CACHE_SECONDS.get(request.endpoint))
 
 
 def _store():

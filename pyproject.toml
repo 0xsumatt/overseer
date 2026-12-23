@@ -35,3 +35,7 @@ overseer-scheduler = "scheduler.main:cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.uv]
+# Builds this project on install, so the lock alone would not fix its version.
+build-constraint-dependencies = ["setuptools==84.2.1"]

@@ -1,6 +1,16 @@
 # Gunicorn serves market analytics and bounded, transient read-only Positions
 # requests. Persistent market-data collection remains a separate process.
 
+import os
+import tempfile
+import time
+
+# Both workers share one cache of API responses (web/cache.py): files in the
+# service's private /tmp. This file runs again on reload, and each run begins a
+# new generation, so a deploy never serves what the old code stored.
+os.environ["OVERSEER_CACHE_DIR"] = os.path.join(tempfile.gettempdir(), "overseer-cache")
+os.environ["OVERSEER_CACHE_GENERATION"] = str(time.time_ns())
+
 bind = "127.0.0.1:8000"
 workers = 2
 # Reserve request capacity for analytics while Positions waits on venue reads.

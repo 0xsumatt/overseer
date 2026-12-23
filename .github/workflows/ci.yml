@@ -42,3 +42,18 @@ jobs:
         run: for f in src/web/static/js/*.js; do node --check "$f"; done
       - name: app.css is rebuilt from its sources
         run: npm run css && git diff --exit-code -- src/web/static/css/app.css
+
+  scheduler-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build it as the server does
+        run: docker build -t overseer-scheduler .
+      - name: The scheduler and its settings load in it
+        run: |
+          docker run --rm overseer-scheduler which overseer-scheduler
+          docker run --rm -i overseer-scheduler python - <<'EOF'
+          import scheduler.main
+          from core.symbols import read_symbols
+          read_symbols("symbols.toml")
+          EOF

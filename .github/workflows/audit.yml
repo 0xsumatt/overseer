@@ -1,0 +1,30 @@
+name: Weekly security check
+
+# Looks up every locked Python and npm package in the public vulnerability
+# databases. GitHub emails whoever last edited the schedule when a run fails.
+on:
+  schedule:
+    - cron: "23 7 * * 1"  # Mondays, 07:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv has no moving major tag, so this names the release's commit.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.4"  # `uv audit` is still experimental, so its version is fixed
+      - name: Python packages
+        run: uv audit --frozen --preview-features audit-command
+      - uses: actions/setup-node@v7
+        if: always()
+        with:
+          node-version: 22
+      - name: npm packages
+        if: always()
+        run: npm audit --package-lock-only

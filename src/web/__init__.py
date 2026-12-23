@@ -14,10 +14,13 @@ User accounts are CLI-only (no self-registration):
 
 from __future__ import annotations
 
+import atexit
 import functools
 import hashlib
 import os
 import secrets
+import shutil
+import tempfile
 
 import click
 from flask import Flask, jsonify, render_template, request, send_from_directory
@@ -35,6 +38,17 @@ from web.position_reader import PositionReader
 from web.referrals import load_referrals
 from web.views import api, execution, margin, pages, positions
 from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
+
+
+def _cache_directory() -> str:
+    """Where the web workers share cached responses, as deploy/gunicorn.conf.py
+    sets it. A process on its own (dev, tests) gets a private one, removed on
+    exit."""
+    directory = os.getenv("OVERSEER_CACHE_DIR")
+    if not directory:
+        directory = tempfile.mkdtemp(prefix="overseer-cache-")
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    return directory
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -149,7 +163,8 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["read_storage"] = storage
     app.extensions["position_reader"] = PositionReader()
     app.extensions["execution_reader"] = ExecutionReader()
-    app.extensions["response_cache"] = ResponseCache(ttl_seconds=30)
+    app.extensions["response_cache"] = ResponseCache(
+        _cache_directory(), ttl_seconds=30, generation=os.getenv("OVERSEER_CACHE_GENERATION", ""))
     app.extensions["fill_rollup"] = Memo(ttl_seconds=FILL_ROLLUP_TTL_SECONDS)
     app.extensions["country_lookup"] = CountryLookup(settings.geoip_db)
     app.extensions["referrals"] = load_referrals(symbols.tables)

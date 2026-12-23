@@ -499,8 +499,7 @@
     @apply pointer-events-none rounded-md border border-line-strong bg-panel px-3 py-2 font-mono text-label text-body shadow-popover;
   }
 
-  /* Go-to-page command line (command.js): Ctrl/⌘K or / opens it; "go to"
-     beside the clock does too. */
+  /* Go-to-page command line (command.js), opened by Ctrl/⌘K or /. */
   .command-backdrop { @apply fixed inset-0 z-[60] bg-ink/60 px-4 pt-[12vh]; }
   .command { @apply mx-auto w-full max-w-md overflow-hidden; }
   .command-line { @apply flex items-center gap-2 border-b border-line-soft px-3; }
@@ -518,10 +517,6 @@
   .command-meta { @apply truncate text-label text-faint; }
   .command-empty { @apply px-2 py-1.5 font-mono text-data text-loss; }
   .command-hint { @apply border-t border-line-soft px-3 py-1.5 font-mono text-label text-faint; }
-  .command-trigger {
-    @apply inline-flex shrink-0 items-center gap-2 whitespace-nowrap font-mono text-data text-faint transition-colors hover:text-body;
-  }
-  .kbd { @apply rounded border border-line px-1.5 font-mono text-label text-dim; }
 
   /* [+] How this works — methodology, settings and caveats live in these, on
      the page itself rather than in another box. The body lines up with the

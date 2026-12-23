@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import tempfile
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
+from contextlib import suppress
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 from typing import Any
 
 from flask import Response
+
+# Headers that belong to one response, not to every visitor served its copy.
+_NOT_STORED = frozenset({"age", "content-length", "set-cookie", "x-overseer-cache"})
 
 
 class Memo:
@@ -35,29 +42,23 @@ class Memo:
         return value
 
 
-@dataclass(frozen=True, slots=True)
-class _CachedResponse:
-    body: bytes
-    status: int
-    headers: tuple[tuple[str, str], ...]
-    stored_at: float
-    expires_at: float
-
-
 class ResponseCache:
-    """Small process-local TTL cache for public GET responses.
+    """Public GET responses, one file each in `directory`, so what one Gunicorn
+    worker computed every worker serves. A file's modification time is when it
+    expires, and files are replaced whole, never edited. Any file error is a
+    miss: losing the directory costs speed, never a page.
 
-    Gunicorn workers intentionally keep separate caches: market-data responses are
-    cheap to refill, and avoiding shared cache infrastructure keeps a cache outage
-    from becoming an application outage. Reverse-proxy caching can sit in front of
-    the same Cache-Control contract later.
+    `generation` keeps apart what different runs of the code stored;
+    deploy/gunicorn.conf.py starts a new one on every start and reload.
     """
 
     def __init__(
         self,
+        directory: str,
         ttl_seconds: int = 30,
         max_entries: int = 512,
         max_bytes: int = 64 * 1024 * 1024,
+        generation: str = "",
     ) -> None:
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
@@ -65,26 +66,28 @@ class ResponseCache:
             raise ValueError("max_entries must be positive")
         if max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
+        self.directory = directory
         self.ttl_seconds = ttl_seconds
         self.max_entries = max_entries
         self.max_bytes = max_bytes
-        self._entries: dict[str, _CachedResponse] = {}
-        self._lock = Lock()
+        self.generation = generation
+
+    def _path(self, key: str) -> str:
+        name = hashlib.sha256(f"{self.generation}\n{key}".encode()).hexdigest()
+        return os.path.join(self.directory, name)
 
     def get(self, key: str) -> Response | None:
-        now = monotonic()
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is None:
-                return None
-            if entry.expires_at <= now:
-                self._entries.pop(key, None)
-                return None
-
-        response = Response(entry.body, status=entry.status)
-        for name, value in entry.headers:
-            response.headers[name] = value
-        response.headers["Age"] = str(max(0, int(now - entry.stored_at)))
+        now = time()
+        try:
+            with open(self._path(key), "rb") as file:
+                if os.fstat(file.fileno()).st_mtime <= now:
+                    return None
+                stored = json.loads(file.readline())
+                body = file.read()
+        except (OSError, ValueError):
+            return None
+        response = Response(body, headers=[(name, value) for name, value in stored["headers"]])
+        response.headers["Age"] = str(max(0, int(now - stored["at"])))
         response.headers["X-Overseer-Cache"] = "HIT"
         return response
 
@@ -96,48 +99,42 @@ class ResponseCache:
         ttl = self.ttl_seconds if ttl_seconds is None else ttl_seconds
         if ttl <= 0:
             raise ValueError("ttl_seconds must be positive")
-        now = monotonic()
         response.headers["Cache-Control"] = f"public, max-age={ttl}, stale-while-revalidate={ttl}"
         response.headers["X-Overseer-Cache"] = "MISS"
-        stored_headers = tuple(
-            (name, value)
-            for name, value in response.headers.items()
-            if name.lower()
-            not in {"age", "content-length", "set-cookie", "x-overseer-cache"}
-        )
         body = response.get_data()
         if len(body) > self.max_bytes:
             response.headers["X-Overseer-Cache"] = "BYPASS"
             return response
-        entry = _CachedResponse(
-            body=body,
-            status=response.status_code,
-            headers=stored_headers,
-            stored_at=now,
-            expires_at=now + ttl,
-        )
-        with self._lock:
-            expired = [
-                cached_key
-                for cached_key, cached in self._entries.items()
-                if cached.expires_at <= now
-            ]
-            for cached_key in expired:
-                self._entries.pop(cached_key, None)
-            self._entries.pop(key, None)
-            total_bytes = sum(len(cached.body) for cached in self._entries.values())
-            while self._entries and (
-                len(self._entries) >= self.max_entries
-                or total_bytes + len(entry.body) > self.max_bytes
-            ):
-                oldest_key = min(
-                    self._entries, key=lambda cached_key: self._entries[cached_key].stored_at
-                )
-                total_bytes -= len(self._entries[oldest_key].body)
-                self._entries.pop(oldest_key)
-            self._entries[key] = entry
+
+        now = time()
+        headers = [(name, value) for name, value in response.headers.items() if name.lower() not in _NOT_STORED]
+        with suppress(OSError):
+            os.makedirs(self.directory, mode=0o700, exist_ok=True)
+            handle, unfinished = tempfile.mkstemp(dir=self.directory, prefix=".")
+            with os.fdopen(handle, "wb") as file:
+                file.write(json.dumps({"at": now, "headers": headers}).encode() + b"\n" + body)
+            os.utime(unfinished, (now + ttl, now + ttl))
+            os.replace(unfinished, self._path(key))
+            self._trim(now)
         return response
 
-    def clear(self) -> None:
-        with self._lock:
-            self._entries.clear()
+    def _trim(self, now: float) -> None:
+        """Delete expired files, then the soonest to expire until the rest fit.
+        Another worker may be trimming too, so a file can already be gone."""
+        kept = []
+        for entry in os.scandir(self.directory):
+            with suppress(FileNotFoundError):
+                info = entry.stat()
+                # A half-written file is another worker's, unless it was abandoned.
+                unfinished = entry.name.startswith(".")
+                if info.st_mtime <= (now - 60 if unfinished else now):
+                    os.unlink(entry.path)
+                elif not unfinished:
+                    kept.append((info.st_mtime, info.st_size, entry.path))
+        total = sum(size for _, size, _ in kept)
+        for index, (_, size, path) in enumerate(sorted(kept)):
+            if total <= self.max_bytes and len(kept) - index <= self.max_entries:
+                break
+            with suppress(FileNotFoundError):
+                os.unlink(path)
+            total -= size

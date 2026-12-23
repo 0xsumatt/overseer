@@ -452,7 +452,19 @@ schema. Without `TEST_DATABASE_URL`, the database cases are skipped.
 GitHub Actions (`.github/workflows/ci.yml`) runs the same on every push and pull
 request against the TimescaleDB image `docker-compose.yml` uses, so the
 database cases run too, along with `ruff`, a parse check of every page script
-and a check that the committed `app.css` matches a fresh `npm run css`.
+and a check that the committed `app.css` matches a fresh `npm run css`. A second
+job builds the scheduler's image and loads the scheduler in it, so a broken
+image fails there and not on the server.
+
+`.github/workflows/audit.yml` looks up every locked Python and npm package in the
+public vulnerability databases each Monday, or on demand from the Actions tab,
+and GitHub emails you when it finds one. Locally that is `uv audit` and
+`npm audit`. Raise the package (`uv lock --upgrade-package NAME`, or
+`npm update NAME`) and redeploy; while no fix is released, adding
+`--ignore-until-fixed ID` to the workflow's `uv audit` keeps the rest of the
+check useful. It covers packages only: Ubuntu, Nginx, Docker and the database
+image need their own updates. GitHub pauses the schedule after 60 days without a
+commit.
 
 ## Execution estimator
 
@@ -1098,9 +1110,9 @@ The live fills skip the shared response cache (see
 [UI development](#ui-development)), so each open page runs that read every 15
 seconds; the rest are shared. On a week of synthetic data locally (2.5M fills,
 175k large trades) the maker/taker day took about 0.3 s and the feed under
-0.1 s; the 7-day fill read (about 0.4 s) and the ranking (0.6 s over 7 days)
-run at most once an hour per web worker and query, so loading either page reads
-neither.
+0.1 s; the 7-day fill read (about 0.4 s) runs at most once an hour per web
+worker and the ranking (0.6 s over 7 days) once an hour per window, so loading
+either page reads neither.
 
 `wallet_fills` and `large_trades` come from `migrations/018_wallet_fills_large_trades.sql`:
 apply it before the scheduler restarts, or every write of either fails. It also
@@ -1254,10 +1266,12 @@ which screen readers still hear; warnings and errors always show.
 How new an answer must be is one option, `refresh`, on `Overseer.requestJSON`
 (`reliability.js`). A changed filter may reuse the browser's own copy. Page
 loads and scheduled refreshes (`Overseer.poll`) use `'server'`: the server
-answers from the response cache every visitor shares, at most 30 seconds old (an
-hour for the account ranking), so database reads do not grow with the number of
-open pages. `'database'` sends `no-cache` and reads storage: **[retry]**, the
-feed age in the status bar and the live fills.
+answers from the response cache every visitor shares, at most 30 seconds old, so
+database reads do not grow with the number of open pages. History that gains
+nothing sooner is kept for two to five minutes, and the account ranking for an
+hour (`CACHE_SECONDS`, `web/views/api/common.py`). `'database'` sends `no-cache`
+and reads storage: **[retry]**, the feed age in the status bar and the live
+fills.
 
 Navigation keeps Charts, Basis, and Funding as primary pages. Tools opens a
 disclosure containing Trade flow, Large trades, Tracked wallets, Positions,
@@ -1271,7 +1285,7 @@ main menu. The header, status bar, page content and footer share one aligned
 column.
 
 **Ctrl+K** (⌘K on a Mac), or **/** when not typing in a field, opens a
-one-line go-to prompt; **go to** beside the clock opens it too. Type a page's
+one-line go-to prompt. No page mentions it, on purpose. Type a page's
 path as the menu names it (`charts`, `tools/trade_flow`), a word of it (`flow`)
 or its initials (`tf`); the list narrows as you type. Tab completes the
 highlighted page (again to move on), Enter goes, Ctrl/⌘+Enter opens it in a
@@ -1408,8 +1422,10 @@ Gunicorn listens only on `127.0.0.1:8000`.
    curl -I http://127.0.0.1:8000/
    ```
 
-   Gunicorn runs two synchronous workers. Each worker creates its own database
-   pool and 30-second response cache; the scheduler remains a separate process.
+   Gunicorn runs two workers of four threads, each with its own database pool.
+   They share one cache of API responses (`web/cache.py`), files in the
+   service's private `/tmp`, so what one worker computed the other serves too;
+   a reload starts it empty. The scheduler remains a separate process.
 
 4. Install Nginx and activate the site:
 
@@ -1512,6 +1528,10 @@ Notes:
 * History jobs resume from the newest stored row and all writes use natural-key
   conflict handling. Restarts cannot duplicate an existing market-data event.
 * Logs go to stdout → journald: `journalctl -u overseer-scheduler -f`.
+* `docker compose up -d --build scheduler` runs it in a container instead. The
+  `Dockerfile` installs the packages `uv.lock` names, so the container runs what
+  the tests ran on; `docker compose build --pull scheduler` also picks up the
+  base image's latest Python and system packages.
 
 ## Monitoring a soak
 
