@@ -149,25 +149,23 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="border-t border-line-soft">
-    <div class="shell flex flex-col items-start gap-x-6 gap-y-1 py-3 font-mono text-label text-faint sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex flex-wrap items-center gap-x-4">
-        <a href="{{ url_for('pages.about') }}" data-command="about"
-           {% if request.endpoint == 'pages.about' %}aria-current="page"{% endif %}
-           class="transition-colors hover:text-body">about</a>
-        <button type="button" data-palette-toggle aria-pressed="false"
-                title="Show gains in blue and losses in orange instead of green and red"
-                class="transition-colors hover:text-body">colour-blind mode<span aria-hidden="true"> · <span data-palette-state>off</span></span></button>
-        <a href="https://www.tradingview.com/" target="_blank" rel="noopener"
-           title="Charts: TradingView Lightweight Charts™, Copyright (c) TradingView, Inc."
-           class="transition-colors hover:text-body">charts · TradingView</a>
-        <a href="https://db-ip.com" target="_blank" rel="noopener"
-           title="IP Geolocation by DB-IP: the DB-IP Lite database, licensed CC BY 4.0"
-           class="transition-colors hover:text-body">geolocation · DB-IP</a>
-        <a href="https://x.com/sumatt" target="_blank" rel="noopener"
-           class="transition-colors hover:text-body">x / twitter</a>
-        <a href="https://github.com/0xsumatt" target="_blank" rel="noopener"
-           class="transition-colors hover:text-body">github</a>
-      </div>
+    <div class="shell flex flex-wrap items-center justify-center gap-x-4 py-3 font-mono text-label text-faint">
+      <a href="{{ url_for('pages.about') }}" data-command="about"
+         {% if request.endpoint == 'pages.about' %}aria-current="page"{% endif %}
+         class="transition-colors hover:text-body">about</a>
+      <button type="button" data-palette-toggle aria-pressed="false"
+              title="Show gains in blue and losses in orange instead of green and red"
+              class="transition-colors hover:text-body">colour-blind mode<span aria-hidden="true"> · <span data-palette-state>off</span></span></button>
+      <a href="https://www.tradingview.com/" target="_blank" rel="noopener"
+         title="Charts: TradingView Lightweight Charts™, Copyright (c) TradingView, Inc."
+         class="transition-colors hover:text-body">charts · TradingView</a>
+      <a href="https://db-ip.com" target="_blank" rel="noopener"
+         title="IP Geolocation by DB-IP: the DB-IP Lite database, licensed CC BY 4.0"
+         class="transition-colors hover:text-body">geolocation · DB-IP</a>
+      <a href="https://x.com/sumatt" target="_blank" rel="noopener"
+         class="transition-colors hover:text-body">x / twitter</a>
+      <a href="https://github.com/0xsumatt" target="_blank" rel="noopener"
+         class="transition-colors hover:text-body">github</a>
     </div>
   </footer>
   <script>const VENUE_LABELS = {{ venue_labels | tojson }};</script>
