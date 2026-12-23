@@ -45,8 +45,6 @@
     return withSign(n < 0, grouped(digits).format(Math.abs(n)), sign);
   }
 
-  const signed = (value, digits = 2) => number(value, digits, { sign: true });
-
   // percent(12.345) → "12.35%"; signedPercent(-1.2) → "−1.20%".
   function percent(value, digits = 2, { sign = false } = {}) {
     return finite(value) ? `${number(value, digits, { sign })}%` : DASH;
@@ -73,19 +71,16 @@
   const TIERS = [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K'], [1, '']];
   function compactMagnitude(abs) {
     if (abs === 0) return '0';
-    for (let i = 0; i < TIERS.length; i += 1) {
-      const [size, suffix] = TIERS[i];
-      if (abs < size && i < TIERS.length - 1) continue;
-      const scaled = abs / size;
-      const digits = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
-      const text = grouped(digits).format(scaled);
-      // 999,950 rounds to "1,000K": step up to "1.00M" instead.
-      if (Number(text.replace(/,/g, '')) >= 1000 && i > 0) {
-        return `${grouped(2).format(abs / TIERS[i - 1][0])}${TIERS[i - 1][1]}`;
-      }
-      return `${text}${suffix}`;
+    const i = TIERS.findIndex(([size]) => abs >= size || size === 1);
+    const [size, suffix] = TIERS[i];
+    const scaled = abs / size;
+    const digits = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
+    const text = grouped(digits).format(scaled);
+    // 999,950 rounds to "1,000K": step up to "1.00M" instead.
+    if (Number(text.replace(/,/g, '')) >= 1000 && i > 0) {
+      return `${grouped(2).format(abs / TIERS[i - 1][0])}${TIERS[i - 1][1]}`;
     }
-    return grouped(2).format(abs);
+    return `${text}${suffix}`;
   }
   function compact(value, { sign = false } = {}) {
     if (!finite(value)) return DASH;
@@ -154,7 +149,7 @@
 
   window.Fmt = Object.freeze({
     MINUS, DASH,
-    number, signed, percent, signedPercent, bps, feeBps,
+    number, percent, signedPercent, bps, feeBps,
     usd, usdCompact, compact, leverage, leverageCap,
     time, dateTime, age, escape,
   });

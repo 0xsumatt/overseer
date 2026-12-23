@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Sequence
 
 from psycopg.rows import dict_row
@@ -11,24 +11,18 @@ Row = dict[str, Any]
 
 class ReadStorage:
 
-    def __init__(self, dsn: str, min_size: int = 1, max_size: int = 8) -> None:
+    def __init__(self, dsn: str, max_size: int = 4) -> None:
         self._pool = ConnectionPool(
             dsn,
-            min_size=min_size,
+            min_size=1,
             max_size=max_size,
             kwargs={"row_factory": dict_row},
             open=True,
         )
 
-    def close(self) -> None:
-        self._pool.close()
-
     def _fetch(self, sql: str, params: tuple = ()) -> list[Row]:
         with self._pool.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql, params)
-                return cur.fetchall()
-
+            return conn.execute(sql, params).fetchall()
 
     def candles(
         self,
@@ -36,16 +30,16 @@ class ReadStorage:
         market_type: str,
         symbol: str,
         interval: str,
-        since: datetime | None = None,
+        *,
+        since: datetime,
+        limit: int,
         until: datetime | None = None,
-        limit: int = 1000,
         bucket_seconds: int | None = None,
     ) -> list[Row]:
         """The newest `limit` bars in [since, until], oldest first. With
         `bucket_seconds` the bars are merged into buckets that long (first
         open, highest high, lowest low, last close, summed volume), so a long
         window fits in `limit` bars rather than losing its start."""
-        since = since or datetime(1970, 1, 1, tzinfo=timezone.utc)
         until = until or datetime.now(timezone.utc)
         if bucket_seconds is None:
             return self._fetch(
@@ -123,10 +117,9 @@ class ReadStorage:
         perp_exchange: str,
         perp_symbol: str,
         interval: str,
-        since: datetime | None = None,
-        limit: int = 1000,
+        since: datetime,
+        limit: int,
     ) -> list[Row]:
-        since = since or (datetime.now(timezone.utc) - timedelta(days=7))
         return self._fetch(
             """
             SELECT ts, spot_close, perp_close,
@@ -239,9 +232,7 @@ class ReadStorage:
 
 
 
-
-    def funding_series(self, exchange: str, symbol: str,
-                       hours: int = 48, limit: int = 2000) -> list[Row]:
+    def funding_series(self, exchange: str, symbol: str, hours: int) -> list[Row]:
         """Settled funding history for one perp — the carry overlay on the
         basis chart. apr_pct annualizes across venue intervals (1h/4h/8h)."""
         return self._fetch(
@@ -252,12 +243,12 @@ class ReadStorage:
             WHERE exchange = %s AND symbol = %s
               AND ts >= now() - make_interval(hours => %s)
             ORDER BY ts
-            LIMIT %s
+            LIMIT 2000
             """,
-            (exchange, symbol, hours, limit),
+            (exchange, symbol, hours),
         )
 
-    def funding_series_multi(self, symbols: list[str], hours: int = 48) -> list[Row]:
+    def funding_series_multi(self, symbols: list[str], hours: int) -> list[Row]:
         """Settled funding history across every venue that lists any of the
         given native symbols — the historic multi-venue overlay on the
         funding page. Unscoped by exchange: the caller (api layer) already
@@ -312,21 +303,16 @@ class ReadStorage:
             (exchanges, symbols, since),
         )
 
-    def liquidity_series_multi(
-        self, symbols: list[str], hours: int = 48, bucket_minutes: int | None = None,
-    ) -> list[Row]:
+    def liquidity_series_multi(self, symbols: list[str], hours: int, bucket_minutes: int) -> list[Row]:
         """OI-notional history across every venue that lists any of the given
         native symbols — the volume-style bar pane under the funding history
         chart. Liquidity samples every 5min, so long windows at fine bucket
         sizes get dense fast; bucket_minutes is caller-controlled (the funding
         page exposes it directly, and the API keeps each venue to a bounded
         number of bars) so a 30d view can ask for hourly/daily bars instead of
-        drowning in 5min noise. Falls back to an hours-based default when the
-        caller doesn't specify one."""
+        drowning in 5min noise."""
         if not symbols:
             return []
-        if bucket_minutes is None:
-            bucket_minutes = 5 if hours <= 48 else 30 if hours <= 168 else 120
         bucket = f"{bucket_minutes} minutes"
         return self._fetch(
             """
@@ -341,18 +327,13 @@ class ReadStorage:
             (bucket, symbols, hours),
         )
 
-    def volume_oi_ratio(
-        self, hours: int = 48, bucket_minutes: int | None = None,
-        limit: int = 20_000,
-    ) -> list[Row]:
+    def volume_oi_ratio(self, hours: int, bucket_minutes: int) -> list[Row]:
         """Reported 24h perp volume divided by OI notional, per exchange.
 
         Each market contributes its latest snapshot inside the bucket. Venue
         totals are calculated before division so small markets cannot carry
         the same weight as large ones.
         """
-        if bucket_minutes is None:
-            bucket_minutes = 15 if hours <= 48 else 60 if hours <= 168 else 240
         bucket = f"{bucket_minutes} minutes"
         return self._fetch(
             """
@@ -380,16 +361,12 @@ class ReadStorage:
             FROM venue_buckets
             WHERE oi_notional > 0
             ORDER BY exchange, ts
-            LIMIT %s
+            LIMIT 20000
             """,
-            (bucket, hours, limit),
+            (bucket, hours),
         )
 
-
-    def trade_flow_multi(
-        self, symbols: list[str], hours: int = 48,
-        bucket_minutes: int | None = None, limit: int = 20_000,
-    ) -> list[Row]:
+    def trade_flow_multi(self, symbols: list[str], hours: int, bucket_minutes: int) -> list[Row]:
         """Per-venue order flow for one canonical asset, from the trades_1m
         continuous aggregate (migration 007) — never from the raw tape, which
         is millions of rows a day.
@@ -405,8 +382,6 @@ class ReadStorage:
         """
         if not symbols:
             return []
-        if bucket_minutes is None:
-            bucket_minutes = 1 if hours <= 6 else 5 if hours <= 48 else 60
         bucket = f"{bucket_minutes} minutes"
         return self._fetch(
             """
@@ -434,14 +409,14 @@ class ReadStorage:
               AND bucket >= now() - make_interval(hours => %s)
             GROUP BY exchange, symbol, 3
             ORDER BY exchange, symbol, 3
-            LIMIT %s
+            LIMIT 20000
             """,
-            (bucket, symbols, hours, limit),
+            (bucket, symbols, hours),
         )
 
     # -- venue-wide volume (daily sweep) ----------------------------------------
 
-    def venue_volume(self, days: int = 30) -> dict:
+    def venue_volume(self) -> dict:
         """Latest per-venue totals + the daily CEX-share series.
         cex = binance + bybit; share is of TRACKED venues, not the whole market."""
         latest = self._fetch(
@@ -459,10 +434,9 @@ class ReadStorage:
                      / NULLIF(sum(volume_total), 0) * 100    AS cex_share_pct,
                    sum(volume_total)                         AS total
             FROM venue_volume
-            WHERE ts >= now() - make_interval(days => %s)
+            WHERE ts >= now() - make_interval(days => 30)
             GROUP BY ts ORDER BY ts
-            """,
-            (days,),
+            """
         )
         return {"latest": latest, "series": series}
 

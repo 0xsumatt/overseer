@@ -9,7 +9,6 @@ from core.enums import Exchange
 from core.positions import CurrencyAmount, Position, PositionReadError, PositionSnapshot
 from scheduler.jobs import snapshot_positions
 from storage.mock import MOCK_WALLETS
-from web import create_app
 
 LABELS = list(dict.fromkeys(w["label"] for w in MOCK_WALLETS))
 SHARED = next(label for label in LABELS if sum(w["label"] == label for w in MOCK_WALLETS) > 1)
@@ -46,7 +45,6 @@ class FakeStorage:
         return len(records)
 
 
-@pytest.mark.asyncio
 async def test_snapshot_keeps_flat_accounts_and_skips_unreadable_ones() -> None:
     reader = FakeReader({
         "0xa": PositionSnapshot(positions=[position("BTC", "-2"), position("xyz:NVDA", "5")],
@@ -67,7 +65,6 @@ async def test_snapshot_keeps_flat_accounts_and_skips_unreadable_ones() -> None:
     assert outcome.error.startswith("partial: 0xc:")
 
 
-@pytest.mark.asyncio
 async def test_no_readable_account_fails_the_snapshot() -> None:
     reader = FakeReader({"1": PositionReadError("Lighter account read failed.")})
     storage = FakeStorage()
@@ -75,15 +72,6 @@ async def test_no_readable_account_fails_the_snapshot() -> None:
     outcome = await snapshot_positions("lighter", Exchange.LIGHTER, reader, ("1",), storage)
 
     assert outcome.status == "fail" and not storage.accounts
-
-
-@pytest.fixture
-def app(monkeypatch):
-    monkeypatch.setenv("OVERSEER_MOCK", "1")
-    monkeypatch.setenv("FLASK_SECRET_KEY", "positions-test")
-    app = create_app()
-    app.config["TESTING"] = True
-    return app
 
 
 def test_positions_sum_a_wallets_addresses_and_compare_with_an_hour_earlier(app) -> None:

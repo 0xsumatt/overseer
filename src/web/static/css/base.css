@@ -3,34 +3,35 @@
 @layer base {
   /* Written as channels so utilities can add their own opacity. Charts read
      them through venues.js, so canvases match the DOM.
-     Instrument-inspired blue-black surfaces. The three text roles all clear
-     WCAG AA on every surface: body >=14:1, dim >=7.8:1, faint >=5.1:1. Faint
-     is genuinely secondary, not illegible. */
+     Neutral graphite surfaces, so twelve venue colours read true on them. The
+     three text roles all clear WCAG AA on every surface: body >=14:1, dim
+     >=8:1, faint >=5.1:1. Faint is genuinely secondary, not illegible. */
   :root {
-    --color-ink: 8 11 18;             /* #080B12 */
-    --color-panel: 17 23 33;          /* #111721 */
-    --color-panel2: 25 34 48;         /* #192230 */
-    --color-line-soft: 38 50 71;      /* #263247 */
-    --color-line: 52 65 86;           /* #344156 */
-    --color-line-strong: 90 104 127;  /* #5A687F */
-    --color-phosphor: 230 184 92;     /* #E6B85C */
-    --color-gain: 100 214 154;        /* #64D69A */
-    --color-loss: 255 113 133;        /* #FF7185 */
+    --color-ink: 11 11 12;            /* #0B0B0C */
+    --color-panel: 21 21 23;          /* #151517 */
+    --color-panel2: 32 32 35;         /* #202023 */
+    --color-line-soft: 43 43 47;      /* #2B2B2F */
+    --color-line: 61 61 67;           /* #3D3D43 */
+    --color-line-strong: 104 104 112; /* #686870 */
+    --color-phosphor: 138 216 242;    /* #8AD8F2, the accent */
+    --color-warn: 230 184 92;         /* #E6B85C */
+    --color-gain: 134 226 124;        /* #86E27C */
+    --color-loss: 243 99 86;          /* #F36356 */
     /* Position direction, deliberately distinct from gain/loss: a short
        position is not a loss. */
     --color-long: 133 184 244;        /* #85B8F4 */
     --color-short: 193 162 242;       /* #C1A2F2 */
-    --color-body: 238 242 247;        /* #EEF2F7 */
-    --color-dim: 173 183 197;         /* #ADB7C5 */
-    --color-faint: 135 147 164;       /* #8793A4 */
-    --rate-tint-max: 20%;             /* strongest funding-cell tint */
+    --color-body: 241 241 243;        /* #F1F1F3 */
+    --color-dim: 182 182 188;         /* #B6B6BC */
+    --color-faint: 144 144 154;       /* #90909A */
+    --rate-tint-max: 18%;             /* strongest funding-cell tint */
     --font-mono: theme('fontFamily.mono');
   }
 
-  /* The footer's colour-blind mode. Green and red are nearly the same colour
-     without green-sensitive cones (a CIELAB difference of 9, from 103); these
+  /* The footer's colour-blind mode. Green and red are hard to tell apart
+     without green-sensitive cones (a CIELAB difference of 17, from 104); these
      stay at least 80 apart in every kind of colour vision and clear of the
-     blue long, violet short and amber accent. Blue is darker than green, so
+     blue long, violet short and amber warnings. Blue is darker than green, so
      its tint is softer to keep a rate readable on it. */
   :root[data-palette='blue-orange'] {
     --color-gain: 98 150 255;         /* #6296FF */
@@ -42,9 +43,9 @@
      unless the page declares a dark color-scheme. */
   html { color-scheme: dark; }
 
-  /* Ink page with a faint amber glow at the top. The page stays one colour
-     all the way down, so opaque panel cards contrast with it equally wherever
-     they sit on screen. */
+  /* Ink page with a faint glow of the accent at the top. The page stays one
+     colour all the way down, so opaque panel cards contrast with it equally
+     wherever they sit on screen. */
   body {
     background-color: theme('colors.ink');
     background-image:

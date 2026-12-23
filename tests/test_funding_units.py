@@ -8,6 +8,7 @@ import pytest
 
 from core.funding_units import resting_rates
 from core.symbols import AssetMetadata
+from fakes import FakeNotifier
 from scheduler.jobs import check_funding_units
 from scheduler.notify import Channel
 
@@ -70,16 +71,6 @@ class UnitStorage:
         return self.settled
 
 
-class Notifier:
-    def __init__(self) -> None:
-        self.messages: list[str] = []
-        self.channels: list[Channel | None] = []
-
-    async def digest(self, text: str, channel: Channel | None = None) -> None:
-        self.messages.append(text)
-        self.channels.append(channel)
-
-
 class Registry:
     """Markets named xyz:… are traditional; the rest are crypto."""
 
@@ -98,9 +89,8 @@ def rows(rates, prefix: str = "") -> list[dict[str, Any]]:
             for index, (exchange, rate, hours) in enumerate(rates)]
 
 
-@pytest.mark.asyncio
 async def test_a_unit_error_alerts_once_and_recovery_once_per_rate_kind():
-    storage, notifier, state = UnitStorage(), Notifier(), {}
+    storage, notifier, state = UnitStorage(), FakeNotifier(), {}
     storage.settled = rows(healthy() + resting("bullet", HOURLY_FLOOR, 1))
     storage.current = rows(healthy() + resting("bullet", EIGHT_HOUR_FLOOR, 1))
 
@@ -118,10 +108,9 @@ async def test_a_unit_error_alerts_once_and_recovery_once_per_rate_kind():
     assert state == {"units:current:bullet": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_traditional_markets_resting_on_their_own_lower_rate_raise_nothing():
     # Lighter's equities rested at 3.50% a year beside its crypto at 10.51%.
-    storage, notifier = UnitStorage(), Notifier()
+    storage, notifier = UnitStorage(), FakeNotifier()
     equities = rows(resting("lighter", D("0.000004"), 1, markets=6), prefix="xyz:")
     storage.current = storage.settled = rows(healthy()) + equities
     await check_funding_units(storage, notifier, {}, Registry())

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import atexit
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -10,6 +8,7 @@ import threading
 import time
 
 from core.positions import PositionReadError, number
+from data_collection.background import LoopThread
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
 from data_collection.positions.bulk import BulkPositions
@@ -40,75 +39,41 @@ class PositionReader:
     deadline = 25
 
     def __init__(self):
-        self._lock = threading.Lock()
+        self._loop = LoopThread("position-reader", self._close_client)
         self._slots = threading.BoundedSemaphore(2)
-        self._loop = None
-        self._thread = None
         self._http = None
         self._adapters = {}
         self._fx = None
         self._fx_at = 0.0
-        self._closed = False
-        atexit.register(self.close)
-
-    def _start(self):
-        with self._lock:
-            if self._closed:
-                raise PositionReadError("Position reader is unavailable.")
-            if self._loop is None:
-                loop = asyncio.new_event_loop()
-                self._loop = loop
-                self._thread = threading.Thread(target=loop.run_forever, name="position-reader", daemon=True)
-                self._thread.start()
-
-    async def _clients(self):
-        if self._http is None:
-            self._http = HttpClient(limiter=RateLimiter.per_minute(60, burst=2), max_retries=0,
-                                    connect_timeout=3, read_timeout=20)
-            self._adapters = {
-                "hyperliquid": HyperliquidPositions(self._http),
-                "lighter": LighterPositions(self._http),
-                "bulk": BulkPositions(self._http),
-                "risex": RisexPositions(self._http),
-            }
 
     def _call(self, operation, *args):
         if not self._slots.acquire(blocking=False):
             raise ReaderBusy("Position reader is busy. Try again shortly.")
-        submitted = False
+        future = self._loop.submit(self._bounded(operation, args))
+        # Freed when the read ends, not when its caller gives up waiting.
+        future.add_done_callback(lambda _: self._slots.release())
         try:
-            self._start()
-            future = asyncio.run_coroutine_threadsafe(self._bounded(operation, args), self._loop)
-            submitted = True
-            try:
-                return future.result(timeout=self.deadline + 2)
-            except FutureTimeout:
-                future.cancel()
-                raise PositionReadError("Position read timed out. Try again shortly.") from None
-            except PositionReadError:
-                raise
-            except Exception:
-                raise PositionReadError("Position data is unavailable. Try again shortly.") from None
-        finally:
-            # Once submitted, only the coroutine releases admission, including
-            # cancellation. A timed-out sync caller must not admit extra work.
-            if not submitted:
-                self._slots.release()
-
-    async def _bounded(self, operation, args):
-        try:
-            async with asyncio.timeout(self.deadline):
-                await self._clients()
-                return await operation(*args)
-        except TimeoutError:
-            raise PositionReadError("Position read timed out. Try again shortly.") from None
+            return future.result(timeout=self.deadline + 2)
         except PositionReadError:
             raise
+        except TimeoutError:
+            raise PositionReadError("Position read timed out. Try again shortly.") from None
         except Exception:
-            # Do not propagate provider bodies, URLs, credentials, or tracebacks.
+            # Provider bodies, URLs, credentials and tracebacks stay here.
             raise PositionReadError("Position data is unavailable. Try again shortly.") from None
-        finally:
-            self._slots.release()
+
+    async def _bounded(self, operation, args):
+        async with asyncio.timeout(self.deadline):
+            if self._http is None:
+                self._http = HttpClient(limiter=RateLimiter.per_minute(60, burst=2), max_retries=0,
+                                        connect_timeout=3, read_timeout=20)
+                self._adapters = {
+                    "hyperliquid": HyperliquidPositions(self._http),
+                    "lighter": LighterPositions(self._http),
+                    "bulk": BulkPositions(self._http),
+                    "risex": RisexPositions(self._http),
+                }
+            return await operation(*args)
 
     def read(self, venue, address, kind, since=None, until=None, cursor=None, token=None):
         return self._call(self._read, venue, address, kind, since, until, cursor, token)
@@ -182,23 +147,9 @@ class PositionReader:
         self._fx_at = time.monotonic()
         return dict(self._fx, rates=dict(rates))
 
+    async def _close_client(self):
+        if self._http is not None:
+            await self._http.aclose()
+
     def close(self):
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            loop = self._loop
-        if loop is not None and loop.is_running():
-            async def shutdown():
-                tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                if self._http is not None:
-                    await self._http.aclose()
-            future = asyncio.run_coroutine_threadsafe(shutdown(), loop)
-            try:
-                future.result(timeout=2)
-            except Exception:
-                future.cancel()
-            loop.call_soon_threadsafe(loop.stop)
+        self._loop.close()

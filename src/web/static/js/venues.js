@@ -6,10 +6,10 @@
  * the ones that remain — so always iterate VENUE_ORDER, never the keys of
  * whatever the API happened to return.
  *
- * Chosen against the blue-black chart surface (#080B12). The palette stays
- * cool-dominant so it belongs to the terminal UI, while large lightness steps
- * keep neighbouring lines distinct instead of producing a same-brightness
- * rainbow. Binance is the one controlled warm identity.
+ * Chosen against the near-black chart surface (css/base.css). The palette
+ * stays cool-dominant so it belongs to the terminal UI, while large lightness
+ * steps keep neighbouring lines distinct instead of producing a
+ * same-brightness rainbow. Binance is the one controlled warm identity.
  *
  * Core venue colors were checked for contrast and color-vision separation.
  * HIP-3 deployers use stable display identities of their own rather than
@@ -36,8 +36,15 @@ const VENUE_COLORS = {
 };
 
 /* Fixed iteration order. Never sort by value, count, or API key order — that
- * would make a venue's colour depend on its rank. */
+ * would make a venue's colour depend on its rank. Every core.enums.Exchange is
+ * here: the charts and flow pages show only the venues this lists. */
 const VENUE_ORDER = Object.keys(VENUE_COLORS);
+
+/* Venue keys in that order, any without a colour last by name. */
+const sortVenues = venues => [
+  ...VENUE_ORDER.filter(venue => venues.includes(venue)),
+  ...venues.filter(venue => !VENUE_ORDER.includes(venue)).sort(),
+];
 
 /* Chart chrome follows the application tokens, read from the CSS custom
  * properties in css/base.css, so canvases can never drift from the DOM
@@ -55,7 +62,6 @@ const CHART_THEME = (() => {
     label: token('line'),
     border: token('line'),
     zero: token('line-strong'),
-    accent: token('phosphor'),
     gain: token('gain'),
     loss: token('loss'),
     long: token('long'),
@@ -71,6 +77,15 @@ const colorFor = (v) => VENUE_COLORS[v] || CHART_THEME.text;
 /* Display names never replace venue keys used for data, colours or selection. */
 const labelFor = (venue) => VENUE_LABELS[venue] ||
   (venue.startsWith('hyperliquid:') ? `hip3:${venue.slice('hyperliquid:'.length)}` : venue);
+
+/* What a table cell holds: a venue's dot and name; a market's symbol, with
+ * the asset it trades where that is not the same. */
+const venueCell = venue => `<span class="legend-swatch align-middle" data-shape="dot"
+    style="--swatch:${colorFor(venue)}"></span>
+  <span class="ml-2 align-middle text-body">${Fmt.escape(labelFor(venue))}</span>`;
+const marketCell = ({ symbol, asset }) => (asset && asset !== symbol
+  ? `${Fmt.escape(symbol)} <span class="text-faint">${Fmt.escape(asset)}</span>`
+  : Fmt.escape(symbol));
 
 /* Grouped, magnitude-aware numbers for axes, crosshair and last-value labels:
  * 107,000 rather than 107000.00, 0.1234 rather than 0.12; negatives use the
@@ -119,17 +134,22 @@ const chartPercentFormat = (digits = 2, signed = false) => Object.freeze({
   formatter: value => Fmt.percent(value, digits, { sign: signed }),
 });
 
-/* The row of a time-sorted series at exactly `time` (seconds), or null. */
-function rowAt(rows, time) {
+/* What a legend reads off a time-sorted series: the last row at or before
+ * `time` (seconds), or the row exactly there; the latest when time is null. */
+function rowAtOrBefore(rows, time) {
+  if (time === null) return rows.at(-1);
   let low = 0;
-  let high = rows.length - 1;
-  while (low <= high) {
+  let high = rows.length;
+  while (low < high) {
     const middle = (low + high) >> 1;
-    if (rows[middle].time === time) return rows[middle];
-    if (rows[middle].time < time) low = middle + 1;
-    else high = middle - 1;
+    if (rows[middle].time <= time) low = middle + 1;
+    else high = middle;
   }
-  return null;
+  return rows[low - 1];
+}
+function rowAt(rows, time) {
+  const row = rowAtOrBefore(rows, time);
+  return time === null || row?.time === time ? row : undefined;
 }
 
 /* The one hover readout every line chart uses. The legend lists each series
@@ -139,51 +159,39 @@ function rowAt(rows, time) {
  *
  *   const readout = legendReadout(chart, legendElement);
  *   readout.set([{ label: 'Bybit', color, shape: 'line',
- *                  text: (time, param) => '104,202.7' }, …]);
+ *                  text: time => '104,202.7' }, …]);
  *
  * text() gets time = null for the latest value, otherwise the hovered time
- * in seconds and the crosshair event (param.seriesData has each plotted
- * series' point there). Call readout.refresh() after data changes. */
+ * in seconds. Call readout.refresh() after data changes. */
 function legendReadout(chart, legend, { empty = 'No series to show' } = {}) {
   let entries = [];
   let hovered = null;
-  let lastParam = null;
-  const stamp = document.createElement('span');
-  stamp.className = 'legend-time';
+  const stamp = Overseer.node('span', null, 'legend-time');
   function paint() {
     stamp.textContent = hovered === null ? 'Latest' : Fmt.dateTime(hovered, { seconds: false });
-    for (const entry of entries) entry.value.textContent = entry.text(hovered, lastParam);
+    for (const entry of entries) entry.value.textContent = entry.text(hovered);
   }
   chart.subscribeCrosshairMove(param => {
     const inside = param.point && param.point.x >= 0 && param.point.y >= 0 && param.time !== undefined;
-    lastParam = inside ? param : null;
     const time = inside ? param.time : null;
-    if (time === hovered && time === null) return;
+    if (time === hovered) return;
     hovered = time;
     paint();
   });
   return {
     set(list) {
       entries = list.map(entry => {
-        const item = document.createElement('span');
-        item.className = 'legend-item';
+        const item = Overseer.node('span', null, 'legend-item');
         if (entry.title) item.title = entry.title;
-        const swatch = document.createElement('span');
-        swatch.className = 'legend-swatch';
-        swatch.dataset.shape = entry.shape || 'line';
+        const swatch = Overseer.node('span', null, 'legend-swatch');
+        swatch.dataset.shape = entry.shape;
         swatch.style.setProperty('--swatch', entry.color);
-        const value = document.createElement('span');
-        value.className = 'legend-value';
-        item.append(swatch, document.createTextNode(entry.label), value);
+        const value = Overseer.node('span', null, 'legend-value');
+        item.append(swatch, entry.label, value);
         return { ...entry, item, value };
       });
       const items = entries.map(entry => entry.item);
-      if (!items.length) {
-        const none = document.createElement('span');
-        none.className = 'legend-item text-faint';
-        none.textContent = empty;
-        items.push(none);
-      }
+      if (!items.length) items.push(Overseer.node('span', empty, 'legend-item text-faint'));
       legend.replaceChildren(...items, stamp);
       paint();
     },
@@ -191,25 +199,17 @@ function legendReadout(chart, legend, { empty = 'No series to show' } = {}) {
   };
 }
 
-function mergeChartOptions(base, overrides) {
-  const merged = { ...base };
-  for (const [key, value] of Object.entries(overrides)) {
-    const current = merged[key];
-    merged[key] = value && typeof value === 'object' && !Array.isArray(value)
-        && current && typeof current === 'object' && !Array.isArray(current)
-      ? mergeChartOptions(current, value)
-      : value;
-  }
-  return merged;
-}
+/* A venue's line. The legend names it and gives its value, so it carries no
+ * label or guide on the axis. */
+const LINE_OPTIONS = Object.freeze({ lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
 
 /* Every chart starts from the same chrome; pass only what differs. The
  * TradingView attribution is shown once in the page footer instead of a logo
  * over each plot. Charts size themselves to their container (autoSize), so
  * the container must have a definite height. A tiny minimum bar spacing lets
  * fitContent() show the whole selected window on narrow screens. */
-function chartOptions(overrides = {}) {
-  return mergeChartOptions({
+function createChart(container, options = {}) {
+  const chart = LightweightCharts.createChart(container, {
     autoSize: true,
     layout: {
       background: { color: 'transparent' },
@@ -231,5 +231,7 @@ function chartOptions(overrides = {}) {
     },
     rightPriceScale: { borderColor: CHART_THEME.border },
     leftPriceScale: { borderColor: CHART_THEME.border },
-  }, overrides);
+  });
+  chart.applyOptions(options);
+  return chart;
 }

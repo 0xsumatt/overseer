@@ -25,7 +25,6 @@
       leaf: words(path.split('/').pop()),
     });
   });
-  if (!commands.length) return;
 
   const USAGE = { asset: '[asset]', assets: '[asset…]', venue: '[venue]', venues: '[venue…]' };
   const TAKES = { asset: 'one asset', assets: 'assets', venue: 'one venue', venues: 'venues' };

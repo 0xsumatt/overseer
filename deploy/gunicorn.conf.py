@@ -13,9 +13,10 @@ os.environ["OVERSEER_CACHE_GENERATION"] = str(time.time_ns())
 
 bind = "127.0.0.1:8000"
 workers = 2
-# Reserve request capacity for analytics while Positions waits on venue reads.
+# Threads mostly wait, for exchanges or for one of the worker's four database
+# connections (ReadStorage), so answers already cached still find a free one.
 worker_class = "gthread"
-threads = 4
+threads = 16
 
 # Fail a genuinely wedged request, but leave enough room for a cold database
 # query. SIGTERM/SIGQUIT then gives in-flight requests the same grace period.

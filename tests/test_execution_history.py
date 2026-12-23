@@ -9,7 +9,6 @@ from core import execution_fees
 from core.execution import BookLevel, DepthBook
 from core.execution_history import HISTORY_NOTIONALS, history_samples, summarise
 from scheduler.jobs import capture_execution_history
-from web import create_app
 
 D = Decimal
 NOW = datetime(2026, 10, 18, 12, tzinfo=timezone.utc)
@@ -163,7 +162,6 @@ class Registry:
         return {"binance_perp": "BTC/USDT", "bybit_perp": "BTC/USDT"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("result,status,samples,depth_rows", [
     ({"books": [live_book("binance_perp"), live_book("bybit_perp")], "errors": {}, "fx": {"rates": {"USD": "1"}}},
      "ok", 12, 2),
@@ -178,17 +176,6 @@ async def test_capture_job_records_samples_and_depth_only_when_some_venue_answer
     assert outcome.status == status
     assert (len(storage.samples), len(storage.depth)) == (samples, depth_rows)
     assert outcome.new_rows == samples + depth_rows
-
-
-@pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("OVERSEER_MOCK", "1")
-    monkeypatch.setenv("FLASK_SECRET_KEY", "history-test")
-    monkeypatch.delenv("OVERSEER_PROXY_HOPS", raising=False)
-    monkeypatch.delenv("OVERSEER_SECURE_COOKIES", raising=False)
-    app = create_app()
-    app.config["TESTING"] = True
-    return app.test_client()
 
 
 @pytest.mark.parametrize("query", [

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -12,9 +13,8 @@ from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook
-from data_collection.base import BaseExchangeScraper, Capability
+from data_collection.base import BaseExchangeScraper
 from data_collection.http import HttpClient
-from data_collection.ratelimit import RateLimiter
 from data_collection.ws import json_frame
 
 log = logging.getLogger("overseer.rise")
@@ -67,16 +67,7 @@ class RiseScraper(BaseExchangeScraper):
     base_url: ClassVar[str] = "https://api.rise.trade"
     market_type: ClassVar[MarketType] = MarketType.PERP       # perp-only venue
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
-    capabilities: ClassVar[frozenset[Capability]] = frozenset(
-        {
-            Capability.OHLCV,
-            Capability.FUNDING,
-            Capability.LIQUIDITY,
-            Capability.VENUE_VOLUME,
-            Capability.BBO,
-            Capability.MARKETS,
-        }
-    )
+    rate_limit: ClassVar[tuple[int, int]] = (300, 20)
 
     _MARKET_MAP_TTL: ClassVar[float] = 1800.0
     # The REST current_funding_rate repeats the last settlement and
@@ -90,31 +81,16 @@ class RiseScraper(BaseExchangeScraper):
         self._markets: dict[str, dict] | None = None      
         self._markets_at: float = 0.0
 
-    def _build_http(self) -> HttpClient:
-        return HttpClient(
-            limiter=RateLimiter.per_minute(300, burst=20),   
-            default_headers={"User-Agent": "overseer/0.1"},
-        )
-
-
-
-    def to_symbol(self, native: str) -> str:
-        return native
-
-    def to_native(self, symbol: str) -> str:
-        return symbol
-
-    
+    async def _get(self, path: str, **params: str) -> dict:
+        payload = await self.http.get_json(f"{self.base_url}/v1{path}", params=params or None)
+        return payload.get("data") or {}
 
     async def _market_map(self, refresh: bool = False) -> dict[str, dict]:
-        import time
         expired = (time.monotonic() - self._markets_at) > self._MARKET_MAP_TTL
         if self._markets is None or refresh or expired:
-            params = {"force_refresh": "true"} if refresh else None
-            payload = await self.http.get_json(f"{self.base_url}/v1/markets", params=params)
-            markets = (payload.get("data") or {}).get("markets", [])
+            data = await self._get("/markets", **({"force_refresh": "true"} if refresh else {}))
             mapping: dict[str, dict] = {}
-            for m in markets or []:
+            for m in data.get("markets") or []:
                 name = (m.get("config") or {}).get("name")
                 if name:
                     mapping[name] = m
@@ -152,99 +128,49 @@ class RiseScraper(BaseExchangeScraper):
         ]
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
-        market_id = await self._market_id(symbol)
-        payload = await self.http.get_json(
-            f"{self.base_url}/v1/orderbook", params={"market_id": str(market_id)}
-        )
-        book = payload.get("data") or {}
-        bids, asks = book.get("bids", []), book.get("asks", [])
-        if not bids or not asks:
-            raise RuntimeError(f"rise returned an empty book for {symbol}")
-        bid = max(bids, key=lambda row: self._dec(row["price"]))
-        ask = min(asks, key=lambda row: self._dec(row["price"]))
-        return TopOfBook(
-            exchange=self.exchange,
-            symbol=symbol,
-            quote_currency=self.quote_currency,
-            ts=datetime.now(timezone.utc),
-            bid_price=self._dec(bid["price"]),
-            bid_size=self._dec(bid["quantity"]),
-            ask_price=self._dec(ask["price"]),
-            ask_size=self._dec(ask["quantity"]),
-        )
-
-    
+        book = await self._get("/orderbook", market_id=str(await self._market_id(symbol)))
+        bids, asks = ([(row["price"], row["quantity"]) for row in book.get(side) or []]
+                      for side in ("bids", "asks"))
+        return self._top_of_book(symbol, bids, asks)
 
     async def fetch_ohlcv(
-        self, symbol: str, interval: Timeframe, since: datetime, *, limit: int = 1000
+        self, symbol: str, interval: Timeframe, since: datetime
     ) -> Sequence[OHLCV]:
-        market_id = await self._market_id(symbol)
-        payload = await self.http.get_json(
-            f"{self.base_url}/v1/markets/id/{market_id}/trading-view-data",
-            params={
+        data = await self._get(
+            f"/markets/id/{await self._market_id(symbol)}/trading-view-data",
+            **{
                 "interval": str(_INTERVALS_NS[interval]),
                 "from": str(_to_ns(since)),
                 "to": str(_to_ns(datetime.now(timezone.utc))),
             },
         )
-      
-        candles = (payload.get("data") or {}).get("data", [])
         out = [
-            OHLCV(
-                exchange=self.exchange,
-                market_type=self.market_type,
-                symbol=symbol,
-                interval=interval,
-                ts=_from_ns(c["time"]),
-                open=self._dec(c.get("open", 0) or 0),
-                high=self._dec(c.get("high", 0) or 0),
-                low=self._dec(c.get("low", 0) or 0),
-                close=self._dec(c.get("close", 0) or 0),
-                volume=self._dec(c.get("volume", 0) or 0),
-            )
-            for c in candles or []
+            self._bar(symbol, interval, _from_ns(c["time"]),
+                      *(c.get(field) or 0 for field in ("open", "high", "low", "close", "volume")))
+            for c in data.get("data") or []
         ]
         out.sort(key=lambda b: b.ts)
         return out
 
-  
-
     async def fetch_funding(
-        self, symbol: str, since: datetime, *, limit: int = 1000, max_pages: int = 10
+        self, symbol: str, since: datetime
     ) -> Sequence[FundingRate]:
         market_id = await self._market_id(symbol)
         out: list[FundingRate] = []
-        page = 1
-        while page <= max_pages:
-            payload = await self.http.get_json(
-                f"{self.base_url}/v1/markets/id/{market_id}/funding-rate-history",
-                params={
-                    "start_time": str(_to_ns(since)),
-                    "end_time": str(_to_ns(datetime.now(timezone.utc))),
-                    "limit": str(limit),
-                    "page": str(page),
-                },
+        for page in range(1, 11):
+            data = await self._get(
+                f"/markets/id/{market_id}/funding-rate-history",
+                start_time=str(_to_ns(since)), end_time=str(_to_ns(datetime.now(timezone.utc))),
+                limit="1000", page=str(page),
             )
-            data = payload.get("data") or {}
             for r in data.get("records", []) or []:
                 start_ns, end_ns = int(r["start_time"]), int(r["end_time"])
                 hours = max(1, round((end_ns - start_ns) / (3600 * _NS)))
-                out.append(
-                    FundingRate(
-                        exchange=self.exchange,
-                        symbol=symbol,
-                        ts=_from_ns(end_ns),           
-                        rate=self._dec(r["funding_rate"]),
-                        interval_hours=hours,
-                    )
-                )
+                out.append(self._funding(symbol, _from_ns(end_ns), r["funding_rate"], hours))
             if not data.get("has_next_page"):
                 break
-            page += 1
         out.sort(key=lambda x: x.ts)
         return out
-
-   
 
     async def _expected_funding(self) -> dict[str, dict]:
         """market_id -> the estimate for the next settlement, from the first
@@ -271,37 +197,22 @@ class RiseScraper(BaseExchangeScraper):
         markets = await self._market_map(refresh=True)
         estimates = await self._expected_funding()
         now = datetime.now(timezone.utc)
-        wanted = list(symbols) if symbols else [
-            name for name, m in markets.items() if self._is_live(m)
-        ]
         out: list[LiquiditySnapshot] = []
-        for symbol in wanted:
+        for symbol in symbols:
             m = markets.get(symbol)
             if m is None:
                 continue
             interval_ns = int(m.get("funding_interval", 0) or 0)
-            interval_hours = max(1, interval_ns // (3600 * _NS)) if interval_ns else 1
             estimate = estimates.get(str(m.get("market_id")))
-            current_rate = estimate.get("estimated_rate") if estimate else None
             next_funding = (estimate or m).get("next_funding_time")
-            out.append(
-                LiquiditySnapshot(
-                    exchange=self.exchange,
-                    symbol=symbol,
-                    ts=now,
-                    open_interest=self._dec(m.get("open_interest", 0) or 0),
-                    volume_24h=self._dec(m.get("quote_volume_24h", 0) or 0),
-                    mark_price=self._dec(m.get("mark_price", 0) or 0),
-                    index_price=self._dec(m["index_price"]),
-                    current_funding_rate=(
-                        self._dec(current_rate) if current_rate not in (None, "") else None
-                    ),
-                    funding_interval_hours=interval_hours,
-                    next_funding_at=(
-                        _from_ns(next_funding) if next_funding else None
-                    ),
-                )
-            )
+            out.append(self._snapshot(
+                symbol, now,
+                open_interest=m.get("open_interest") or 0, volume=m.get("quote_volume_24h") or 0,
+                mark=m.get("mark_price") or 0, index=self._dec(m["index_price"]),
+                rate=estimate.get("estimated_rate") if estimate else None,
+                hours=max(1, interval_ns // (3600 * _NS)),
+                next_funding=_from_ns(next_funding) if next_funding else None,
+            ))
         return out
 
     async def fetch_venue_volume(self) -> dict:

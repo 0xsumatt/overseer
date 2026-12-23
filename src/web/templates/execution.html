@@ -93,7 +93,7 @@
           <th scope="col" class="sticky-col">Venue</th>
           {% for notional in execution_config.notionals %}
           <th scope="col" class="num" data-execution-notional="{{ notional }}">
-            <button type="button" class="execution-sort" data-execution-sort="{{ loop.index0 }}"><span class="execution-notional">{{ notional_label(notional) }}</span></button>
+            <button type="button" class="execution-sort" data-execution-sort="{{ loop.index0 }}" aria-label="Sort venues by {{ notional_label(notional) }}, best first"><span class="execution-notional">{{ notional_label(notional) }}</span></button>
             <span class="execution-quantity"><span class="skeleton" style="width: 8ch" aria-hidden="true"></span></span>
           </th>
           {% endfor %}

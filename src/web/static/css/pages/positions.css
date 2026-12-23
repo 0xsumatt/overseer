@@ -15,7 +15,7 @@
 
   /* ---- tones and text roles ------------------------------------------- */
   .positions-muted { @apply text-label text-faint; }
-  .positions-warning { @apply text-phosphor; }
+  .positions-warning { @apply text-warn; }
   .positions-error { @apply text-loss; }
   .positions-long { @apply text-long; }
   .positions-short { @apply text-short; }

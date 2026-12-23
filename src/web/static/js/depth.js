@@ -9,10 +9,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const configNode = $('depth-config');
-  if (!configNode) return;
-  const config = JSON.parse(configNode.textContent);
-  if (!config.assets?.length) return;
+  const config = JSON.parse($('depth-config').textContent);
 
   const assetSelect = $('depth-asset');
   const venueSelect = $('depth-venue');
@@ -24,14 +21,14 @@
   const chartNode = $('depth-chart');
   const pageState = Overseer.pageState();
   const filters = Overseer.filterState('depth');
-  const windowBps = Number(config.window_bps) || 100;
+  const windowBps = config.window_bps;
   const assetsById = new Map(config.assets.map(asset => [asset.id, asset]));
   // Fills are batched into this many strengths, so a paint stays cheap.
   const STRENGTH_STEPS = 12;
 
-  const bpsText = value => Number(value).toLocaleString('en-US', {maximumFractionDigits: 1});
+  const bpsText = value => value.toLocaleString('en-US', {maximumFractionDigits: 1});
   const stepText = seconds => (seconds >= 3600 ? `one snapshot per ${seconds / 3600} h` : `one snapshot per ${seconds / 60} min`);
-  const visibleBps = reach => Math.min(Number(reach) || 0, windowBps);
+  const visibleBps = reach => Math.min(reach, windowBps);
 
   // Each view maps a signed distance from a column's mid, in bps, onto the
   // chart's vertical axis, and says what the line series plots.
@@ -72,130 +69,19 @@
     return values[Math.min(values.length - 1, Math.floor(values.length * 0.95))];
   }
 
-  class DepthHeatmap {
-    constructor() {
-      this.slots = [];
-      this.scale = 1;
-      this.axis = VIEWS.mid;
-      this.chart = null;
-      this.series = null;
-      this.requestUpdate = null;
-      const heatmap = this;
-      this.paneView = {
-        zOrder: () => 'bottom',
-        renderer: () => ({draw() {}, drawBackground: target => heatmap.paint(target)}),
-      };
-    }
-    attached({chart, series, requestUpdate}) {
-      this.chart = chart;
-      this.series = series;
-      this.requestUpdate = requestUpdate;
-    }
-    detached() {
-      this.chart = null;
-      this.series = null;
-      this.requestUpdate = null;
-    }
-    updateAllViews() {}
-    paneViews() {
-      return [this.paneView];
-    }
-    setData(slots, scale, axis) {
-      this.slots = slots;
-      this.scale = scale;
-      this.axis = axis;
-      this.requestUpdate?.();
-    }
-    // Keep the part of each book that was shown in view, not the empty
-    // window beyond it.
-    autoscaleInfo(from, to) {
-      let low = Infinity;
-      let high = -Infinity;
-      for (let i = Math.max(0, Math.floor(from)); i <= Math.min(this.slots.length - 1, Math.ceil(to)); i++) {
-        const column = this.slots[i].column;
-        if (!column) continue;
-        low = Math.min(low, this.axis.value(column, -visibleBps(column.bid_reach_bps)));
-        high = Math.max(high, this.axis.value(column, visibleBps(column.ask_reach_bps)));
-      }
-      return low < high ? {priceRange: {minValue: low, maxValue: high}} : null;
-    }
-    paint(target) {
-      const {chart, series, slots, axis} = this;
-      if (!chart || !series || !slots.length) return;
-      const timeScale = chart.timeScale();
-      const range = timeScale.getVisibleLogicalRange();
-      const x0 = timeScale.logicalToCoordinate(0);
-      const x1 = timeScale.logicalToCoordinate(1);
-      const sample = slots.find(slot => slot.column)?.column;
-      if (!range || x0 === null || x1 === null || !sample) return;
-      // Both views are linear in bps, so two reference values place every edge.
-      const a = axis.value(sample, 0);
-      const b = axis.value(sample, 100);
-      const yA = series.priceToCoordinate(a);
-      const yB = series.priceToCoordinate(b);
-      if (yA === null || yB === null) return;
-      const slope = (yB - yA) / (b - a);
-      const y = (column, bps) => yA + (axis.value(column, bps) - a) * slope;
-      const spacing = Math.max(1, x1 - x0);
-      target.useBitmapCoordinateSpace(({context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr}) => {
-        const band = [];
-        const cells = {
-          bids: Array.from({length: STRENGTH_STEPS}, () => []),
-          asks: Array.from({length: STRENGTH_STEPS}, () => []),
-        };
-        const rect = (list, left, width, top, bottom) => {
-          const start = Math.floor(Math.min(top, bottom) * vr);
-          list.push(left, start, width, Math.max(1, Math.ceil(Math.max(top, bottom) * vr) - start));
-        };
-        const last = Math.min(slots.length - 1, Math.ceil(range.to) + 1);
-        for (let i = Math.max(0, Math.floor(range.from) - 1); i <= last; i++) {
-          const column = slots[i].column;
-          const x = column ? timeScale.logicalToCoordinate(i) : null;
-          if (x === null) continue;
-          const left = Math.round((x - spacing / 2) * hr);
-          const width = Math.max(1, Math.round((x + spacing / 2) * hr) - left);
-          rect(band, left, width, y(column, visibleBps(column.ask_reach_bps)), y(column, -visibleBps(column.bid_reach_bps)));
-          for (const [side, sign] of [['bids', -1], ['asks', 1]]) {
-            // The outermost bucket ends where the book did, not at its own edge.
-            const reach = visibleBps(sign < 0 ? column.bid_reach_bps : column.ask_reach_bps);
-            column[side].forEach((size, index) => {
-              if (!size) return;
-              const strength = Math.min(1, Math.sqrt(cellUsd(column, size, index, sign < 0) / this.scale));
-              rect(cells[side][Math.min(STRENGTH_STEPS - 1, Math.floor(strength * STRENGTH_STEPS))], left, width,
-                   y(column, sign * index * column.bucket_bps),
-                   y(column, sign * Math.min((index + 1) * column.bucket_bps, reach)));
-            });
-          }
-        }
-        ctx.save();
-        ctx.fillStyle = CHART_THEME.border;
-        ctx.globalAlpha = 0.35;
-        for (let k = 0; k < band.length; k += 4) ctx.fillRect(band[k], band[k + 1], band[k + 2], band[k + 3]);
-        for (const [side, color] of [['bids', CHART_THEME.long], ['asks', CHART_THEME.short]]) {
-          ctx.fillStyle = color;
-          cells[side].forEach((list, step) => {
-            ctx.globalAlpha = 0.16 + 0.84 * (step + 1) / STRENGTH_STEPS;
-            for (let k = 0; k < list.length; k += 4) ctx.fillRect(list[k], list[k + 1], list[k + 2], list[k + 3]);
-          });
-        }
-        ctx.restore();
-      });
-    }
-  }
-
-  const chart = LightweightCharts.createChart(chartNode, chartOptions({
+  const chart = createChart(chartNode, {
     // A free crosshair: the readout needs the level under the pointer, not
     // the line it would snap to.
     crosshair: {mode: LightweightCharts.CrosshairMode.Normal},
     rightPriceScale: {scaleMargins: {top: 0.08, bottom: 0.08}},
-  }));
+  });
   const lineSeries = chart.addLineSeries({
     color: CHART_THEME.text, lineWidth: 1, priceFormat: VIEWS.mid.priceFormat,
     lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
   });
-  const heatmap = new DepthHeatmap();
-  lineSeries.attachPrimitive(heatmap);
 
+  // What the heatmap paints: one slot per step of the window, with its stored
+  // book or null, and the size in USD that gets full colour.
   let loaded = null;
   let latest = null;
   let slots = [];
@@ -203,6 +89,87 @@
   let scale = 1;
   let view = filters.get('view') === 'price' ? 'price' : 'mid';
   let request = 0;
+
+  // Keep the part of each book that was shown in view, not the empty
+  // window beyond it.
+  function autoscaleInfo(from, to) {
+    const axis = VIEWS[view];
+    let low = Infinity;
+    let high = -Infinity;
+    for (let i = Math.max(0, Math.floor(from)); i <= Math.min(slots.length - 1, Math.ceil(to)); i++) {
+      const column = slots[i].column;
+      if (!column) continue;
+      low = Math.min(low, axis.value(column, -visibleBps(column.bid_reach_bps)));
+      high = Math.max(high, axis.value(column, visibleBps(column.ask_reach_bps)));
+    }
+    return low < high ? {priceRange: {minValue: low, maxValue: high}} : null;
+  }
+  function paint(target) {
+    const axis = VIEWS[view];
+    const timeScale = chart.timeScale();
+    const range = timeScale.getVisibleLogicalRange();
+    const x0 = timeScale.logicalToCoordinate(0);
+    const x1 = timeScale.logicalToCoordinate(1);
+    const sample = slots.find(slot => slot.column)?.column;
+    if (!range || x0 === null || x1 === null || !sample) return;
+    // Both views are linear in bps, so two reference values place every edge.
+    const a = axis.value(sample, 0);
+    const b = axis.value(sample, 100);
+    const yA = lineSeries.priceToCoordinate(a);
+    const yB = lineSeries.priceToCoordinate(b);
+    if (yA === null || yB === null) return;
+    const slope = (yB - yA) / (b - a);
+    const y = (column, bps) => yA + (axis.value(column, bps) - a) * slope;
+    const spacing = Math.max(1, x1 - x0);
+    target.useBitmapCoordinateSpace(({context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr}) => {
+      const band = [];
+      const cells = {
+        bids: Array.from({length: STRENGTH_STEPS}, () => []),
+        asks: Array.from({length: STRENGTH_STEPS}, () => []),
+      };
+      const rect = (list, left, width, top, bottom) => {
+        const start = Math.floor(Math.min(top, bottom) * vr);
+        list.push(left, start, width, Math.max(1, Math.ceil(Math.max(top, bottom) * vr) - start));
+      };
+      const fill = list => {
+        for (let k = 0; k < list.length; k += 4) ctx.fillRect(list[k], list[k + 1], list[k + 2], list[k + 3]);
+      };
+      const last = Math.min(slots.length - 1, Math.ceil(range.to) + 1);
+      for (let i = Math.max(0, Math.floor(range.from) - 1); i <= last; i++) {
+        const column = slots[i].column;
+        const x = column ? timeScale.logicalToCoordinate(i) : null;
+        if (x === null) continue;
+        const left = Math.round((x - spacing / 2) * hr);
+        const width = Math.max(1, Math.round((x + spacing / 2) * hr) - left);
+        rect(band, left, width, y(column, visibleBps(column.ask_reach_bps)), y(column, -visibleBps(column.bid_reach_bps)));
+        for (const [side, sign] of [['bids', -1], ['asks', 1]]) {
+          // The outermost bucket ends where the book did, not at its own edge.
+          const reach = visibleBps(sign < 0 ? column.bid_reach_bps : column.ask_reach_bps);
+          column[side].forEach((size, index) => {
+            if (!size) return;
+            const strength = Math.min(1, Math.sqrt(cellUsd(column, size, index, sign < 0) / scale));
+            rect(cells[side][Math.min(STRENGTH_STEPS - 1, Math.floor(strength * STRENGTH_STEPS))], left, width,
+                 y(column, sign * index * column.bucket_bps),
+                 y(column, sign * Math.min((index + 1) * column.bucket_bps, reach)));
+          });
+        }
+      }
+      ctx.save();
+      ctx.fillStyle = CHART_THEME.border;
+      ctx.globalAlpha = 0.35;
+      fill(band);
+      for (const [side, color] of [['bids', CHART_THEME.long], ['asks', CHART_THEME.short]]) {
+        ctx.fillStyle = color;
+        cells[side].forEach((list, step) => {
+          ctx.globalAlpha = 0.16 + 0.84 * (step + 1) / STRENGTH_STEPS;
+          fill(list);
+        });
+      }
+      ctx.restore();
+    });
+  }
+  const paneViews = [{zOrder: () => 'bottom', renderer: () => ({draw() {}, drawBackground: paint})}];
+  lineSeries.attachPrimitive({paneViews: () => paneViews, autoscaleInfo});
 
   function summary(column) {
     return `${Fmt.dateTime(column.captured_at)} · mid ${formatChartNumber(column.mid)} ${column.quote_currency}`
@@ -213,23 +180,25 @@
     readout.textContent = latest ? `Latest ${summary(latest)}` : '';
   }
   // Redraws the current data in the current view; the time range stays put.
+  // New line data repaints the heatmap with it.
   function draw() {
     const axis = VIEWS[view];
     for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.depthView === view));
     lineSeries.applyOptions({priceFormat: axis.priceFormat});
     lineSeries.setData(slots.map(slot => (slot.column ? {time: slot.time, value: axis.line(slot.column)} : {time: slot.time})));
-    heatmap.setData(slots, scale, axis);
   }
   function render(data) {
     loaded = data;
-    const columns = data.columns || [];
-    scope.textContent = `${data.asset} on ${labelFor(data.identity)} · ${stepText(data.step_seconds)}`;
+    const columns = data.columns;
+    const market = `${data.asset} on ${labelFor(data.identity)}`;
+    scope.textContent = `${market} · ${stepText(data.step_seconds)}`;
+    latest = columns.at(-1) || null;
     slots = [];
-    if (columns.length) {
+    if (latest) {
       const byTime = new Map(columns.map(column => [column.time, column]));
       // Every slot from the first column to the last, so a gap in storage
       // stays a visible gap rather than closing up.
-      for (let time = columns[0].time; time <= columns[columns.length - 1].time; time += data.step_seconds) {
+      for (let time = columns[0].time; time <= latest.time; time += data.step_seconds) {
         slots.push({time, column: byTime.get(time) || null});
       }
     }
@@ -237,13 +206,12 @@
     scale = strengthScale(columns);
     draw();
     chart.timeScale().fitContent();
-    latest = columns[columns.length - 1] || null;
     scaleNote.textContent = latest ? `Full colour at ${Fmt.usdCompact(scale)}+ per 1 bps bucket` : '';
     chartNode.setAttribute('aria-label', latest
-      ? `Order-book depth for ${data.asset} on ${labelFor(data.identity)}, ${columns.length} snapshots. Latest: ${summary(latest)}.`
-      : `No order-book depth stored for ${data.asset} on ${labelFor(data.identity)} in this window.`);
+      ? `Order-book depth for ${market}, ${columns.length} snapshots. Latest: ${summary(latest)}.`
+      : `No order-book depth stored for ${market} in this window.`);
     if (latest) pageState.ready();
-    else pageState.empty(`No depth stored for ${data.asset} on ${labelFor(data.identity)} in this window. Snapshots are saved every 5 minutes while the scheduler runs.`);
+    else pageState.empty(`No depth stored for ${market} in this window. Snapshots are saved every 5 minutes while the scheduler runs.`);
     showLatest();
   }
   async function load({refresh = null} = {}) {
@@ -278,7 +246,7 @@
     const below = offset < 0;
     const distance = Math.abs(offset);
     const side = below ? 'bids' : 'asks';
-    const reach = Number(below ? column.bid_reach_bps : column.ask_reach_bps);
+    const reach = below ? column.bid_reach_bps : column.ask_reach_bps;
     const price = column.mid * (1 + offset / 10000);
     const at = `${Fmt.dateTime(column.captured_at)} · ${formatChartNumber(price)} ${column.quote_currency}`;
     if (distance >= windowBps) {
@@ -298,46 +266,33 @@
   });
 
   function fillVenues() {
-    const venues = assetsById.get(assetSelect.value)?.venues || [];
-    venueSelect.replaceChildren(...venues.map(venue => {
+    venueSelect.replaceChildren(...assetsById.get(assetSelect.value).venues.map(venue => {
       const option = new Option(labelFor(venue.identity), venue.id);
-      if (venue.label) option.title = venue.label;
+      option.title = venue.label;
       return option;
     }));
     filters.restoreSelect(venueSelect, 'venue');
   }
-  filters.restoreSelect(assetSelect, 'asset');
+  filters.bindSelect(assetSelect, () => { fillVenues(); load(); }, 'asset');
   // Go-to prompt (`depth eth bybit`): saves the asset, then that asset's listing
   // of the venue, as choosing them would; fillVenues() restores the venue.
   const args = Overseer.commandArgs();
   if (args) {
     const [asset, ...extraAssets] = args.assets;
-    if (asset && [...assetSelect.options].some(option => option.value === asset)) {
+    if (assetsById.has(asset)) {
       assetSelect.value = asset;
       filters.set('asset', asset);
     } else if (asset) args.skip(`${asset} has no depth history.`);
     for (const other of extraAssets) args.skip(`Depth shows one asset; ${other} was not applied.`);
     const [venue, ...extraVenues] = args.venues;
-    const listing = venue && assetsById.get(assetSelect.value)?.venues.find(each => each.identity === venue);
+    const listing = venue && assetsById.get(assetSelect.value).venues.find(each => each.identity === venue);
     if (listing) filters.set('venue', listing.id);
     else if (venue) args.skip(`${labelFor(venue)} has no ${assetSelect.value} depth.`);
     for (const other of extraVenues) args.skip(`Depth shows one venue; ${labelFor(other)} was not applied.`);
   }
-  filters.restoreSelect(windowSelect, 'hours');
   fillVenues();
-  assetSelect.addEventListener('change', () => {
-    filters.set('asset', assetSelect.value);
-    fillVenues();
-    load();
-  });
-  venueSelect.addEventListener('change', () => {
-    filters.set('venue', venueSelect.value);
-    load();
-  });
-  windowSelect.addEventListener('change', () => {
-    filters.set('hours', windowSelect.value);
-    load();
-  });
+  filters.bindSelect(venueSelect, load, 'venue');
+  filters.bindSelect(windowSelect, load, 'hours');
   for (const button of viewButtons) {
     button.addEventListener('click', () => {
       view = button.dataset.depthView;

@@ -7,13 +7,7 @@ from typing import Any, ClassVar
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import FundingRate, LiquiditySnapshot, Listing, OHLCV, TopOfBook
 from data_collection.base import BaseExchangeScraper, Capability
-from data_collection.http import HttpClient
-from data_collection.ratelimit import RateLimiter
-
-_QUOTES: tuple[str, ...] = (
-    "USDT", "USDC", "FDUSD", "TUSD", "DAI", "USD",
-    "BTC", "ETH", "EUR", "TRY", "GBP", "BRL",
-)
+from data_collection.exchanges.binance import to_canonical
 
 _INTERVALS: dict[Timeframe, str] = {
     Timeframe.M1: "1", Timeframe.M3: "3", Timeframe.M5: "5",
@@ -21,16 +15,12 @@ _INTERVALS: dict[Timeframe, str] = {
     Timeframe.H2: "120", Timeframe.H4: "240", Timeframe.H8: "480",
     Timeframe.H12: "720", Timeframe.D1: "D",
 }
+_MAX_LOOKBACK_MS = 60 * 86_400_000
 
 
-
-def _window_ms(since: datetime, max_lookback_days: int = 60) -> tuple[int, int]:
-
-    now = datetime.now(timezone.utc)
-    end_ms = int(now.timestamp() * 1000)
-    floor = end_ms - max_lookback_days * 86_400_000
-    start_ms = int(since.timestamp() * 1000)
-    start_ms = max(start_ms, floor)         
+def _window_ms(since: datetime) -> tuple[int, int]:
+    end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start_ms = max(int(since.timestamp() * 1000), end_ms - _MAX_LOOKBACK_MS)
     if start_ms >= end_ms:
         start_ms = end_ms - 60_000           
     return start_ms, end_ms
@@ -45,14 +35,6 @@ _THROTTLE_RETRIES = 2
 _THROTTLE_WAIT_SECONDS = 1.0
 
 
-def to_canonical(native: str) -> str:
-    native = native.upper()
-    for quote in _QUOTES:
-        if native.endswith(quote) and len(native) > len(quote):
-            return f"{native[: -len(quote)]}/{quote}"
-    return native
-
-
 class BybitSpotScraper(BaseExchangeScraper):
     exchange: ClassVar[Exchange] = Exchange.BYBIT
     base_url: ClassVar[str] = "https://api.bybit.com"
@@ -62,17 +44,11 @@ class BybitSpotScraper(BaseExchangeScraper):
     capabilities: ClassVar[frozenset[Capability]] = frozenset(
         {Capability.OHLCV, Capability.VENUE_VOLUME, Capability.BBO, Capability.MARKETS}
     )
+    rate_limit: ClassVar[tuple[int, int]] = (300, 10)
     # instruments-info lists only Trading markets unless asked for one other
     # status; spot ignores the filter, linear keeps pre-launch markets apart.
     _market_status_queries: ClassVar[tuple[str | None, ...]] = (None,)
     _listed_statuses: ClassVar[frozenset[str]] = frozenset({"Trading", "PreLaunch"})
-
-    def _build_http(self) -> HttpClient:
-        return HttpClient(
-            limiter=RateLimiter.per_second(5, burst=10),
-            default_headers={"User-Agent": "overseer/0.1"},
-        )
-
 
     async def _get(self, path: str, params: dict[str, str]) -> Any:
         """`result` of a public GET. While a throttled request waits to retry,
@@ -103,56 +79,36 @@ class BybitSpotScraper(BaseExchangeScraper):
         if not rows:
             raise RuntimeError(f"bybit returned no BBO for {native}")
         row = rows[0]
-        return TopOfBook(
-            exchange=self.exchange,
-            symbol=self.to_symbol(native),
-            quote_currency=self.quote_currency,
-            ts=datetime.now(timezone.utc),
-            bid_price=self._dec(row["bid1Price"]),
-            bid_size=self._dec(row["bid1Size"]),
-            ask_price=self._dec(row["ask1Price"]),
-            ask_size=self._dec(row["ask1Size"]),
+        return self._top_of_book(
+            self.to_symbol(native),
+            [(row["bid1Price"], row["bid1Size"])], [(row["ask1Price"], row["ask1Size"])],
         )
 
-
     async def fetch_ohlcv(
-        self, symbol: str, interval: Timeframe, since: datetime, *, limit: int = 1000
+        self, symbol: str, interval: Timeframe, since: datetime
     ) -> Sequence[OHLCV]:
+        native = self.to_native(symbol)
         start_ms, end_ms = _window_ms(since)
         rows = (await self._get(
             "/v5/market/kline",
             {
                 "category": self.category,
-                "symbol": self.to_native(symbol),
+                "symbol": native,
                 "interval": _INTERVALS[interval],
                 "start": str(start_ms),
                 "end": str(end_ms),
-                "limit": str(limit),
+                "limit": "1000",
             },
         ))["list"]
-        canonical = self.to_symbol(self.to_native(symbol))
-        out = [
-            OHLCV(
-                exchange=self.exchange,
-                market_type=self.market_type,
-                symbol=canonical,
-                interval=interval,
-                ts=self._from_ms(int(r[0])),
-                open=self._dec(r[1]), high=self._dec(r[2]),
-                low=self._dec(r[3]), close=self._dec(r[4]),
-                volume=self._dec(r[5]),                   
-            )
-            for r in rows
-        ]
-        out.reverse()         
-        return out
-
+        canonical = self.to_symbol(native)
+        # Newest first from Bybit.
+        return [self._bar(canonical, interval, self._from_ms(int(r[0])), *r[1:6])
+                for r in reversed(rows)]
 
     async def fetch_venue_volume(self) -> dict:
         items = (await self._get("/v5/market/tickers", {"category": self.category}))["list"]
         total = sum(self._dec(t["turnover24h"]) for t in items) if items else None
-        return {"spot": total, "perp": None} if self.market_type is MarketType.SPOT \
-            else {"spot": None, "perp": total}
+        return {"spot": None, "perp": None, self.market_type.value: total}
 
     async def _instruments(self, status: str | None) -> list[dict]:
         params = {"category": self.category, "limit": "1000"}
@@ -190,16 +146,7 @@ class BybitPerpScraper(BybitSpotScraper):
     market_type: ClassVar[MarketType] = MarketType.PERP
     category: ClassVar[str] = "linear"
     _market_status_queries: ClassVar[tuple[str | None, ...]] = (None, "PreLaunch")
-    capabilities: ClassVar[frozenset[Capability]] = frozenset(
-        {
-            Capability.OHLCV,
-            Capability.FUNDING,
-            Capability.LIQUIDITY,
-            Capability.VENUE_VOLUME,
-            Capability.BBO,
-            Capability.MARKETS,
-        }
-    )
+    capabilities: ClassVar[frozenset[Capability]] = frozenset(Capability)
 
     def _is_listed_market(self, info: dict) -> bool:
         # LinearFutures are dated; USDC perps fail the quote check.
@@ -222,7 +169,7 @@ class BybitPerpScraper(BybitSpotScraper):
         return self._funding_intervals[native]
 
     async def fetch_funding(
-        self, symbol: str, since: datetime, *, limit: int = 200
+        self, symbol: str, since: datetime
     ) -> Sequence[FundingRate]:
         native = self.to_native(symbol)
         start_ms, end_ms = _window_ms(since)
@@ -233,23 +180,15 @@ class BybitPerpScraper(BybitSpotScraper):
                 "symbol": native,
                 "startTime": str(start_ms),
                 "endTime": str(end_ms),
-                "limit": str(limit),
+                "limit": "200",
             },
         ))["list"]
         hours = await self._funding_interval(native)
         canonical = self.to_symbol(native)
-        out = [
-            FundingRate(
-                exchange=self.exchange,
-                symbol=canonical,
-                ts=self._from_ms(int(r["fundingRateTimestamp"])),
-                rate=self._dec(r["fundingRate"]),
-                interval_hours=hours,
-            )
-            for r in rows
+        return [
+            self._funding(canonical, self._from_ms(int(r["fundingRateTimestamp"])), r["fundingRate"], hours)
+            for r in reversed(rows)
         ]
-        out.reverse()         
-        return out
 
     async def fetch_liquidity(
         self, symbols: Sequence[str]
@@ -263,28 +202,12 @@ class BybitPerpScraper(BybitSpotScraper):
             if not items:
                 continue
             t = items[0]
-            hours = int(
-                t.get("fundingIntervalHour")
-                or await self._funding_interval(t["symbol"])
-            )
             next_funding = t.get("nextFundingTime")
-            current_rate = t.get("fundingRate")
-            out.append(
-                LiquiditySnapshot(
-                    exchange=self.exchange,
-                    symbol=self.to_symbol(t["symbol"]),
-                    ts=now,
-                    open_interest=self._dec(t["openInterest"]),
-                    volume_24h=self._dec(t["turnover24h"]),
-                    mark_price=self._dec(t["markPrice"]),
-                    index_price=self._dec(t["indexPrice"]),
-                    current_funding_rate=(
-                        self._dec(current_rate) if current_rate not in (None, "") else None
-                    ),
-                    funding_interval_hours=hours,
-                    next_funding_at=(
-                        self._from_ms(int(next_funding)) if next_funding else None
-                    ),
-                )
-            )
+            out.append(self._snapshot(
+                self.to_symbol(t["symbol"]), now,
+                open_interest=t["openInterest"], volume=t["turnover24h"],
+                mark=t["markPrice"], index=self._dec(t["indexPrice"]), rate=t.get("fundingRate"),
+                hours=int(t.get("fundingIntervalHour") or await self._funding_interval(t["symbol"])),
+                next_funding=self._from_ms(int(next_funding)) if next_funding else None,
+            ))
         return out

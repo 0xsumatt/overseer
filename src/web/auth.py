@@ -1,9 +1,9 @@
 """Authentication — Flask-Login over the users table.
 
 No self-registration: accounts exist only if created via the `flask create-user`
-CLI (see web/__init__.py). Role gating is a plain boolean flag on the user
-(`can_view_internal`) checked by the `role_required` decorator — deliberately
-simple for a handful of internal accounts.
+CLI (see web/__init__.py). Role gating is a plain boolean flag on the user,
+`can_view_internal`, which the health page checks — deliberately simple for a
+handful of internal accounts.
 
 Passwords use werkzeug's scrypt-based generate_password_hash. All queries run
 through the app's shared ReadStorage pool (auth reads/writes are tiny and rare;
@@ -12,10 +12,7 @@ they don't justify a second pool).
 
 from __future__ import annotations
 
-from functools import wraps
-
-from flask import abort
-from flask_login import LoginManager, UserMixin, current_user, login_required
+from flask_login import LoginManager, UserMixin
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from storage.queries import ReadStorage
@@ -70,19 +67,3 @@ def create_user(storage: ReadStorage, email: str, password: str, internal: bool)
             """,
             (email.strip().lower(), generate_password_hash(password), internal),
         )
-
-
-def role_required(flag: str):
-    """@role_required("can_view_internal") — 403 unless the flag is set."""
-
-    def deco(fn):
-        @wraps(fn)
-        @login_required
-        def wrapper(*args, **kwargs):
-            if not getattr(current_user, flag, False):
-                abort(403)
-            return fn(*args, **kwargs)
-
-        return wrapper
-
-    return deco

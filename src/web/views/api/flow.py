@@ -23,7 +23,7 @@ def trade_flow():
     """
     asset = request.args.get("asset", "")
     hours = int_arg("hours", 6, 1, 24 * 7)
-    bucket_minutes = int_arg("bucket", None, 1, 1440)
+    bucket_minutes = int_arg("bucket", 1 if hours <= 6 else 5 if hours <= 48 else 60, 1, 1440)
 
     registry = current_app.extensions["symbols"]
     native_symbols = list(set(registry.listings(asset).values()))

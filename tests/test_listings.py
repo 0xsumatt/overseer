@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from uuid import uuid4
 
-import asyncpg
-import pytest
 
 from core.models import Listing
 from scheduler.listings import Findings, Seen, check, posts
-from storage.writers import Storage
 
 MONDAY = datetime(2026, 11, 30, 6, 20, tzinfo=timezone.utc)
 EXCHANGES = {"bybit_perp": "Bybit", "bulk": "BULK", "qfex": "QFEX", "lighter": "Lighter",
@@ -85,34 +80,18 @@ def test_weekly_spreading_counts_exchanges_but_not_what_was_listed_before_checks
     assert check({}, markets, seen, EXCHANGES, MONDAY, weekly=False).spreading == []
 
 
-@pytest.mark.asyncio
-async def test_listings_round_trip_and_keep_when_first_seen() -> None:
-    dsn = os.environ.get("TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("TEST_DATABASE_URL is required for the PostgreSQL listings regression")
-    schema = f"venue_listings_{uuid4().hex}"
-    connection = await asyncpg.connect(dsn)
-    try:
-        await connection.execute(f"CREATE SCHEMA {schema}")
-        await connection.execute(f"SET search_path TO {schema}")
-        migrations = Path(__file__).resolve().parents[1] / "migrations"
-        await connection.execute((migrations / "016_venue_listings.sql").read_text())
-        storage = Storage(dsn)
-        storage._pool = connection  # type: ignore[assignment]
+async def test_listings_round_trip_and_keep_when_first_seen(database, storage) -> None:
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    await database.execute((migrations / "016_venue_listings.sql").read_text())
+    await storage.write_venue_listings([
+        ("bulk", "AAPL-USD", "AAPL", MONDAY, MONDAY, True),
+        ("qfex", "GOLD-USD", "XAU", None, None, False),
+    ])
+    later = MONDAY + timedelta(days=1)
+    await storage.write_venue_listings([("bulk", "AAPL-USD", "AAPL", later, later, False)])
 
-        await storage.write_venue_listings([
-            ("bulk", "AAPL-USD", "AAPL", MONDAY, MONDAY, True),
-            ("qfex", "GOLD-USD", "XAU", None, None, False),
-        ])
-        later = MONDAY + timedelta(days=1)
-        await storage.write_venue_listings([("bulk", "AAPL-USD", "AAPL", later, later, False)])
-
-        rows = {(r["venue"], r["symbol"]): tuple(r) for r in await storage.venue_listings()}
-        assert rows == {
-            ("bulk", "AAPL-USD"): ("bulk", "AAPL-USD", "AAPL", MONDAY, later, False),
-            ("qfex", "GOLD-USD"): ("qfex", "GOLD-USD", "XAU", None, None, False),
-        }
-    finally:
-        await connection.execute("RESET search_path")
-        await connection.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        await connection.close()
+    rows = {(r["venue"], r["symbol"]): tuple(r) for r in await storage.venue_listings()}
+    assert rows == {
+        ("bulk", "AAPL-USD"): ("bulk", "AAPL-USD", "AAPL", MONDAY, later, False),
+        ("qfex", "GOLD-USD"): ("qfex", "GOLD-USD", "XAU", None, None, False),
+    }

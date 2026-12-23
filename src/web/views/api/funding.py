@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-
 from flask import current_app, jsonify, request
 from core.positions import asset_id
 from web.views.api.common import (
-    _funding_symbols_for_asset, _maybe_csv, _store, bp, int_arg,
+    _float_or_none, _funding_symbols_for_asset, _maybe_csv, _store, bp, int_arg,
 )
 
 
@@ -16,6 +15,7 @@ def funding():
     configured asset id and then by unquoted base asset. This keeps equivalent
     venue symbols such as DOGE, DOGE/USDT, and DOGE-USD on one funding row."""
     registry = current_app.extensions["symbols"]
+    f = _float_or_none
     rows = _store().funding_table()
     out: dict[str, list] = {}
     for r in rows:
@@ -34,40 +34,22 @@ def funding():
             "rate": float(r["rate"]),
             "interval_hours": r["interval_hours"],
             "apr_pct": float(r["apr_pct"]),
-            "rate_kind": r.get("rate_kind", "settled"),
-            "rate_ts": (r.get("rate_ts") or r["funding_ts"]).isoformat(),
-            "funding_ts": (
-                r["funding_ts"].isoformat() if r.get("funding_ts") is not None else None
-            ),
-            "settled_rate": (
-                float(r["settled_rate"]) if r.get("settled_rate") is not None else None
-            ),
-            "settled_interval_hours": r.get("settled_interval_hours"),
-            "settled_apr_pct": (
-                float(r["settled_apr_pct"])
-                if r.get("settled_apr_pct") is not None else None
-            ),
-            "current_funding_rate": (
-                float(r["current_funding_rate"])
-                if r.get("current_funding_rate") is not None else None
-            ),
-            "current_interval_hours": r.get("current_interval_hours"),
-            "next_funding_at": (
-                r["next_funding_at"].isoformat()
-                if r.get("next_funding_at") is not None else None
-            ),
-            "funding_premium": (
-                float(r["funding_premium"])
-                if r.get("funding_premium") is not None else None
-            ),
-            "index_price": (
-                float(r["index_price"]) if r.get("index_price") is not None else None
-            ),
-            "oi": float(r["open_interest"]) if r["open_interest"] is not None else None,
-            "oi_notional": float(r["oi_notional"]) if r["oi_notional"] is not None else None,
-            "oi_delta_pct": float(r["oi_delta_pct"]) if r["oi_delta_pct"] is not None else None,
-            "volume_24h": float(r["volume_24h"]) if r["volume_24h"] is not None else None,
-            "mark_price": float(r["mark_price"]) if r["mark_price"] is not None else None,
+            "rate_kind": r["rate_kind"],
+            "rate_ts": r["rate_ts"].isoformat(),
+            "funding_ts": r["funding_ts"].isoformat() if r["funding_ts"] is not None else None,
+            "settled_rate": f(r["settled_rate"]),
+            "settled_interval_hours": r["settled_interval_hours"],
+            "settled_apr_pct": f(r["settled_apr_pct"]),
+            "current_funding_rate": f(r["current_funding_rate"]),
+            "current_interval_hours": r["current_interval_hours"],
+            "next_funding_at": r["next_funding_at"].isoformat() if r["next_funding_at"] is not None else None,
+            "funding_premium": f(r["funding_premium"]),
+            "index_price": f(r["index_price"]),
+            "oi": f(r["open_interest"]),
+            "oi_notional": f(r["oi_notional"]),
+            "oi_delta_pct": f(r["oi_delta_pct"]),
+            "volume_24h": f(r["volume_24h"]),
+            "mark_price": f(r["mark_price"]),
         })
     return jsonify(out)
 

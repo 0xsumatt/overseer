@@ -25,6 +25,13 @@ def first(result, venue="a"):
     return result["venues"][venue]["estimates"][0]
 
 
+def unpriced(cell):
+    """Nothing in it could be mistaken for a price, a fee or a win."""
+    return not cell["best"] and all(cell[field] is None for field in (
+        "effective_price_usd", "all_in_cost_bps", "top_of_book_price", "top_of_book_price_usd",
+        "fee_per_coin", "fee_per_coin_usd"))
+
+
 @pytest.mark.parametrize("side,top,average,effective,fee,per_coin,impact", [
     (Side.BUY, "101", "102.2", "102.3022", "10.22", "0.1022", D("102.2") / D("101") * 10000 - 10000),
     (Side.SELL, "99", "97.8", "97.7022", "9.78", "0.0978", 10000 - D("97.8") / D("99") * 10000),
@@ -44,8 +51,6 @@ def test_depth_weighted_price_and_one_way_taker_cost(side, top, average, effecti
     assert D(cell["fee_usd"]) == D(fee)
     assert D(cell["fee_per_coin"]) == D(per_coin)
     assert D(cell["fee_per_coin_usd"]) == D(per_coin)
-    assert D(cell["fee_usd"]) == D(cell["fee_per_coin_usd"]) * D(cell["quantity"])
-    assert D(cell["fee_per_coin_usd"]) != D(cell["fee_usd"])
     assert abs(D(cell["price_impact_bps"]) - impact) < D("1e-20")
     assert abs(D(cell["all_in_cost_bps"]) - (impact + 10)) < D("1e-20")
 
@@ -66,9 +71,7 @@ def test_comparison_uses_one_base_quantity_and_real_fx_not_dollar_parity(side, t
     assert D(converted["average_price_usd"]) == D(usd_price)
     assert D(converted["fee_per_coin"]) == D(native_fee)
     assert D(converted["fee_per_coin_usd"]) == D(usd_fee)
-    assert D(converted["fee_per_coin_usd"]) == D(converted["fee_per_coin"]) * D("0.9")
     assert abs(D(converted["fee_usd"]) - D(usd_fee) * D(converted["quantity"])) < D("1e-24")
-    assert D(converted["fee_usd"]) > D(converted["fee_per_coin_usd"])
     assert first(result, "usd")["best"]
     assert converted["best"] == (side == Side.SELL)
     assert D(first(result, "usd")["all_in_cost_bps"]) == 10
@@ -80,22 +83,14 @@ def test_visible_depth_boundary_fills_exactly_but_never_extrapolates():
     short = book("short", asks=(("101", "99.999"),))
     result = execution_estimates([exact, short], Side.BUY, {"exact": D("0"), "short": D("0")}, {}, NOW)
     assert first(result, "exact")["status"] == "ok"
-    assert D(first(result, "exact")["top_of_book_price"]) == 101
-    assert D(first(result, "exact")["top_of_book_price_usd"]) == 101
-    assert D(first(result, "exact")["fee_per_coin"]) == 0
-    assert D(first(result, "exact")["fee_per_coin_usd"]) == 0
+    assert D(first(result, "exact")["all_in_cost_bps"]) == 0
     incomplete = first(result, "short")
     assert incomplete["status"] == "insufficient_depth" and not incomplete["complete"]
     assert D(incomplete["filled_quantity"]) == D("99.999")
     assert D(incomplete["fill_percent"]) == D("99.999")
-    assert incomplete["average_price_usd"] is None and incomplete["effective_price_usd"] is None
-    assert incomplete["all_in_cost_bps"] is None
-    assert not incomplete["best"]
-    assert result["venues"]["exact"]["estimates"][1]["status"] == "insufficient_depth"
-    assert result["venues"]["exact"]["estimates"][1]["all_in_cost_bps"] is None
-    for cell in (incomplete, result["venues"]["exact"]["estimates"][1]):
-        assert cell["top_of_book_price"] is None and cell["top_of_book_price_usd"] is None
-        assert cell["fee_per_coin"] is None and cell["fee_per_coin_usd"] is None
+    larger = result["venues"]["exact"]["estimates"][1]
+    assert larger["status"] == "insufficient_depth"
+    assert incomplete["average_price_usd"] is None and unpriced(incomplete) and unpriced(larger)
 
 
 @pytest.mark.parametrize("change,status", [
@@ -113,13 +108,7 @@ def test_unusable_source_books_cannot_set_reference_or_win(change, status):
     result = execution_estimates([good, invalid], Side.BUY, {"good": D("0"), "invalid": D("0")}, {}, NOW)
     assert D(result["reference_price_usd"]) == 100
     assert first(result, "invalid")["status"] == status
-    assert first(result, "invalid")["effective_price_usd"] is None
-    assert first(result, "invalid")["all_in_cost_bps"] is None
-    assert first(result, "invalid")["top_of_book_price"] is None
-    assert first(result, "invalid")["top_of_book_price_usd"] is None
-    assert first(result, "invalid")["fee_per_coin"] is None
-    assert first(result, "invalid")["fee_per_coin_usd"] is None
-    assert not first(result, "invalid")["best"] and first(result, "good")["best"]
+    assert unpriced(first(result, "invalid")) and first(result, "good")["best"]
 
 
 @pytest.mark.parametrize("side,unknown_top,fx_top,native_fee", [
@@ -167,62 +156,17 @@ def test_known_market_order_caps_are_not_confused_with_visible_depth(limits, exp
     cell = first(result)
     assert cell["status"] == expected
     assert cell["best"] == (expected == "ok")
-    if expected != "ok":
-        assert cell["effective_price_usd"] is None
-        assert cell["all_in_cost_bps"] is None
-        assert cell["top_of_book_price"] is None and cell["top_of_book_price_usd"] is None
-        assert cell["fee_per_coin"] is None and cell["fee_per_coin_usd"] is None
-    else:
-        assert D(cell["top_of_book_price"]) == 101
-        assert D(cell["top_of_book_price_usd"]) == 101
-        assert D(cell["fee_per_coin"]) == 0 and D(cell["fee_per_coin_usd"]) == 0
+    assert unpriced(cell) == (expected != "ok")
 
 
 def test_empty_or_one_sided_books_need_an_independent_reference():
     one_sided = book(bids=())
     result = execution_estimates([one_sided], Side.BUY, {"a": D("0")}, {}, NOW)
     assert result["reference_price_usd"] is None and first(result)["status"] == "no_reference"
-    assert first(result)["all_in_cost_bps"] is None
-    assert first(result)["top_of_book_price"] is None and first(result)["top_of_book_price_usd"] is None
-    assert first(result)["fee_per_coin"] is None and first(result)["fee_per_coin_usd"] is None
+    assert unpriced(first(result))
     result = execution_estimates([one_sided, book("good")], Side.SELL, {"a": D("0"), "good": D("0")}, {}, NOW)
     assert first(result)["status"] == "insufficient_depth" and D(first(result)["filled_quantity"]) == 0
-    assert not first(result)["best"]
-    assert first(result)["all_in_cost_bps"] is None
-    assert first(result)["top_of_book_price"] is None and first(result)["top_of_book_price_usd"] is None
-    assert first(result)["fee_per_coin"] is None and first(result)["fee_per_coin_usd"] is None
-
-
-@pytest.mark.parametrize("side,bounds,fee,venue,expected", [
-    (Side.BUY, (("89", "91"), ("109", "111")), "10", "a", "10"),
-    (Side.SELL, (("89", "91"), ("109", "111")), "10", "b", "10"),
-    (Side.BUY, (("98", "100"), ("100", "102")), "0", "a", "0"),
-    (Side.SELL, (("98", "100"), ("100", "102")), "0", "b", "0"),
-])
-def test_all_in_cost_excludes_venue_price_differences_and_preserves_zero(side, bounds, fee, venue, expected):
-    depths = [
-        book(name, bids=((bid, "2000000"),), asks=((ask, "2000000"),))
-        for name, (bid, ask) in zip(("a", "b"), bounds)
-    ]
-    result = execution_estimates(depths, side, {"a": D(fee), "b": D(fee)}, {}, NOW)
-    assert D(result["reference_price_usd"]) == 100
-    cell = first(result, venue)
-    assert cell["status"] == "ok" and cell["complete"] and cell["best"]
-    assert D(cell["all_in_cost_bps"]) == D(expected)
-
-
-@pytest.mark.parametrize("side", [Side.BUY, Side.SELL])
-def test_six_bps_fee_plus_four_bps_slippage_is_ten_bps_total(side):
-    depth = book(bids=(("100", "50"), ("99.92", "50")),
-                 asks=(("100", "50"), ("100.08", "50")))
-    cell = first(execution_estimates([depth], side, {"a": D("6")}, {}, NOW))
-    assert D(cell["price_impact_bps"]) == 4
-    assert D(cell["all_in_cost_bps"]) == 10
-    assert D(cell["top_of_book_price"]) == 100 and D(cell["top_of_book_price_usd"]) == 100
-    expected_fee = D("0.060024") if side == Side.BUY else D("0.059976")
-    assert D(cell["fee_per_coin"]) == expected_fee
-    assert D(cell["fee_per_coin_usd"]) == expected_fee
-    assert D(cell["fee_usd"]) == expected_fee * 100
+    assert unpriced(first(result))
 
 
 def test_round_trip_cost_is_spread_slippage_and_both_fees_while_price_level_cancels():

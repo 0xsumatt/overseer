@@ -51,14 +51,11 @@ def _cache_directory() -> str:
     return directory
 
 
-def _env_bool(name: str, default: bool = False) -> bool:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    normalized = raw.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
+def _env_bool(name: str) -> bool:
+    value = os.getenv(name, "false").strip().lower()
+    if value in {"1", "true", "yes", "on"}:
         return True
-    if normalized in {"0", "false", "no", "off"}:
+    if value in {"0", "false", "no", "off"}:
         return False
     raise ValueError(f"{name} must be a boolean")
 
@@ -91,7 +88,6 @@ def _static_version(static_folder: str, filename: str) -> str | None:
         return None
 
 
-
 def create_app(database_url: str | None = None) -> Flask:
     app = Flask(__name__, template_folder="templates")
     proxy_hops = _proxy_hops()
@@ -114,16 +110,14 @@ def create_app(database_url: str | None = None) -> Flask:
             if version:
                 values["v"] = version
 
-    secret = getattr(settings, "flask_secret_key", "") or os.getenv("FLASK_SECRET_KEY", "")
-    if not secret:
+    app.secret_key = os.getenv("FLASK_SECRET_KEY", "")
+    if not app.secret_key:
         # Dev fallback: random per boot (sessions reset on restart). Set
         # FLASK_SECRET_KEY in .env for anything beyond local development.
-        secret = secrets.token_hex(32)
+        app.secret_key = secrets.token_hex(32)
         app.logger.warning("FLASK_SECRET_KEY not set — using a per-boot random key")
-    app.secret_key = secret
 
     mock = os.getenv("OVERSEER_MOCK", "").lower() in ("1", "true", "yes")
-    app.config["MOCK"] = mock
     # Read once: the registry for every view, the tables for what follows, and
     # the file itself for the health page's list of collected series.
     symbols = read_symbols(settings.symbols_file)
@@ -148,7 +142,7 @@ def create_app(database_url: str | None = None) -> Flask:
     # Trade flow only exists where a venue streams trades (`stream` in
     # symbols.toml), so the Flow page offers only those assets.
     stream_venues = {venue for venue, section in symbols.venues.items() if section.get("stream")}
-    registry = app.extensions["symbols"]
+    registry = symbols.registry
     app.extensions["flow_assets"] = [
         asset for asset in registry.assets() if registry.listings(asset).keys() & stream_venues
     ]
@@ -176,7 +170,8 @@ def create_app(database_url: str | None = None) -> Flask:
     app.register_blueprint(execution.bp)
     app.register_blueprint(margin.bp)
 
-    # Errors keep the site's frame; API routes keep answering in JSON.
+    # Errors keep the site's frame; API routes keep answering in JSON. Flask
+    # hands an unhandled exception to the same handler, as a 500.
     titles = {
         403: ("Not allowed", "Your account can't open this page."),
         404: ("Page not found", "There's nothing at this address."),
@@ -186,16 +181,10 @@ def create_app(database_url: str | None = None) -> Flask:
     @app.errorhandler(HTTPException)
     def http_error(error: HTTPException):
         if request.path.startswith("/api/"):
-            return jsonify(error=error.description), error.code
+            message = "Internal server error" if error.code == 500 else error.description
+            return jsonify(error=message), error.code
         title, message = titles.get(error.code, (error.name, error.description))
         return render_template("error.html", code=error.code, title=title, message=message), error.code
-
-    @app.errorhandler(500)
-    def server_error(error):
-        if request.path.startswith("/api/"):
-            return jsonify(error="Internal server error"), 500
-        title, message = titles[500]
-        return render_template("error.html", code=500, title=title, message=message), 500
 
     @app.get("/favicon.ico")
     def favicon():

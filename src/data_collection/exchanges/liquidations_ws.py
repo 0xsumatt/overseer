@@ -55,13 +55,10 @@ from typing import ClassVar
 
 from core.enums import Exchange
 from core.models import Liquidation
-from data_collection.base import Capability
-from data_collection.exchanges.binance import to_canonical as binance_symbol
+from data_collection.exchanges.binance import to_canonical
 from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bybit import BybitPerpScraper
-from data_collection.exchanges.bybit import to_canonical as bybit_symbol
 from data_collection.exchanges.risex import RiseScraper
-from data_collection.http import HttpClient
 from data_collection.streams import BaseExchangeStream
 from data_collection.ws import json_frame
 
@@ -74,14 +71,16 @@ def _utc(ms: int) -> datetime:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
 
 
-class BinanceLiquidationStream(BaseExchangeStream):
+class LiquidationStream(BaseExchangeStream):
+    kind: ClassVar[str] = "liquidations"
+    # Each socket carries every market, so an hour without a frame means a
+    # dead subscription.
+    silence_seconds: ClassVar[float | None] = 3600.0
+
+
+class BinanceLiquidationStream(LiquidationStream):
     exchange: ClassVar[Exchange] = Exchange.BINANCE
     ws_url: ClassVar[str] = "wss://fstream.binance.com/market/ws/!forceOrder@arr"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "liquidations"
-    # Dozens of small liquidations a minute across every market: an hour with
-    # none means the subscription is dead.
-    silence_seconds: ClassVar[float | None] = 3600.0
 
     def subscribe_frames(self) -> Sequence[bytes]:
         return ()                    # the stream is named in the URL
@@ -95,7 +94,7 @@ class BinanceLiquidationStream(BaseExchangeStream):
             return ()
         return (Liquidation(
             exchange=self.exchange,
-            symbol=binance_symbol(order["s"]),
+            symbol=to_canonical(order["s"]),
             liquidation_id=str(order["T"]),
             ts=_utc(order["T"]),
             side="long" if order["S"] == "SELL" else "short",
@@ -104,30 +103,18 @@ class BinanceLiquidationStream(BaseExchangeStream):
         ),)
 
 
-class BybitLiquidationStream(BaseExchangeStream):
+class BybitLiquidationStream(LiquidationStream):
     exchange: ClassVar[Exchange] = Exchange.BYBIT
     ws_url: ClassVar[str] = "wss://stream.bybit.com/v5/public/linear"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "liquidations"
-    silence_seconds: ClassVar[float | None] = 3600.0
     keepalive_seconds: ClassVar[float | None] = 15.0
     # Ten topics a subscribe request, as Bybit's examples send; ~900 perps.
     TOPICS_PER_FRAME: ClassVar[int] = 10
     send_interval: ClassVar[float] = 0.05
 
-    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None, *,
-                 http: HttpClient | None = None, **kwargs) -> None:
-        super().__init__(symbols, venue, **kwargs)
-        self._http = http
-
     async def discover(self) -> None:
         """Every listed USDT linear perp, from the REST market list."""
-        scraper = BybitPerpScraper(self._http)
-        try:
+        async with BybitPerpScraper(self._http) as scraper:
             listings = await scraper.fetch_markets()
-        finally:
-            if self._http is None:
-                await scraper.aclose()
         self.markets = tuple(sorted({listing.symbol for listing in listings}))
 
     def keepalive_frames(self) -> Sequence[bytes]:
@@ -145,7 +132,7 @@ class BybitLiquidationStream(BaseExchangeStream):
         return [
             Liquidation(
                 exchange=self.exchange,
-                symbol=bybit_symbol(row["s"]),
+                symbol=to_canonical(row["s"]),
                 # One push can repeat an event; these fields together are its key.
                 liquidation_id=f"{row['T']}:{row['S']}:{row['v']}:{row['p']}",
                 ts=_utc(row["T"]),
@@ -157,33 +144,22 @@ class BybitLiquidationStream(BaseExchangeStream):
         ]
 
 
-class BulkLiquidationStream(BaseExchangeStream):
+class BulkLiquidationStream(LiquidationStream):
     exchange: ClassVar[Exchange] = Exchange.BULK
     ws_url: ClassVar[str] = "wss://mainnet-ws1.bulk.trade"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "liquidations"
-    # Every market's trades share the socket, so an hour with no frame at all
-    # means a dead subscription.
-    silence_seconds: ClassVar[float | None] = 3600.0
     # How long, in BULK's own time, a liquidator event waits for the forced
     # fill that names its account; one without a match is kept without it.
     MATCH_WINDOW: ClassVar[timedelta] = timedelta(seconds=5)
 
-    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None, *,
-                 http: HttpClient | None = None, **kwargs) -> None:
-        super().__init__(symbols, venue, **kwargs)
-        self._http = http
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
         self._waiting: list[tuple[tuple, Liquidation]] = []
         self._takers: dict[tuple, tuple[str, datetime]] = {}
 
     async def discover(self) -> None:
         """Every market open for trading, whose trades name forced fills' accounts."""
-        scraper = BulkScraper(self._http)
-        try:
+        async with BulkScraper(self._http) as scraper:
             listings = await scraper.fetch_markets()
-        finally:
-            if self._http is None:
-                await scraper.aclose()
         self.markets = tuple(sorted(listing.symbol for listing in listings))
 
     def subscribe_frames(self) -> Sequence[bytes]:
@@ -277,16 +253,14 @@ class _ForcedOrder:
         )]
 
 
-class QfexLiquidationStream(BaseExchangeStream):
+class QfexLiquidationStream(LiquidationStream):
     exchange: ClassVar[Exchange] = Exchange.QFEX
     ws_url: ClassVar[str] = "wss://mds.qfex.com"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "liquidations"
     # Its markets keep trading hours, so nights and weekends can be quiet.
     silence_seconds: ClassVar[float | None] = None
 
-    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None, **kwargs) -> None:
-        super().__init__(symbols, venue, **kwargs)
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
         self._order = _ForcedOrder()
 
     def subscribe_frames(self) -> Sequence[bytes]:
@@ -310,29 +284,19 @@ class QfexLiquidationStream(BaseExchangeStream):
         ))
 
 
-class RiseLiquidationStream(BaseExchangeStream):
+class RiseLiquidationStream(LiquidationStream):
     exchange: ClassVar[Exchange] = Exchange.RISE
     ws_url: ClassVar[str] = "wss://ws.rise.trade/ws"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "liquidations"
-    # Crypto trades around the clock: an hour without a trade means a dead feed.
-    silence_seconds: ClassVar[float | None] = 3600.0
 
-    def __init__(self, symbols: Sequence[str] = (), venue: str | None = None, *,
-                 http: HttpClient | None = None, **kwargs) -> None:
-        super().__init__(symbols, venue, **kwargs)
-        self._http = http
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
         self._names: dict[str, str] = {}
         self._order = _ForcedOrder()
 
     async def discover(self) -> None:
         """Market ids to names, from the REST market list."""
-        scraper = RiseScraper(self._http)
-        try:
+        async with RiseScraper(self._http) as scraper:
             self._names = await scraper.market_names()
-        finally:
-            if self._http is None:
-                await scraper.aclose()
 
     def subscribe_frames(self) -> Sequence[bytes]:
         return [json_frame({"method": "subscribe", "params": {"channel": "trades"}})]

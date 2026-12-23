@@ -24,7 +24,7 @@ from typing import Any
 from core.models import Listing
 from core.symbols import VENUE_NAMES, SymbolRegistry
 from data_collection.base import Capability
-from scheduler.jobs import JobOutcome, _alert_venue_errors, _record_and_alert
+from scheduler.jobs import JobOutcome, _alert_venue_errors, _record_and_alert, _sweep_outcome
 from scheduler.notify import Channel, DiscordNotifier
 from storage.writers import Storage
 
@@ -217,10 +217,6 @@ async def run_listings(
         return
     for post in posts(found, {v: _label(v, scrapers[v]) for v in venues}):
         await notifier.digest(post, Channel.LISTINGS)
-    detail = "; ".join(f"{venue}: {error}" for venue, error in errors.items())
-    if errors and not markets:
-        outcome = JobOutcome("listings:daily", "fail", 0, 0, detail, now)
-    else:
-        outcome = JobOutcome("listings:daily", "ok", fetched, len(found.new),
-                             f"partial: {detail}" if detail else None, now)
+    outcome = _sweep_outcome("listings:daily", markets, fetched, len(found.new),
+                             [f"{venue}: {error}" for venue, error in errors.items()], now)
     _record_and_alert(outcome, storage, notifier, state)

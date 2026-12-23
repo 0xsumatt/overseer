@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-import pytest
 
 from data_collection.exchanges.qfex import QfexScraper
 
@@ -31,7 +30,6 @@ def window(start: datetime, rate: float | None) -> dict[str, Any]:
     return {"symbol": "AAPL-USD", "intervalMinutes": 60, "windowStart": iso(start), "rate": rate}
 
 
-@pytest.mark.asyncio
 async def test_settled_funding_is_keyed_by_payment_time_and_waits_five_minutes():
     now = datetime.now(timezone.utc).replace(microsecond=0)
     scraper = QfexScraper(QfexHTTP({"/funding/AAPL-USD": {"data": [
@@ -61,7 +59,6 @@ def contract(ticker: str, **changes: Any) -> dict[str, Any]:
     }
 
 
-@pytest.mark.asyncio
 async def test_current_funding_and_open_interest_follow_qfex_definitions():
     scraper = QfexScraper(QfexHTTP({"/md/contracts": {"data": [
         contract("GOLD-USD"),
@@ -85,7 +82,6 @@ async def test_current_funding_and_open_interest_follow_qfex_definitions():
     assert rows["HALF-USD"].current_funding_rate is None
 
 
-@pytest.mark.asyncio
 async def test_top_of_book_skips_emptied_levels():
     scraper = QfexScraper(QfexHTTP({"/md/orderbook/AAPL-USD": {
         "ticker_id": "AAPL-USD", "timestamp": 1_793_448_190_015,
@@ -105,7 +101,6 @@ def day(start: datetime, volume: float) -> dict[str, Any]:
             "dailyVolumeUSD": volume, "openInterestAtEndUSD": 1.0}
 
 
-@pytest.mark.asyncio
 async def test_venue_volume_is_the_last_complete_day():
     today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     scraper = QfexScraper(QfexHTTP({"/defillama/metrics": {"data": [

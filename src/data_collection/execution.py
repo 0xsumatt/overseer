@@ -169,14 +169,14 @@ class DecimalHttpClient(HttpClient):
     """Use raw decimal tokens, including Bulk's numeric REST price/size fields."""
 
     async def _json(self, method, url, **kwargs):
-        response = await self.request(method, url, retry=False, **kwargs)
+        response = await self.request(method, url, **kwargs)
         return json.loads(await response.text(), parse_float=Decimal,
                           parse_constant=_reject_constant)
 
     async def get_json(self, url, **kwargs):
         return await self._json("get", url, **kwargs)
 
-    async def post_json(self, url, *, retry=False, **kwargs):
+    async def post_json(self, url, **kwargs):
         return await self._json("post", url, **kwargs)
 
 
@@ -209,7 +209,7 @@ class ExecutionDepth:
             return value
 
     async def fetch(self, venue: str, symbol: str) -> DepthBook:
-        if venue in ("hyperliquid", "hyperliquid_xyz", "hyperliquid_io"):
+        if venue in ("hyperliquid", "hyperliquid_xyz"):
             return await self._hyperliquid(venue, symbol)
         handler = {
             "binance_perp": self._binance, "bybit_perp": self._bybit,
@@ -255,9 +255,7 @@ class ExecutionDepth:
         return await self._cached(("hl", dex), load)
 
     async def _lighter_markets(self, venue):
-        async def load():
-            return await self.lighter._market_map(refresh=True)
-        return await self._cached(venue, load)
+        return await self._cached(venue, lambda: self.lighter._market_map(refresh=True))
 
     async def _extended_market(self, venue, symbol):
         async def load():
@@ -266,14 +264,11 @@ class ExecutionDepth:
         return one_market(await self._cached((venue, symbol), load), "name", symbol)
 
     async def _rise_markets(self, venue):
-        async def load():
-            return await self.rise._market_map(refresh=True)
-        return await self._cached(venue, load)
+        return await self._cached(venue, lambda: self.rise._market_map(refresh=True))
 
     async def _phoenix_markets(self, venue):
-        async def load():
-            return await self.clients[venue].get_json(f"{PhoenixScraper.base_url}/v1/view/exchange/markets")
-        return await self._cached(venue, load)
+        return await self._cached(venue, lambda: self.clients[venue].get_json(
+            f"{PhoenixScraper.base_url}/v1/view/exchange/markets"))
 
     async def _qfex_refdata(self, venue):
         async def load():
@@ -374,9 +369,9 @@ class ExecutionDepth:
                               (f"Partial liquidation starts at maintenance margin; full liquidation at {rate * 2 / 3:.2%}.",))
 
     async def _bullet_margin(self, venue, symbol):
-        async def load():
-            return await self.clients[venue].get_json(f"{BulletScraper.base_url}/fapi/v1/leverageBracket")
-        entry = one_market(await self._cached((venue, "brackets"), load, self.margin_ttl), "symbol", symbol)
+        brackets = await self._cached((venue, "brackets"), lambda: self.clients[venue].get_json(
+            f"{BulletScraper.base_url}/fapi/v1/leverageBracket"), self.margin_ttl)
+        entry = one_market(brackets, "symbol", symbol)
         tiers = []
         for row in sorted(entry["brackets"], key=lambda row: margin_number(str(row["notionalFloor"]), zero=True)):
             cap = margin_number(str(row["notionalCap"]))
@@ -387,12 +382,10 @@ class ExecutionDepth:
 
     async def _bulk_margin(self, venue, symbol):
         http = self.clients[venue]
-        async def load_surfaces():
-            return await http.get_json(f"{BulkScraper.base_url}/riskSurfaces", params={"market": symbol})
-        async def load_ticker():
-            return await http.get_json(f"{BulkScraper.base_url}/ticker/{quote(symbol, safe='')}")
-        payload = await self._cached((venue, "surfaces", symbol), load_surfaces, self.surface_ttl)
-        ticker = await self._cached((venue, "ticker", symbol), load_ticker)
+        payload = await self._cached((venue, "surfaces", symbol), lambda: http.get_json(
+            f"{BulkScraper.base_url}/riskSurfaces", params={"market": symbol}), self.surface_ttl)
+        ticker = await self._cached((venue, "ticker", symbol), lambda: http.get_json(
+            f"{BulkScraper.base_url}/ticker/{quote(symbol, safe='')}"))
         if payload.get("symbol") != symbol:
             raise DepthUnavailable("Public risk surfaces do not match the requested market.")
         regime = int(ticker.get("regime", payload["liveRegime"]))
@@ -484,25 +477,21 @@ class ExecutionDepth:
                          grouped=tuple(grouped))
 
     async def _binance(self, venue, symbol):
-        http = self.clients[venue]
         native = self.binance.to_native(symbol)
-        async def load():
-            return await http.get_json(f"{self.binance.base_url}/fapi/v1/exchangeInfo")
-        market = one_market((await self._cached(venue, load))["symbols"], "symbol", native)
+        base_url = f"{self.binance.base_url}/fapi/v1"
+        market = one_market(await self._exchange_info(venue, base_url), "symbol", native)
         # TradFi perpetuals (gold, equities) carry Binance's own contract type.
         if market.get("status") != "TRADING" or market.get("contractType") not in ("PERPETUAL", "TRADIFI_PERPETUAL"):
             raise DepthUnavailable("Market is not an active perpetual.")
         quote_currency = currency(market["quoteAsset"])
         identity(native, market["baseAsset"] + quote_currency)
-        limits = [row for row in market.get("filters", []) if row.get("filterType") == "MARKET_LOT_SIZE"]
-        max_quantity = optional_limit(limits[0].get("maxQty")) if len(limits) == 1 else None
-        payload = await http.get_json(f"{self.binance.base_url}/fapi/v1/depth",
-                                      params={"symbol": native, "limit": "1000"}, weight=20)
+        payload = await self.clients[venue].get_json(
+            f"{base_url}/depth", params={"symbol": native, "limit": "1000"}, weight=20)
         if "symbol" in payload:
             identity(payload["symbol"], native)
         return self._book(venue, symbol, quote_currency, payload, "bids", "asks", 0, 1,
                           venue_at=source_time(payload.get("T", payload.get("E")), "ms"),
-                          max_quantity=max_quantity, cap=1000,
+                          max_quantity=self._filter_limits(market), cap=1000,
                           notes=("Up to 1000 visible price levels per side; request weight 20. RPI orders excluded.",))
 
     async def _bybit(self, venue, symbol):
@@ -658,9 +647,7 @@ class ExecutionDepth:
                           notes=("Up to 250 price levels per side; human quantities are not divided by 10^18. No source snapshot time; receipt time only.", *totals))
 
     async def _exchange_info(self, venue, base_url):
-        async def load():
-            return await self.clients[venue].get_json(f"{base_url}/exchangeInfo")
-        info = await self._cached(venue, load)
+        info = await self._cached(venue, lambda: self.clients[venue].get_json(f"{base_url}/exchangeInfo"))
         return info if isinstance(info, list) else info["symbols"]
 
     @staticmethod

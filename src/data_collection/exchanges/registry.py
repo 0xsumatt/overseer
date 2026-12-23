@@ -18,11 +18,7 @@ from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bullet import BulletScraper
 from data_collection.exchanges.bybit import BybitPerpScraper, BybitSpotScraper
 from data_collection.exchanges.extended import ExtendedScraper
-from data_collection.exchanges.hyperliquid import (
-    HyperliquidIoScraper,
-    HyperliquidScraper,
-    HyperliquidXyzScraper,
-)
+from data_collection.exchanges.hyperliquid import HyperliquidScraper, HyperliquidXyzScraper
 from data_collection.exchanges.lighter import LighterScraper
 from data_collection.exchanges.phoenix import PhoenixScraper
 from data_collection.exchanges.qfex import QfexScraper
@@ -35,7 +31,6 @@ REGISTRY: dict[str, type[BaseExchangeScraper]] = {
     "bybit_perp": BybitPerpScraper,
     "hyperliquid": HyperliquidScraper,
     "hyperliquid_xyz": HyperliquidXyzScraper,
-    "hyperliquid_io": HyperliquidIoScraper,
     "lighter": LighterScraper,
     "extended": ExtendedScraper,
     "bulk": BulkScraper,          

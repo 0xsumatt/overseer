@@ -21,37 +21,25 @@ const TRADE_URLS = {
   qfex:        s => `https://www.qfex.com/trade/${s}`,
   phoenix:     s => `https://www.phoenix.trade/markets/${s}`,
 };
-const tradeUrl = (ex, sym) => (TRADE_URLS[ex] || (() => null))(sym);
+const tradeUrl = ({ exchange, symbol }) => TRADE_URLS[exchange]?.(symbol);
+// Attributes of a link to a row's market; none for a venue without one above.
+function tradeLink(row) {
+  const url = tradeUrl(row);
+  return url ? `href="${escapeHtml(url)}" target="_blank" rel="noopener"` : '';
+}
 
 const tip = document.getElementById('tip');
 
-function formatRateAge(timestamp) {
-  const observed = Date.parse(timestamp);
-  if (!Number.isFinite(observed)) return 'unknown';
-  const minutes = Math.max(0, Math.floor((Date.now() - observed) / 60000));
-  if (minutes < 1) return 'now';
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
-  return `${Math.floor(minutes / 1440)}d`;
-}
-
 function rateFreshness(v) {
-  const observed = Date.parse(v.rate_ts);
-  if (!Number.isFinite(observed)) {
-    return { label: 'time unknown', visibleLabel: 'time unknown', stale: true };
-  }
-  const ageMinutes = Math.max(0, (Date.now() - observed) / 60000);
-  const freshFor = v.rate_kind === 'current'
-    ? 15
-    : Math.max(75, Number(v.interval_hours || 1) * 60 + 15);
-  const stale = ageMinutes > freshFor;
-  const status = stale ? 'stale' : v.rate_kind === 'current' ? 'live' : 'settled';
-  const label = `${status} · ${formatRateAge(v.rate_ts)}`;
-  return {
-    label,
-    visibleLabel: stale || v.rate_kind !== 'current' ? label : '',
-    stale,
-  };
+  const minutes = Math.max(0, (Date.now() - Date.parse(v.rate_ts)) / 60_000);
+  const current = v.rate_kind === 'current';
+  const stale = minutes > (current ? 15 : Math.max(75, v.interval_hours * 60 + 15));
+  const age = minutes < 1 ? 'now'
+    : minutes < 60 ? `${Math.floor(minutes)}m`
+    : minutes < 1440 ? `${Math.floor(minutes / 60)}h`
+    : `${Math.floor(minutes / 1440)}d`;
+  const label = `${stale ? 'stale' : current ? 'live' : 'settled'} · ${age}`;
+  return { label, visibleLabel: stale || !current ? label : '', stale };
 }
 
 // Compact cells drop one decimal; the hover tip keeps full precision.
@@ -73,32 +61,21 @@ function rateTint(v, rank) {
   return `data-sign="${sign}"${rank ? ` data-rank="${rank}"` : ''} style="--heat:${heat}"`;
 }
 
-// The hover card's payload: rate cells and strip dots carry the same one.
-function tipAttr(v) {
-  return `data-tip='${escapeHtml(JSON.stringify({
-    symbol: v.symbol, exchange: v.exchange,
-    venueLabel: v.venue_label,
-    rate: v.rate, apr: v.apr_pct, hours: v.interval_hours,
-    kind: v.rate_kind, rateTs: v.rate_ts,
-    settledRate: v.settled_rate, settledHours: v.settled_interval_hours,
-    settledTs: v.funding_ts, nextFunding: v.next_funding_at,
-    premium: v.funding_premium, index: v.index_price,
-    oi: v.oi_notional, oiDelta: v.oi_delta_pct,
-    vol: v.volume_24h, mark: v.mark_price }))}'`;
-}
+// Names the row a rate cell or strip dot stands for, for its hover card.
+const tipKey = v => `${v.exchange} ${v.symbol}`;
+const tipAttr = v => `data-tip="${escapeHtml(tipKey(v))}"`;
 
 function rateLink(v, { compact = false, venue = false } = {}) {
   const cls = v.apr_pct > 0 ? 'text-gain' : v.apr_pct < 0 ? 'text-loss' : 'text-dim';
-  const href = tradeUrl(v.exchange, v.symbol);
   const shown = displayedRate(v, compact);
   const freshness = rateFreshness(v);
   const metadata = [shown.interval, freshness.visibleLabel].filter(Boolean).join(' · ');
-  return `<a ${href ? `href="${escapeHtml(href)}" target="_blank" rel="noopener"` : ''}
+  return `<a ${tradeLink(v)}
        class="rate-link ${cls}"
        ${tipAttr(v)}>
       ${venue ? `<span class="rate-venue" title="${escapeHtml(v.venue_label)}">${escapeHtml(v.venue_label)}</span>` : ''}
       <span class="rate-value">${shown.value}</span>
-      ${metadata ? `<span class="rate-meta ${freshness.stale ? 'text-phosphor' : 'text-faint'}">${escapeHtml(metadata)}</span>` : ''}
+      ${metadata ? `<span class="rate-meta ${freshness.stale ? 'text-warn' : 'text-faint'}">${escapeHtml(metadata)}</span>` : ''}
     </a>`;
 }
 
@@ -115,22 +92,18 @@ const starIcon = filled => `<svg class="h-4 w-4" viewBox="0 0 24 24" aria-hidden
 
 // Ticker only, so nothing truncates; the full name is the title and is read
 // out to screen readers.
-function coinName(coin, rows) {
-  const label = rows[0]?.asset_label;
-  const named = label && label !== coin;
+function coinName(coin, [{ asset_label: label }]) {
+  const named = label !== coin;
   return `<span class="font-semibold text-body"${named ? ` title="${escapeHtml(label)}"` : ''}>${escapeHtml(coin)}</span>${named
     ? `<span class="sr-only"> ${escapeHtml(label)}</span>` : ''}`;
 }
 
-function watchButton(coin, rows) {
-  const label = rows[0]?.asset_label;
+function watchButton(coin, [{ asset_label: label }]) {
   const watched = watchedAssets.has(coin);
-  const action = `${watched ? 'Remove' : 'Add'} ${label || coin} ${watched ? 'from' : 'to'} watchlist`;
+  const action = `${watched ? 'Remove' : 'Add'} ${label} ${watched ? 'from' : 'to'} watchlist`;
   return `<button type="button" class="watch-btn" data-watch="${escapeHtml(coin)}" aria-pressed="${watched}"
     aria-label="${escapeHtml(action)}" title="${escapeHtml(action)}">${starIcon(watched)}</button>`;
 }
-
-const venueRows = rows => Object.fromEntries(rows.map(row => [row.venue_key || row.exchange, row]));
 
 // Marks the strongest and weakest venue for an asset, when they differ.
 function rankingFor(rows) {
@@ -158,7 +131,7 @@ function marketTableHead(venues) {
 
 function marketTableBody({ coins, venues }, compact) {
   return coins.map(([coin, rows]) => {
-    const byVenue = venueRows(rows);
+    const byVenue = Object.fromEntries(rows.map(row => [row.venue_key, row]));
     const rank = rankingFor(rows);
     return `<tr>
       <td class="coin-col"><div class="coin-cell">
@@ -186,11 +159,10 @@ function rateStrip(coin, rows, rank) {
   const high = Math.max(...aprs);
   // The highest and lowest are drawn last, on top of any cluster.
   const dots = [...rows].sort((a, b) => Boolean(rank(a)) - Boolean(rank(b))).map(row => {
-    const href = tradeUrl(row.exchange, row.symbol);
     const off = row.apr_pct > STRIP_MAX ? 'high' : row.apr_pct < STRIP_MIN ? 'low' : '';
     const rowRank = rank(row);
-    return `<a class="rate-dot" tabindex="-1"${href ? ` href="${escapeHtml(href)}" target="_blank" rel="noopener"` : ''}
-      style="left:${stripLeft(row.apr_pct).toFixed(2)}%;--swatch:${colorFor(row.venue_key || row.exchange)}"
+    return `<a class="rate-dot" tabindex="-1" ${tradeLink(row)}
+      style="left:${stripLeft(row.apr_pct).toFixed(2)}%;--swatch:${colorFor(row.venue_key)}"
       ${rowRank ? `data-rank="${rowRank}"` : ''}${off ? ` data-off="${off}"` : ''} ${tipAttr(row)}></a>`;
   }).join('');
   const range = rows.length > 1
@@ -258,7 +230,9 @@ const fundingFilterKeys = new Set([
   'smoothing', 'venues', 'rate', 'compare', 'layout',
 ]);
 const hasFundingUrlState = [...fundingUrl.keys()].some(key => fundingFilterKeys.has(key));
+// The address bar's filters win over the saved ones; a change goes to both.
 const fundingFilters = Object.freeze({
+  ...storedFundingFilters,
   get(name) {
     return hasFundingUrlState ? fundingUrl.get(name) : storedFundingFilters.get(name);
   },
@@ -269,23 +243,6 @@ const fundingFilters = Object.freeze({
     const query = fundingUrl.toString();
     window.history.replaceState(null, '',
       `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
-  },
-  getList(name) {
-    try {
-      const value = JSON.parse(this.get(name) || '[]');
-      return Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
-    } catch (error) {
-      return [];
-    }
-  },
-  setList(name, values) {
-    this.set(name, JSON.stringify([...values]));
-  },
-  restoreSelect(select, name = select.id) {
-    const saved = this.get(name);
-    if (saved === null || ![...select.options].some(option => option.value === saved)) return false;
-    select.value = saved;
-    return true;
   },
 });
 // Go-to prompt arguments (`funding btc`, `funding binance risex`), saved as
@@ -302,10 +259,14 @@ if (fundingArgs) {
 }
 document.getElementById('ffilter').value = fundingFilters.get('search') || '';
 let activeView = fundingFilters.get('view') === 'history' ? 'history' : 'table';
-let activeFamily = ['crypto', 'traditional'].includes(fundingFilters.get('family'))
+// The Assets menu's choice: all, a family, or one class of the traditional
+// family. Saved as the family and the class.
+const ASSET_CLASSES = ['commodity', 'index', 'equity'];
+let assetScope = ['crypto', 'traditional'].includes(fundingFilters.get('family'))
   ? fundingFilters.get('family') : 'all';
-let activeAssetClass = ['commodity', 'index', 'equity'].includes(fundingFilters.get('assetClass'))
-  ? fundingFilters.get('assetClass') : 'all';
+if (assetScope === 'traditional' && ASSET_CLASSES.includes(fundingFilters.get('assetClass'))) {
+  assetScope = fundingFilters.get('assetClass');
+}
 let watchedAssets = new Set(storedFundingFilters.getList('watchlist'));
 let watchlistOnly = storedFundingFilters.get('watchlistOnly') === 'true';
 let rateMode = fundingFilters.get('rate') === 'period' ? 'period' : 'apr';
@@ -333,146 +294,91 @@ function reconcileWatchedAssetAliases(data) {
   storedFundingFilters.setList('watchlist', watchedAssets);
 }
 
-const assetScopeControl = document.getElementById('asset-scope-control');
-const assetScopeTrigger = document.getElementById('asset-scope-trigger');
-const assetScopeMenu = document.getElementById('asset-scope-menu');
-const assetScopeValue = document.getElementById('asset-scope-value');
-const assetScopeOptions = [...assetScopeMenu.querySelectorAll('[data-scope-option]')];
-
-
-function currentAssetScope() {
-  if (activeFamily === 'crypto') return 'crypto';
-  if (activeFamily !== 'traditional') return 'all';
-  return activeAssetClass === 'all' ? 'traditional' : activeAssetClass;
-}
-
-function syncAssetScopeMenu() {
-  const selectedValue = currentAssetScope();
-  assetScopeOptions.forEach(option => {
-    option.setAttribute('aria-checked', String(option.dataset.scopeOption === selectedValue));
+// A dropdown of radio options: opens on the selected one, moves with the
+// arrow keys, Home and End, and closes on a choice, Escape, or focus or a
+// press elsewhere. Returns a function that marks the selected option.
+function radioMenu(control, isSelected, choose) {
+  const trigger = control.querySelector('[aria-haspopup="menu"]');
+  const menu = control.querySelector('[role="menu"]');
+  const options = [...menu.querySelectorAll('[role="menuitemradio"]')];
+  const isOpen = () => trigger.getAttribute('aria-expanded') === 'true';
+  function open() {
+    menu.classList.remove('hidden');
+    trigger.setAttribute('aria-expanded', 'true');
+    const selected = options.find(isSelected);
+    requestAnimationFrame(() => selected.focus());
+  }
+  function close(restoreFocus = false) {
+    menu.classList.add('hidden');
+    trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) trigger.focus();
+  }
+  trigger.addEventListener('click', () => {
+    if (isOpen()) close();
+    else open();
   });
-  const selected = assetScopeOptions.find(option => option.dataset.scopeOption === selectedValue);
-  if (!selected) return;
-  const label = selectedValue === 'traditional'
-    ? 'Traditional'
-    : selected.querySelector('span')?.textContent || selectedValue;
-  const count = selected.querySelector('[data-scope-count]')?.textContent || '0';
-  assetScopeValue.textContent = `${label} · ${count}`;
-}
-
-function closeAssetScopeMenu(restoreFocus = false) {
-  assetScopeMenu.classList.add('hidden');
-  assetScopeTrigger.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) assetScopeTrigger.focus();
-}
-
-function openAssetScopeMenu() {
-  assetScopeMenu.classList.remove('hidden');
-  assetScopeTrigger.setAttribute('aria-expanded', 'true');
-  const selectedIndex = Math.max(
-    0,
-    assetScopeOptions.findIndex(option => option.dataset.scopeOption === currentAssetScope()),
-  );
-  requestAnimationFrame(() => assetScopeOptions[selectedIndex].focus());
-}
-
-function chooseAssetScope(scope) {
-  if (['commodity', 'index', 'equity'].includes(scope)) {
-    activeFamily = 'traditional';
-    activeAssetClass = scope;
-  } else {
-    activeFamily = scope === 'crypto' || scope === 'traditional' ? scope : 'all';
-    activeAssetClass = 'all';
-  }
-  fundingFilters.set('family', activeFamily === 'all' ? null : activeFamily);
-  fundingFilters.set('assetClass', activeAssetClass === 'all' ? null : activeAssetClass);
-  lastHistoryData = null;
-  lastOiData = null;
-  syncAssetScopeMenu();
-  closeAssetScopeMenu(true);
-  refilter();
-}
-
-assetScopeTrigger.addEventListener('click', () => {
-  if (assetScopeTrigger.getAttribute('aria-expanded') === 'true') {
-    closeAssetScopeMenu();
-  } else {
-    openAssetScopeMenu();
-  }
-});
-assetScopeTrigger.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && assetScopeTrigger.getAttribute('aria-expanded') === 'true') {
-    event.preventDefault();
-    closeAssetScopeMenu(true);
-    return;
-  }
-  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-  event.preventDefault();
-  openAssetScopeMenu();
-});
-assetScopeMenu.addEventListener('click', event => {
-  const option = event.target.closest('[data-scope-option]');
-  if (option) chooseAssetScope(option.dataset.scopeOption);
-});
-assetScopeMenu.addEventListener('keydown', event => {
-  const option = event.target.closest('[data-scope-option]');
-  if (!option) return;
-  const index = assetScopeOptions.indexOf(option);
-  let nextIndex = null;
-  if (event.key === 'ArrowDown') nextIndex = (index + 1) % assetScopeOptions.length;
-  if (event.key === 'ArrowUp') nextIndex = (index - 1 + assetScopeOptions.length) % assetScopeOptions.length;
-  if (event.key === 'Home') nextIndex = 0;
-  if (event.key === 'End') nextIndex = assetScopeOptions.length - 1;
-  if (nextIndex !== null) {
-    event.preventDefault();
-    assetScopeOptions[nextIndex].focus();
-  } else if (event.key === 'Escape') {
-    event.preventDefault();
-    closeAssetScopeMenu(true);
-  }
-});
-assetScopeControl.addEventListener('focusout', () => {
-  requestAnimationFrame(() => {
-    if (!assetScopeControl.contains(document.activeElement)) closeAssetScopeMenu();
+  menu.addEventListener('click', event => {
+    const option = event.target.closest('[role="menuitemradio"]');
+    if (!option) return;
+    close(true);
+    choose(option);
   });
-});
-document.addEventListener('pointerdown', event => {
-  if (!assetScopeControl.contains(event.target)) closeAssetScopeMenu();
-});
-
-function fundingEntries(data, includeSearch = true) {
-  const q = includeSearch
-    ? (document.getElementById('ffilter').value || '').trim().toUpperCase()
-    : '';
-  return Object.entries(data).filter(([asset, rows]) => {
-    const row = rows[0] || {};
-    if (watchlistOnly && !watchedAssets.has(asset)) return false;
-    if (activeFamily !== 'all' && row.asset_family !== activeFamily) return false;
-    if (activeFamily === 'traditional' && activeAssetClass !== 'all'
-        && row.asset_class !== activeAssetClass) return false;
-    return !q || asset.toUpperCase().includes(q)
-      || (row.asset_label || '').toUpperCase().includes(q);
+  control.addEventListener('keydown', event => {
+    const index = options.indexOf(event.target);   // -1 on the trigger
+    const to = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: -1 }[event.key];
+    if (event.key === 'Escape' && isOpen()) close(true);
+    else if (index >= 0 && to !== undefined) options.at(to % options.length).focus();
+    else if (index < 0 && ['ArrowDown', 'ArrowUp'].includes(event.key)) open();
+    else return;
+    event.preventDefault();
   });
+  control.addEventListener('focusout', () => {
+    requestAnimationFrame(() => {
+      if (!control.contains(document.activeElement)) close();
+    });
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!control.contains(event.target)) close();
+  });
+  return () => options.forEach(option =>
+    option.setAttribute('aria-checked', String(isSelected(option))));
+}
+
+const inScope = (row, scope) => scope === 'all' || row.asset_family === scope || row.asset_class === scope;
+const markAssetScope = radioMenu(document.getElementById('asset-scope-control'),
+  option => option.dataset.scopeOption === assetScope,
+  option => {
+    assetScope = option.dataset.scopeOption;
+    const isClass = ASSET_CLASSES.includes(assetScope);
+    fundingFilters.set('family', isClass ? 'traditional' : assetScope === 'all' ? null : assetScope);
+    fundingFilters.set('assetClass', isClass ? assetScope : null);
+    lastHistory = null;
+    syncAssetScope();
+    refilter();
+  });
+
+function syncAssetScope() {
+  markAssetScope();
+  const [name, count] = document.querySelector(`[data-scope-option="${assetScope}"]`).children;
+  const label = assetScope === 'traditional' ? 'Traditional' : name.textContent;
+  document.getElementById('asset-scope-value').textContent = `${label} · ${count.textContent}`;
+}
+
+function fundingEntries(data) {
+  const q = document.getElementById('ffilter').value.trim().toUpperCase();
+  return Object.entries(data).filter(([asset, [row]]) =>
+    (!watchlistOnly || watchedAssets.has(asset)) && inScope(row, assetScope)
+      && (asset.toUpperCase().includes(q) || row.asset_label.toUpperCase().includes(q)));
 }
 
 function renderAssetFilters(data) {
   const entries = Object.entries(data);
-  const count = predicate => entries.filter(([, rows]) => predicate(rows[0] || {})).length;
-  const counts = {
-    crypto: count(row => row.asset_family === 'crypto'),
-    traditional: count(row => row.asset_family === 'traditional'),
-    all: entries.length,
-    commodity: count(row => row.asset_class === 'commodity'),
-    index: count(row => row.asset_class === 'index'),
-    equity: count(row => row.asset_class === 'equity'),
-    watchlist: entries.filter(([asset]) => watchedAssets.has(asset)).length,
-  };
-  document.getElementById('watchlist-count').textContent = counts.watchlist;
-  Object.entries(counts).forEach(([name, value]) => {
-    const countElement = assetScopeMenu.querySelector(`[data-scope-count="${name}"]`);
-    if (countElement) countElement.textContent = value;
+  document.querySelectorAll('[data-scope-count]').forEach(count => {
+    count.textContent = entries.filter(([, [row]]) => inScope(row, count.dataset.scopeCount)).length;
   });
-  syncAssetScopeMenu();
+  syncAssetScope();
+  document.getElementById('watchlist-count').textContent =
+    entries.filter(([asset]) => watchedAssets.has(asset)).length;
   document.getElementById('watchlist-filter').setAttribute('aria-pressed', String(watchlistOnly));
 }
 
@@ -483,26 +389,10 @@ function renderAssetFilters(data) {
 const venueCompareField = document.getElementById('venue-compare-field');
 const venueCompareHost = document.getElementById('venue-compare');
 
-const rowVenueKey = row => row.venue_key || row.exchange;
-
-function venueSort(a, b) {
-  const ai = VENUE_ORDER.indexOf(a.key);
-  const bi = VENUE_ORDER.indexOf(b.key);
-  if (ai !== -1 || bi !== -1) return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
-  return a.label.localeCompare(b.label);
-}
-
 function venuesIn(entries) {
-  const venuesByKey = new Map();
-  entries.forEach(([, rows]) => rows.forEach(row => {
-    const key = rowVenueKey(row);
-    if (!venuesByKey.has(key)) venuesByKey.set(key, {
-      key,
-      label: row.venue_label || row.exchange,
-      exchange: row.exchange,
-    });
-  }));
-  return [...venuesByKey.values()].sort(venueSort);
+  const rowOf = Object.fromEntries(entries.flatMap(([, rows]) => rows.map(row => [row.venue_key, row])));
+  return sortVenues(Object.keys(rowOf))
+    .map(key => ({ key, label: rowOf[key].venue_label, exchange: rowOf[key].exchange }));
 }
 
 // Selected venues still present in the data; a venue that drops out is
@@ -517,7 +407,7 @@ function venueScopedData(data, selected) {
   if (!selected.size) return data;
   const minimum = Math.min(selected.size, 2);
   return Object.fromEntries(Object.entries(data)
-    .map(([asset, rows]) => [asset, rows.filter(row => selected.has(rowVenueKey(row)))])
+    .map(([asset, rows]) => [asset, rows.filter(row => selected.has(row.venue_key))])
     .filter(([, rows]) => rows.length >= minimum));
 }
 
@@ -706,7 +596,7 @@ async function load({ refresh = null } = {}) {
     reconcileWatchedAssetAliases(data);
     lastFundingData = data;
     populateCoinSelector(data);
-    if (activeView === 'history' && (lastHistoryData === null || refresh)) {
+    if (activeView === 'history' && (lastHistory === null || refresh)) {
       await loadHistory({ refresh });
     }
     renderFunding(data);
@@ -725,7 +615,7 @@ function refilter() {
     return;
   }
   populateCoinSelector(lastFundingData);
-  if (activeView === 'history' && lastHistoryData === null) loadHistory();
+  if (activeView === 'history' && lastHistory === null) loadHistory();
   renderFunding(lastFundingData);
 }
 
@@ -740,7 +630,7 @@ function renderFunding(data) {
   // outliers surface at the top of a wide-universe table
   const spread = rows => {
     const a = rows.map(r => r.apr_pct);
-    return a.length > 1 ? Math.max(...a) - Math.min(...a) : Math.abs(a[0] ?? 0);
+    return a.length > 1 ? Math.max(...a) - Math.min(...a) : Math.abs(a[0]);
   };
   const allVenues = venuesIn(Object.entries(data));
   const selected = activeComparedVenues(allVenues);
@@ -763,58 +653,38 @@ function renderFunding(data) {
   }
   // ---- market pulse: superlatives across the filtered universe -----------
   const flat = coins.flatMap(([coin, rows]) => rows.map(r => ({coin, ...r})));
-  const spreads2 = coins
-    .map(([coin, rows]) => {
-      if (rows.length < 2) return null;
-      const hi = rows.reduce((a,b) => a.apr_pct > b.apr_pct ? a : b);
-      const lo = rows.reduce((a,b) => a.apr_pct < b.apr_pct ? a : b);
-      return { coin, spread: hi.apr_pct - lo.apr_pct, hi, lo };
-    }).filter(Boolean).sort((a,b) => b.spread - a.spread);
-  const richest = flat.reduce((a,b) => (b.apr_pct > (a?.apr_pct ?? -1e9) ? b : a), null);
-  const mostNeg = flat.reduce((a,b) => (b.apr_pct < (a?.apr_pct ?? 1e9) ? b : a), null);
+  // The first asset on two venues or more has the widest spread.
+  const [widestCoin, widest] = coins.find(([, rows]) => rows.length > 1) ?? [];
+  const hi = widest?.reduce((a, b) => (a.apr_pct > b.apr_pct ? a : b));
+  const lo = widest?.reduce((a, b) => (a.apr_pct < b.apr_pct ? a : b));
+  const richest = flat.reduce((a, b) => (b.apr_pct > a.apr_pct ? b : a));
+  const mostNeg = flat.reduce((a, b) => (b.apr_pct < a.apr_pct ? b : a));
   const mostLiq = flat.filter(r => r.oi_notional)
     .reduce((a,b) => (b.oi_notional > (a?.oi_notional ?? -1) ? b : a), null);
   // href2: a second venue tab opened by JS in the same click — browsers
   // allow one window.open() per gesture alongside the anchor navigation,
   // so both legs of a spread open without tripping the popup blocker.
-  const card = (label, big, cls, sub, href, href2) => `
-    <a ${href ? `href="${escapeHtml(href)}" target="_blank" rel="noopener"` : ''}
+  const card = (label, big, cls, sub, row, href2) => `
+    <a ${tradeLink(row)}
        ${href2 ? `data-href2="${escapeHtml(href2)}" title="Opens both venues"` : ''}
        class="kpi block transition-colors hover:bg-panel2/40">
       <p class="kpi-label">${label}</p>
       <p class="kpi-value ${cls}">${big}</p>
       <p class="kpi-meta">${escapeHtml(sub)}</p></a>`;
-  const signedTone = value => value > 0 ? 'text-gain' : value < 0 ? 'text-loss' : 'text-body';
-  const hl = document.getElementById('highlights');
+  const aprCard = (label, row) => card(label, Fmt.signedPercent(row.apr_pct),
+    row.apr_pct > 0 ? 'text-gain' : row.apr_pct < 0 ? 'text-loss' : 'text-body',
+    `${row.coin} · ${row.venue_label}`, row);
   document.getElementById('market-pulse').hidden = false;
-  hl.innerHTML = [
-    spreads2[0] && card('Largest APR spread', Fmt.percent(spreads2[0].spread, 2), 'text-body',
-      `${spreads2[0].coin} · ${spreads2[0].hi.venue_label} vs ${spreads2[0].lo.venue_label}`,
-      tradeUrl(spreads2[0].hi.exchange, spreads2[0].hi.symbol),
-      tradeUrl(spreads2[0].lo.exchange, spreads2[0].lo.symbol)),
-    richest && card('Highest APR', Fmt.signedPercent(richest.apr_pct, 2),
-      signedTone(richest.apr_pct),
-      `${richest.coin} · ${richest.venue_label}`, tradeUrl(richest.exchange, richest.symbol)),
-    mostNeg && card('Lowest APR', Fmt.signedPercent(mostNeg.apr_pct, 2),
-      signedTone(mostNeg.apr_pct),
-      `${mostNeg.coin} · ${mostNeg.venue_label}`, tradeUrl(mostNeg.exchange, mostNeg.symbol)),
+  document.getElementById('highlights').innerHTML = [
+    widest && card('Largest APR spread', Fmt.percent(hi.apr_pct - lo.apr_pct), 'text-body',
+      `${widestCoin} · ${hi.venue_label} vs ${lo.venue_label}`, hi, tradeUrl(lo)),
+    aprCard('Highest APR', richest),
+    aprCard('Lowest APR', mostNeg),
     mostLiq && card('Most liquid', Fmt.usdCompact(mostLiq.oi_notional), 'text-body',
-      `${mostLiq.coin} · ${mostLiq.venue_label} open interest`,
-      tradeUrl(mostLiq.exchange, mostLiq.symbol)),
+      `${mostLiq.coin} · ${mostLiq.venue_label} open interest`, mostLiq),
   ].filter(Boolean).join('');
 }
 
-function fundingPaymentExample(rate, hours) {
-  if (!Number.isFinite(rate) || !Number.isFinite(hours) || hours <= 0) return null;
-  const hourly = Math.abs(rate) * 1000 / hours;
-  return {
-    hourly,
-    annualised: hourly * 8760,
-    direction: rate > 0 ? 'long pays · short earns'
-      : rate < 0 ? 'long earns · short pays'
-      : 'no payment',
-  };
-}
 const fundingUsd = value => Fmt.usd(value, value > 0 && value < 0.01 ? 4 : 2);
 function positionFundingTip(left, top) {
   const edge = 16;
@@ -822,55 +692,53 @@ function positionFundingTip(left, top) {
   tip.style.top = Math.max(edge, Math.min(top, window.innerHeight - tip.offsetHeight - edge)) + 'px';
 }
 function showFundingTip(el) {
-  const d = JSON.parse(el.dataset.tip);
-  const rateTone = d.rate > 0 ? 'text-gain' : d.rate < 0 ? 'text-loss' : 'text-dim';
-  const payment = fundingPaymentExample(d.rate, d.hours);
-  const freshness = rateFreshness({
-    rate_ts: d.rateTs,
-    rate_kind: d.kind,
-    interval_hours: d.hours,
-  });
-  const price = fixedFormatter([d.index, d.mark]);
-  const paymentHtml = payment ? `
-    <div class="my-2 border-y border-line-soft py-2">
-      <div class="mb-0.5 text-body">${Fmt.usd(1000, 0)} notional</div>
-      <div class="mb-1.5 text-faint">${payment.direction}</div>
-      <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-dim">
-        <span>Per hour</span>
-        <span class="text-right tabular-nums text-body">${fundingUsd(payment.hourly)}</span>
-        <span>Per year*</span>
-        <span class="text-right tabular-nums text-body">${fundingUsd(payment.annualised)}</span>
-      </div>
-      <div class="mt-1 text-right text-label text-faint">* if the rate stayed unchanged</div>
-    </div>` : '';
+  const v = marketsModel.coins.flatMap(([, rows]) => rows).find(row => tipKey(row) === el.dataset.tip);
+  const current = v.rate_kind === 'current';
+  const rateTone = v.rate > 0 ? 'text-gain' : v.rate < 0 ? 'text-loss' : 'text-dim';
+  const hourly = Math.abs(v.rate) * 1000 / v.interval_hours;
+  const direction = v.rate > 0 ? 'long pays · short earns'
+    : v.rate < 0 ? 'long earns · short pays'
+    : 'no payment';
+  const freshness = rateFreshness(v);
+  const price = fixedFormatter([v.index_price, v.mark_price]);
   tip.innerHTML = `
     <div class="mb-2 flex items-baseline justify-between">
-      <span class="font-semibold text-body">${escapeHtml(d.venueLabel || d.exchange)}</span>
-      <span class="text-dim">${escapeHtml(d.symbol)}</span></div>
+      <span class="font-semibold text-body">${escapeHtml(v.venue_label)}</span>
+      <span class="text-dim">${escapeHtml(v.symbol)}</span></div>
     <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-dim">
-      <span class="${rateTone}">${d.kind === 'current' ? 'Current' : 'Latest settled'} / ${escapeHtml(d.hours)}h</span>
-      <span class="text-right tabular-nums ${rateTone}">${Fmt.signedPercent(d.rate * 100, 4)}</span>
+      <span class="${rateTone}">${current ? 'Current' : 'Latest settled'} / ${v.interval_hours}h</span>
+      <span class="text-right tabular-nums ${rateTone}">${Fmt.signedPercent(v.rate * 100, 4)}</span>
       <span>Annualised</span>
-      <span class="text-right tabular-nums ${rateTone}">${Fmt.signedPercent(d.apr, 2)}</span>
+      <span class="text-right tabular-nums ${rateTone}">${Fmt.signedPercent(v.apr_pct)}</span>
     </div>
-    ${paymentHtml}
+    <div class="my-2 border-y border-line-soft py-2">
+      <div class="mb-0.5 text-body">${Fmt.usd(1000, 0)} notional</div>
+      <div class="mb-1.5 text-faint">${direction}</div>
+      <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-dim">
+        <span>Per hour</span>
+        <span class="text-right tabular-nums text-body">${fundingUsd(hourly)}</span>
+        <span>Per year*</span>
+        <span class="text-right tabular-nums text-body">${fundingUsd(hourly * 8760)}</span>
+      </div>
+      <div class="mt-1 text-right text-label text-faint">* if the rate stayed unchanged</div>
+    </div>
     <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-dim">
       <span>Index / oracle</span>
-      <span class="text-right tabular-nums text-body">${price(d.index)}</span>
+      <span class="text-right tabular-nums text-body">${price(v.index_price)}</span>
       <span>Mark</span>
-      <span class="text-right tabular-nums text-body">${price(d.mark)}</span>
+      <span class="text-right tabular-nums text-body">${price(v.mark_price)}</span>
       <span>Open interest</span>
-      <span class="text-right tabular-nums text-body">${Fmt.usdCompact(d.oi)}</span>
+      <span class="text-right tabular-nums text-body">${Fmt.usdCompact(v.oi_notional)}</span>
       <span>OI 24h change</span>
-      <span class="text-right tabular-nums ${d.oiDelta == null ? 'text-dim' : d.oiDelta >= 0 ? 'text-gain' : 'text-loss'}">${
-        Fmt.signedPercent(d.oiDelta, 1)}</span>
+      <span class="text-right tabular-nums ${v.oi_delta_pct == null ? 'text-dim' : v.oi_delta_pct >= 0 ? 'text-gain' : 'text-loss'}">${
+        Fmt.signedPercent(v.oi_delta_pct, 1)}</span>
       <span>24h volume</span>
-      <span class="text-right tabular-nums text-body">${Fmt.usdCompact(d.vol)}</span>
+      <span class="text-right tabular-nums text-body">${Fmt.usdCompact(v.volume_24h)}</span>
     </div>
     <div class="mt-2 border-t border-line-soft pt-1.5 text-label ${freshness.stale ? 'text-loss' : 'text-faint'}">
-      ${freshness.label} · ${d.kind === 'current'
-        ? 'updated ' + Fmt.dateTime(d.rateTs) + (d.nextFunding ? ' · next ' + Fmt.dateTime(d.nextFunding) : '')
-        : 'settled ' + Fmt.dateTime(d.settledTs)}</div>`;
+      ${freshness.label} · ${current
+        ? 'updated ' + Fmt.dateTime(v.rate_ts) + (v.next_funding_at ? ' · next ' + Fmt.dateTime(v.next_funding_at) : '')
+        : 'settled ' + Fmt.dateTime(v.funding_ts)}</div>`;
   el.setAttribute('aria-describedby', 'tip');
   tip.classList.remove('hidden');
 }
@@ -908,112 +776,29 @@ document.getElementById('highlights').addEventListener('click', e => {
   window.open(el.dataset.href2, '_blank', 'noopener');
 });
 
-const rateModeControls = [...document.querySelectorAll('[data-rate-menu]')];
-
-function syncRateModeMenus() {
-  const label = rateMode === 'period' ? 'Per period' : 'Annualised';
-  rateModeControls.forEach(control => {
-    control.querySelector('[data-rate-value]').textContent = label;
-    control.querySelectorAll('[data-rate-option]').forEach(option => {
-      option.setAttribute('aria-checked', String(option.dataset.rateOption === rateMode));
-    });
-  });
-}
-
-function closeRateModeMenu(control, restoreFocus = false) {
-  control.querySelector('[role="menu"]').classList.add('hidden');
-  const trigger = control.querySelector('[data-rate-trigger]');
-  trigger.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) trigger.focus();
-}
-
-function closeRateModeMenus(except = null) {
-  rateModeControls.forEach(control => {
-    if (control !== except) closeRateModeMenu(control);
-  });
-}
-
-function openRateModeMenu(control) {
-  closeRateModeMenus(control);
-  const trigger = control.querySelector('[data-rate-trigger]');
-  const menu = control.querySelector('[role="menu"]');
-  const options = [...control.querySelectorAll('[data-rate-option]')];
-  menu.classList.remove('hidden');
-  trigger.setAttribute('aria-expanded', 'true');
-  const selectedIndex = Math.max(0, options.findIndex(option => option.dataset.rateOption === rateMode));
-  requestAnimationFrame(() => options[selectedIndex].focus());
-}
+const rateMenus = [...document.querySelectorAll('[data-rate-menu]')].map(control => radioMenu(control,
+  option => option.dataset.rateOption === rateMode,
+  option => setRateMode(option.dataset.rateOption)));
 
 function setRateMode(mode, redraw = true) {
-  rateMode = mode === 'period' ? 'period' : 'apr';
+  rateMode = mode;
   fundingFilters.set('rate', rateMode === 'apr' ? null : rateMode);
-  syncRateModeMenus();
+  rateMenus.forEach(mark => mark());
+  document.querySelectorAll('[data-rate-value]').forEach(value => {
+    value.textContent = rateMode === 'period' ? 'Per period' : 'Annualised';
+  });
   document.getElementById('table-help').textContent = tableHelpText(comparedVenues.size === 1);
   updateHistoryHelp();
   if (redraw) {
     if (lastFundingData) renderFunding(lastFundingData);
-    if (lastHistoryData) renderHistoryChart();
+    if (lastHistory) renderHistoryChart();
   }
 }
-
-rateModeControls.forEach(control => {
-  const trigger = control.querySelector('[data-rate-trigger]');
-  const options = [...control.querySelectorAll('[data-rate-option]')];
-  trigger.addEventListener('click', () => {
-    if (trigger.getAttribute('aria-expanded') === 'true') {
-      closeRateModeMenu(control);
-    } else {
-      openRateModeMenu(control);
-    }
-  });
-  trigger.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && trigger.getAttribute('aria-expanded') === 'true') {
-      event.preventDefault();
-      closeRateModeMenu(control, true);
-      return;
-    }
-    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
-    event.preventDefault();
-    openRateModeMenu(control);
-  });
-  control.addEventListener('click', event => {
-    const option = event.target.closest('[data-rate-option]');
-    if (!option) return;
-    closeRateModeMenu(control, true);
-    setRateMode(option.dataset.rateOption);
-  });
-  control.addEventListener('keydown', event => {
-    const option = event.target.closest('[data-rate-option]');
-    if (!option) return;
-    const index = options.indexOf(option);
-    let nextIndex = null;
-    if (event.key === 'ArrowDown') nextIndex = (index + 1) % options.length;
-    if (event.key === 'ArrowUp') nextIndex = (index - 1 + options.length) % options.length;
-    if (event.key === 'Home') nextIndex = 0;
-    if (event.key === 'End') nextIndex = options.length - 1;
-    if (nextIndex !== null) {
-      event.preventDefault();
-      options[nextIndex].focus();
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      closeRateModeMenu(control, true);
-    }
-  });
-  control.addEventListener('focusout', () => {
-    requestAnimationFrame(() => {
-      if (!control.contains(document.activeElement)) closeRateModeMenu(control);
-    });
-  });
-});
-document.addEventListener('pointerdown', event => {
-  if (!event.target.closest('[data-rate-menu]')) closeRateModeMenus();
-});
 
 document.getElementById('watchlist-filter').addEventListener('click', () => {
   watchlistOnly = !watchlistOnly;
   storedFundingFilters.set('watchlistOnly', watchlistOnly ? 'true' : null);
-  lastHistoryData = null;
-  lastOiData = null;
+  lastHistory = null;
   refilter();
 });
 marketsScroll.addEventListener('click', event => {
@@ -1033,8 +818,7 @@ marketsScroll.addEventListener('click', event => {
   if (watchedAssets.has(asset)) watchedAssets.delete(asset);
   else watchedAssets.add(asset);
   storedFundingFilters.setList('watchlist', watchedAssets);
-  lastHistoryData = null;
-  lastOiData = null;
+  lastHistory = null;
   refilter();
 });
 
@@ -1051,9 +835,8 @@ function populateCoinSelector(data) {
   const prev = sel.value;
   const saved = fundingAssetForAlias(data, fundingFilters.get('asset'));
   const assets = fundingEntries(data).sort(([a], [b]) => a.localeCompare(b));
-  sel.innerHTML = assets.map(([asset, rows]) => {
-    const label = rows[0]?.asset_label;
-    const text = label && label !== asset ? `${asset} · ${label}` : asset;
+  sel.innerHTML = assets.map(([asset, [{ asset_label: label }]]) => {
+    const text = label !== asset ? `${asset} · ${label}` : asset;
     return `<option value="${escapeHtml(asset)}">${escapeHtml(text)}</option>`;
   }).join('');
   const names = assets.map(([asset]) => asset);
@@ -1064,42 +847,12 @@ function populateCoinSelector(data) {
 
 let hChart = null;
 let hReadout = null;      // legend readout: one entry per venue, then the OI total
-let hHandles = [];        // funding-rate line series
-let hOiHandles = [];      // OI-notional bar series (bottom pane)
-let hiddenVenues = new Set(fundingFilters.getList('venues'));
+let hHandles = [];        // funding-rate lines and open-interest bars
+const hiddenVenues = new Set(fundingFilters.getList('venues'));
 let smoothMode = fundingFilters.get('smoothing') === 'raw' ? 'raw' : 'ewma';
-let lastHistoryData = null;      // cached fetches, so toggling/smoothing re-renders without a round trip
-let lastOiData = null;
-
-function ensureHistoryChart() {
-  if (hChart) return hChart;
-  hChart = LightweightCharts.createChart(document.getElementById('hchart'), chartOptions({
-    // Only the vertical guide stays: it anchors the legend readout, which
-    // lists every venue at that moment; a horizontal guide adds noise.
-    crosshair: {
-      vertLine: { labelVisible: true },
-      horzLine: { visible: false, labelVisible: true },
-    },
-    // reserve the bottom ~30% for the OI pane so funding lines don't run
-    // through it — same layout idea as volume-under-price on a candle chart.
-    rightPriceScale: { scaleMargins: { top: 0.05, bottom: 0.3 } },
-  }));
-  hReadout = legendReadout(hChart, document.getElementById('hlegend'));
-  return hChart;
-}
-
-// Venues settle at their own times, so the readout shows each venue's latest
-// value at or before the hovered moment rather than only exact-time matches.
-function valueAtOrBefore(points, time) {
-  let lo = 0;
-  let hi = points.length - 1;
-  let found = null;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (points[mid].time <= time) { found = points[mid]; lo = mid + 1; } else hi = mid - 1;
-  }
-  return found?.value;
-}
+// The last [funding rates, open interest] fetched, so toggling and smoothing
+// re-render without a round trip.
+let lastHistory = null;
 
 // EWMA follows the selected representation over each venue's OWN settlement
 // sequence; it never smooths across venues with different settlement cadences.
@@ -1130,8 +883,8 @@ function syncBucketOptions() {
   const hours = Number(document.getElementById('hhours').value);
   const select = document.getElementById('hbucket');
   for (const option of select.options) option.disabled = hours * 60 / Number(option.value) > MAX_OI_BARS;
-  if (select.selectedOptions[0]?.disabled) {
-    select.value = [...select.options].find(option => !option.disabled)?.value ?? select.value;
+  if (select.selectedOptions[0].disabled) {
+    select.value = [...select.options].find(option => !option.disabled).value;
     fundingFilters.set('hbucket', select.value);
   }
 }
@@ -1147,7 +900,7 @@ async function loadHistory({ refresh = null } = {}) {
   const request = ++historyRequest;
   const qs = new URLSearchParams({ asset, hours, bucket });
   try {
-    const [history, liquidity] = await Promise.all([
+    const history = await Promise.all([
       Overseer.requestJSON(
         `/api/funding-history-multi?${new URLSearchParams({ asset, hours })}`,
         { refresh },
@@ -1155,8 +908,7 @@ async function loadHistory({ refresh = null } = {}) {
       Overseer.requestJSON(`/api/liquidity-history-multi?${qs}`, { refresh }),
     ]);
     if (request !== historyRequest) return;
-    lastHistoryData = history;
-    lastOiData = liquidity;
+    lastHistory = history;
     renderHistoryChart();
     fundingState.ready('history');
   } catch (error) {
@@ -1177,11 +929,9 @@ async function loadHistory({ refresh = null } = {}) {
 // stays visible. Net effect: a real stacked bar, bottom segment = first
 // venue in VENUE_COLORS order, top segment = last, at solid color (no alpha
 // blending needed once segments no longer overlap).
-// Returns the bar series and the stacked total per bar (the open-interest sum).
-function renderOiStack(chart, oiData, venueOrder) {
-  const venues = venueOrder.filter(v => oiData[v] && oiData[v].length);
-  if (!venues.length) return { handles: [], total: [] };
-
+// Returns the stacked total per bar (the open-interest sum).
+function renderOiStack(oiData, venueOrder) {
+  const venues = venueOrder.filter(v => oiData[v]);
   const byTime = new Map();      // time -> { venue: oi_notional }
   for (const venue of venues) {
     for (const p of oiData[venue]) {
@@ -1189,29 +939,27 @@ function renderOiStack(chart, oiData, venueOrder) {
       byTime.get(p.time)[venue] = p.oi_notional;
     }
   }
-  const times = [...byTime.keys()].sort((a, b) => a - b);
 
   const cumSeries = venues.map(() => []);
-  for (const t of times) {
-    const row = byTime.get(t);
+  for (const [time, row] of [...byTime].sort(([a], [b]) => a - b)) {
     let running = 0;
     venues.forEach((venue, i) => {
-      if (row[venue] != null) running += row[venue];
-      cumSeries[i].push({ time: t, value: running });
+      running += row[venue] ?? 0;
+      cumSeries[i].push({ time, value: running });
     });
   }
 
-  const handles = [];
   for (let i = venues.length - 1; i >= 0; i--) {
-    const series = chart.addHistogramSeries({
+    const series = hChart.addHistogramSeries({
       color: colorFor(venues[i]), priceScaleId: 'oi',
       priceFormat: { type: 'volume' },
       lastValueVisible: false, priceLineVisible: false,
     });
     series.setData(cumSeries[i]);
-    handles.push(series);
+    hHandles.push(series);
   }
-  return { handles, total: cumSeries[venues.length - 1] };
+  if (venues.length) hChart.priceScale('oi').applyOptions({ scaleMargins: { top: 0.75, bottom: 0 } });
+  return cumSeries.at(-1) ?? [];
 }
 
 function updateHistoryHelp() {
@@ -1227,75 +975,56 @@ function renderHistoryChart() {
   const focusedVenue = legendElement.contains(document.activeElement)
     ? document.activeElement.closest('[data-venue]')?.dataset.venue
     : null;
-  const chart = ensureHistoryChart();
-  hHandles.forEach(h => chart.removeSeries(h));
-  hOiHandles.forEach(h => chart.removeSeries(h));
-  hHandles = []; hOiHandles = [];
-  const data = lastHistoryData || {};
-  const oiData = lastOiData || {};
+  if (!hChart) {
+    hChart = createChart(document.getElementById('hchart'), {
+      // Only the vertical guide stays: it anchors the legend readout, which
+      // lists every venue at that moment; a horizontal guide adds noise.
+      crosshair: { horzLine: { visible: false } },
+      // reserve the bottom ~30% for the OI pane so funding lines don't run
+      // through it — same layout idea as volume-under-price on a candle chart.
+      rightPriceScale: { scaleMargins: { top: 0.05, bottom: 0.3 } },
+    });
+    hReadout = legendReadout(hChart, legendElement);
+  }
+  hHandles.forEach(h => hChart.removeSeries(h));
+  hHandles = [];
+  const [data, oiData] = lastHistory ?? [{}, {}];
 
-  const legend = [];
-  const responseVenues = Object.keys(data);
-  const venueOrder = [
-    ...VENUE_ORDER.filter(venue => responseVenues.includes(venue)),
-    ...responseVenues.filter(venue => !VENUE_ORDER.includes(venue)).sort(),
-  ];
-  const visibleVenues = [];
-  for (const venue of venueOrder) {
+  const entries = [];
+  for (const venue of sortVenues(Object.keys(data))) {
     const pts = data[venue];
-    if (!pts || !pts.length) continue;
+    const { venue_label: label, interval_hours: intervalHours } = pts.at(-1);
     const color = colorFor(venue);
-    const label = pts[0].venue_label || venue;
     const visible = !hiddenVenues.has(venue);
-    const lastPoint = pts[pts.length - 1];
-    const last = historyRate(lastPoint);
-    const linePoints = smoothMode === 'ewma'
+    const last = historyRate(pts.at(-1));
+    const points = smoothMode === 'ewma'
       ? ewma(pts)
       : pts.map(point => ({ time: point.time, value: historyRate(point) }));
     if (visible) {
-      const line = chart.addLineSeries({
-        color, lineWidth: 2, priceScaleId: 'right',
-        priceLineVisible: false, lastValueVisible: false,
+      const line = hChart.addLineSeries({
+        ...LINE_OPTIONS, color, priceScaleId: 'right',
         priceFormat: chartPercentFormat(rateMode === 'period' ? 4 : 1, true),
       });
-      line.setData(linePoints);
+      line.setData(points);
       hHandles.push(line);
-      visibleVenues.push(venue);
     }
-    legend.push({
-      venue,
-      label,
-      color,
-      last,
-      points: linePoints,
-      intervalHours: lastPoint.interval_hours,
-      visible,
-    });
-  }
-  const oi = renderOiStack(chart, oiData, visibleVenues);
-  hOiHandles = oi.handles;
-  if (hOiHandles.length) {
-    chart.priceScale('oi').applyOptions({ scaleMargins: { top: 0.75, bottom: 0 } });
-  }
-  const entries = legend.map(e => ({
-    label: e.label, color: e.color, shape: 'line',
-    title: `${e.visible ? 'Hide' : 'Show'} ${e.label}; Latest is the latest raw settlement`,
-    text: time => time === null
-      ? historyRateText(e.last, e.intervalHours)
-      : historyRateText(valueAtOrBefore(e.points, time)),
-  }));
-  if (oi.total.length) {
-    const latestTotal = oi.total[oi.total.length - 1].value;
     entries.push({
-      label: 'Open interest', color: CHART_THEME.text, shape: 'bar',
-      text: (time, param) => Fmt.usdCompact(time === null
-        ? latestTotal
-        : param?.seriesData.get(hOiHandles[0])?.value),
+      venue, visible, label, color, shape: 'line',
+      title: `${visible ? 'Hide' : 'Show'} ${label}; Latest is the latest raw settlement`,
+      // Venues settle at their own times, so a hover reads each one's latest
+      // value by then rather than only exact-time matches.
+      text: time => time === null
+        ? historyRateText(last, intervalHours)
+        : historyRateText(rowAtOrBefore(points, time)?.value),
     });
   }
-  hReadout.set(entries);
+  const oiTotal = renderOiStack(oiData, entries.filter(e => e.visible).map(e => e.venue));
+  hReadout.set(oiTotal.length ? [...entries, {
+    label: 'Open interest', color: CHART_THEME.text, shape: 'bar',
+    text: time => Fmt.usdCompact(rowAt(oiTotal, time)?.value),
+  }] : entries);
   // Venue entries double as show/hide toggles.
-  legend.forEach((e, index) => {
+  entries.forEach((e, index) => {
     const item = legendElement.children[index];
     item.dataset.venue = e.venue;
     item.classList.add('funding-legend-toggle');
@@ -1303,19 +1032,18 @@ function renderHistoryChart() {
     item.tabIndex = 0;
     item.setAttribute('aria-pressed', String(e.visible));
   });
-  legendElement.classList.toggle('hidden', !legend.length);
-  const hours = document.getElementById('hhours');
+  legendElement.classList.toggle('hidden', !entries.length);
   const asset = document.getElementById('hcoin').value;
-  const windowLabel = hours.options[hours.selectedIndex]?.text || '';
+  const windowLabel = document.getElementById('hhours').selectedOptions[0].text;
   document.getElementById('history-subtitle').textContent = asset ? `${asset} · ${windowLabel}` : '';
   document.getElementById('hempty-title').textContent =
     `No funding history for ${asset || 'this asset'} in ${windowLabel}.`;
-  document.getElementById('hempty').classList.toggle('hidden', legend.length > 0);
+  document.getElementById('hempty').classList.toggle('hidden', entries.length > 0);
   if (focusedVenue) {
     [...legendElement.querySelectorAll('[data-venue]')]
       .find(button => button.dataset.venue === focusedVenue)?.focus({ preventScroll: true });
   }
-  chart.timeScale().fitContent();
+  hChart.timeScale().fitContent();
 }
 
 function toggleHistoryVenue(btn) {
@@ -1339,68 +1067,50 @@ historyLegend.addEventListener('keydown', e => {
 function setSmooth(mode, redraw = true) {
   smoothMode = mode;
   fundingFilters.set('smoothing', mode);
-  document.getElementById('smooth-raw').setAttribute('aria-pressed', String(mode === 'raw'));
-  document.getElementById('smooth-ewma').setAttribute('aria-pressed', String(mode === 'ewma'));
+  for (const option of ['raw', 'ewma']) {
+    document.getElementById(`smooth-${option}`).setAttribute('aria-pressed', String(option === mode));
+  }
   updateHistoryHelp();
   if (redraw) renderHistoryChart();
 }
 document.getElementById('smooth-raw').addEventListener('click', () => setSmooth('raw'));
 document.getElementById('smooth-ewma').addEventListener('click', () => setSmooth('ewma'));
 
-for (const id of ['hhours', 'hbucket']) {
-  fundingFilters.restoreSelect(document.getElementById(id));
-}
-syncBucketOptions();
-document.getElementById('hcoin').addEventListener('change', event => {
-  fundingFilters.set('asset', event.target.value);
-  loadHistory();
-});
-document.getElementById('hhours').addEventListener('change', event => {
-  fundingFilters.set('hhours', event.target.value);
-  const suggested = DEFAULT_BUCKET[event.target.value];
-  if (suggested) {
-    document.getElementById('hbucket').value = suggested;
-    fundingFilters.set('hbucket', suggested);
-  }
+fundingFilters.bindSelect(document.getElementById('hcoin'), loadHistory, 'asset');
+fundingFilters.bindSelect(document.getElementById('hhours'), () => {
+  const bucket = document.getElementById('hbucket');
+  bucket.value = DEFAULT_BUCKET[document.getElementById('hhours').value];
+  fundingFilters.set('hbucket', bucket.value);
   syncBucketOptions();
   loadHistory();
 });
-document.getElementById('hbucket').addEventListener('change', event => {
-  fundingFilters.set('hbucket', event.target.value);
-  loadHistory();
-});
+fundingFilters.bindSelect(document.getElementById('hbucket'), loadHistory);
+syncBucketOptions();
 
+const fundingViewTabs = [document.getElementById('tab-table'), document.getElementById('tab-history')];
 function setView(view) {
   activeView = view;
   fundingFilters.set('view', view);
-  const isTable = view === 'table';
-  document.getElementById('view-table').classList.toggle('hidden', !isTable);
-  if (isTable) fundingState.ready('history');
-  document.getElementById('view-history').classList.toggle('hidden', isTable);
-  document.getElementById('tab-table').setAttribute('aria-selected', String(isTable));
-  document.getElementById('tab-history').setAttribute('aria-selected', String(!isTable));
-  document.getElementById('tab-table').tabIndex = isTable ? 0 : -1;
-  document.getElementById('tab-history').tabIndex = isTable ? -1 : 0;
-  if (!isTable && lastFundingData) {
+  for (const tab of fundingViewTabs) {
+    const selected = tab.dataset.view === view;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    document.getElementById(`view-${tab.dataset.view}`).classList.toggle('hidden', !selected);
+  }
+  if (view === 'table') {
+    fundingState.ready('history');
+  } else if (lastFundingData) {
     populateCoinSelector(lastFundingData);
     loadHistory();
   }
 }
-const fundingViewTabs = [
-  document.getElementById('tab-table'),
-  document.getElementById('tab-history'),
-];
 fundingViewTabs.forEach((tab, index) => {
   tab.addEventListener('click', () => setView(tab.dataset.view));
   tab.addEventListener('keydown', event => {
-    let nextIndex = null;
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % fundingViewTabs.length;
-    if (event.key === 'ArrowLeft') nextIndex = (index - 1 + fundingViewTabs.length) % fundingViewTabs.length;
-    if (event.key === 'Home') nextIndex = 0;
-    if (event.key === 'End') nextIndex = fundingViewTabs.length - 1;
-    if (nextIndex === null) return;
+    const to = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: -1 }[event.key];
+    if (to === undefined) return;
     event.preventDefault();
-    const nextTab = fundingViewTabs[nextIndex];
+    const nextTab = fundingViewTabs.at(to % fundingViewTabs.length);
     nextTab.focus();
     setView(nextTab.dataset.view);
   });

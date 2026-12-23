@@ -12,6 +12,7 @@ from data_collection.exchanges.hyperliquid import HyperliquidScraper
 from data_collection.exchanges.hyperliquid_ws import HyperliquidTradesStream
 from scheduler.streams import route
 from core.symbols import read_symbols
+from fakes import FakeHTTP
 from scheduler.targets import load_stream_targets
 
 D = Decimal
@@ -58,27 +59,16 @@ def test_flow_keeps_configured_markets_while_wallets_and_large_trades_see_every_
     assert route(records, configured=None, tracked=(), large_trade_usd=None)[0] == records
 
 
-class _Http:
-    def __init__(self, pages):
-        self.pages = list(pages)
-        self.requests = []
-
-    async def post_json(self, url, json=None, weight=1.0):
-        self.requests.append(json)
-        return self.pages.pop(0)
-
-
-@pytest.mark.asyncio
 async def test_hyperliquid_backfill_pages_until_a_short_page():
     def fill(i, crossed):
         return {"coin": "ETH", "px": "3000", "sz": "0.5", "side": "B" if i % 2 else "A",
                 "time": 1_796_998_000_000 + i, "tid": i, "crossed": crossed}
     full = [fill(i, i % 3 == 0) for i in range(2000)]
-    http = _Http([full, [fill(2000, False)]])
+    http = FakeHTTP([full, [fill(2000, False)]])
     fills = await HyperliquidScraper(http=http).fetch_wallet_fills(WINTERMUTE.upper().replace("0X", "0x"), NOW)
-    assert len(fills) == 2001 and len(http.requests) == 2
+    assert len(fills) == 2001 and len(http.calls) == 2
     # The next page starts at the last fill's own millisecond.
-    assert http.requests[1]["startTime"] == full[-1]["time"]
+    assert http.calls[1][1]["startTime"] == full[-1]["time"]
     first = fills[0]
     assert (first.wallet, first.side, first.maker) == (WINTERMUTE, Side.SELL, False)
     assert fills[1].maker is True and fills[1].side == Side.BUY

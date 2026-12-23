@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pytest
 
 from data_collection.http import HttpError
 from scheduler.jobs import LIGHTER_ACCOUNTS_PER_RUN, resolve_lighter_accounts
@@ -33,7 +32,6 @@ class FakeScraper:
         return answer
 
 
-@pytest.mark.asyncio
 async def test_found_and_unknown_accounts_are_stored_and_failed_lookups_left_for_next_run() -> None:
     storage = FakeStorage(["1", "2", "3"])
     scraper = FakeScraper({"1": "0xabc", "2": None, "3": HttpError(500, "server error")})
@@ -46,7 +44,6 @@ async def test_found_and_unknown_accounts_are_stored_and_failed_lookups_left_for
     assert outcome.error.startswith("partial: 3:")
 
 
-@pytest.mark.asyncio
 async def test_every_lookup_failing_fails_the_job() -> None:
     storage = FakeStorage(["1", "2"])
     scraper = FakeScraper({"1": HttpError(500, "server error"), "2": HttpError(429, "rate limited")})
@@ -56,7 +53,6 @@ async def test_every_lookup_failing_fails_the_job() -> None:
     assert outcome.status == "fail" and storage.written == []
 
 
-@pytest.mark.asyncio
 async def test_a_run_stays_within_its_share_of_lighters_rate_limit() -> None:
     accounts = [str(i) for i in range(LIGHTER_ACCOUNTS_PER_RUN * 3)]
     scraper = FakeScraper(dict.fromkeys(accounts, "0x1"))

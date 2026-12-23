@@ -201,10 +201,9 @@ def _position_rows(rows, label_of: dict, registry, prior: dict | None) -> dict[s
         size = float(r["size"])
         m = markets.setdefault(label_of[r["wallet"]], {}).setdefault((r["exchange"], r["symbol"]), {
             "exchange": r["exchange"], "symbol": r["symbol"], "size": 0.0, "mark": None,
-            "cost": 0.0, "entry_known": True, "signs": set(), "unrealized_pnl": 0.0, "wallets": set()})
+            "cost": 0.0, "entry_known": True, "signs": set(), "unrealized_pnl": 0.0})
         m["size"] += size
         m["signs"].add(size > 0)
-        m["wallets"].add(r["wallet"])
         if r["mark_price"] is not None:
             m["mark"] = float(r["mark_price"])
         if r["entry_price"] is None:

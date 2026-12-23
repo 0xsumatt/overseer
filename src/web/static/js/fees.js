@@ -7,12 +7,7 @@ const FeeSettings = (() => {
   'use strict';
   const supplied = value => value !== null && value !== undefined && value !== '';
   const known = value => supplied(value) && Number.isFinite(Number(value));
-  const node = (tag, text, className) => {
-    const element = document.createElement(tag);
-    if (text !== undefined && text !== null) element.textContent = String(text);
-    if (className) element.className = className;
-    return element;
-  };
+  const {node} = Overseer;
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
   // A tier's rate for one asset class: the class's own rate where the venue
@@ -24,13 +19,8 @@ const FeeSettings = (() => {
   // The venue's own page, not a copy of it: schedules change, and the page
   // is the current version. The title says when the rates here were checked.
   function docLink(url, text, title) {
-    let parsed = null;
-    try {
-      parsed = new URL(url);
-    } catch (_) { /* an unusable URL reads as unavailable */ }
-    if (parsed?.protocol !== 'https:') return node('span', 'no source', 'fee-none');
     const link = node('a', text, 'bracket-btn');
-    link.href = parsed.href;
+    link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.title = title;
@@ -135,13 +125,11 @@ const FeeSettings = (() => {
       const tierCount = Object.keys(changedTiers()).filter(isVisible).length;
       const discountCount = Object.keys(changedDiscounts()).filter(programId => [...rows.keys()].some(
         venueId => isVisible(venueId) && schedules[venueId].discount?.program === programId)).length;
-      if (summary) {
-        summary.textContent = [
-          tierCount ? `${plural(tierCount, 'modified tier')}` : 'Base tiers',
-          discountCount ? plural(discountCount, 'discount') : null,
-        ].filter(Boolean).join(' · ');
-      }
-      if (reset) reset.hidden = !Object.keys(changedTiers()).length && !Object.keys(changedDiscounts()).length;
+      summary.textContent = [
+        tierCount ? `${plural(tierCount, 'modified tier')}` : 'Base tiers',
+        discountCount ? plural(discountCount, 'discount') : null,
+      ].filter(Boolean).join(' · ');
+      reset.hidden = !Object.keys(changedTiers()).length && !Object.keys(changedDiscounts()).length;
     }
     function renderAll() {
       for (const venueId of rows.keys()) {
@@ -178,11 +166,7 @@ const FeeSettings = (() => {
         const shell = node('span', null, 'select-shell');
         tier = node('select', null, 'select select-polished');
         tier.setAttribute('aria-label', `${name} fee tier`);
-        for (const item of schedule.tiers) {
-          const option = node('option', item.label);
-          option.value = item.id;
-          tier.append(option);
-        }
+        tier.append(...schedule.tiers.map(item => new Option(item.label, item.id)));
         tier.value = tiers[venueId];
         tier.addEventListener('change', () => {
           tiers[venueId] = tier.value;
@@ -205,17 +189,12 @@ const FeeSettings = (() => {
         discount.setAttribute('aria-label', `${name} ${program.label}`);
         // Shown, disabled, while the chosen tier gets no discount.
         if (schedule.discount.tiers) {
-          const blocked = node('option', `${schedule.discount.tiers
-            .map(id => schedule.tiers.find(item => item.id === id)?.label || id).join(' or ')} only`);
-          blocked.value = '';
+          const blocked = new Option(`${schedule.discount.tiers
+            .map(id => schedule.tiers.find(item => item.id === id)?.label || id).join(' or ')} only`, '');
           blocked.hidden = true;
           discount.append(blocked);
         }
-        for (const level of program.levels) {
-          const option = node('option', levelOptionText(level));
-          option.value = level.id;
-          discount.append(option);
-        }
+        discount.append(...program.levels.map(level => new Option(levelOptionText(level), level.id)));
         discount.addEventListener('change', () => {
           // One choice per program: every row it serves follows.
           discounts[programId] = discount.value;
@@ -261,7 +240,7 @@ const FeeSettings = (() => {
     for (const venueId of order) buildRow(venueId, tbody);
     table.append(caption, colgroup, thead, tbody);
     container.replaceChildren(table);
-    reset?.addEventListener('click', () => {
+    reset.addEventListener('click', () => {
       for (const [venueId, schedule] of Object.entries(schedules)) tiers[venueId] = schedule.default_tier;
       for (const [programId, program] of Object.entries(programs)) discounts[programId] = program.default_level;
       for (const [venueId, row] of rows) if (row.tier instanceof HTMLSelectElement) row.tier.value = tiers[venueId];
@@ -270,8 +249,6 @@ const FeeSettings = (() => {
     renderAll();
 
     return Object.freeze({
-      // Live choices: venue → tier id, program → level id. Copy before keeping.
-      tiers, discounts,
       changedTiers, changedDiscounts,
       // The history endpoint's ?fees= and ?discounts= values, empty at base.
       query() {
@@ -298,13 +275,11 @@ const FeeSettings = (() => {
       },
       // The fee a capture reports for one venue's market (execution page).
       setCaptured(venueId, fee) {
-        if (!rows.has(venueId)) return;
-        if (fee) captured.set(venueId, fee);
-        else captured.delete(venueId);
+        captured.set(venueId, fee);
         renderRate(venueId);
       },
     });
   }
 
-  return Object.freeze({create, tierRate});
+  return Object.freeze({create});
 })();

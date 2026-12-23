@@ -30,7 +30,7 @@
   .margin-offset[data-tone="loss"] { @apply text-loss; }
   .margin-flow-note { @apply block whitespace-normal text-label text-faint; }
   .margin-flow-note[data-tone="gain"] { @apply text-gain; }
-  .margin-flow-note[data-tone="warning"] { @apply text-phosphor; }
+  .margin-flow-note[data-tone="warning"] { @apply text-warn; }
   .margin-total-value { @apply block text-body; }
   .margin-total-bps { @apply block text-label tabular-nums text-faint; }
   .margin-best-mark { @apply text-gain; }

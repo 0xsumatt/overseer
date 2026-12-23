@@ -195,9 +195,8 @@ def liquidity_history_multi():
     display venue. HIP-3 deployers stay distinct from native Hyperliquid."""
     requested_asset = request.args.get("asset", "")
     hours = int_arg("hours", 48, 1, 24 * 30)
-    bucket = int_arg("bucket", None, 1, 1440)
-    bucket_minutes = (max(bucket, math.ceil(hours * 60 / MAX_OI_BARS))
-                      if bucket is not None else None)
+    bucket = int_arg("bucket", 5 if hours <= 48 else 30 if hours <= 168 else 120, 1, 1440)
+    bucket_minutes = max(bucket, math.ceil(hours * 60 / MAX_OI_BARS))
     registry = current_app.extensions["symbols"]
     store = _store()
     native_symbols = _funding_symbols_for_asset(store, registry, requested_asset)
@@ -221,9 +220,7 @@ def liquidity_history_multi():
 def volume_oi_ratio():
     """Tracked perpetual-market turnover: reported 24h volume / OI notional."""
     hours = int_arg("hours", 48, 1, 24 * 30)
-    bucket_minutes = int_arg("bucket", None, 1, 1440)
-    if bucket_minutes is None:
-        bucket_minutes = 15 if hours <= 48 else 60 if hours <= 168 else 240
+    bucket_minutes = int_arg("bucket", 15 if hours <= 48 else 60 if hours <= 168 else 240, 1, 1440)
     rows = _store().volume_oi_ratio(hours=hours, bucket_minutes=bucket_minutes)
     grouped: dict[str, list] = {}
     for row in rows:

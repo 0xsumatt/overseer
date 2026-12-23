@@ -91,7 +91,6 @@ class QuoteStorage:
                 for q in self.quotes if q.ts >= since]
 
 
-@pytest.mark.asyncio
 async def test_a_restart_rebuilds_usual_places_from_stored_quotes() -> None:
     start = MIN_HISTORY + 10
     stored = [q for minute in range(start) for q in _quotes(minute)]

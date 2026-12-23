@@ -75,32 +75,22 @@ class WsClient:
         url: str,
         *,
         on_payload: Callable[[bytes], None],
-        subscribe_frames: Callable[[], Sequence[bytes]] | None = None,
-        keepalive_frames: Callable[[], Sequence[bytes]] | None = None,
-        keepalive_seconds: float | None = None,
-        send_interval: float = 0.0,
-        on_connect: Callable[[], None] | None = None,
-        headers: dict[str, str] | None = None,
-        backoff_base: float = 0.5,
-        backoff_max: float = 30.0,
-        ping_idle_timeout: float = 15.0,
-        ping_reply_timeout: float = 10.0,
+        subscribe_frames: Callable[[], Sequence[bytes]],
+        keepalive_frames: Callable[[], Sequence[bytes]],
+        keepalive_seconds: float | None,
+        send_interval: float,
+        on_connect: Callable[[], None],
     ) -> None:
         self.name = name
         self._url = url
         self._on_payload = on_payload
-        self._subscribe_frames = subscribe_frames or (lambda: ())
+        self._subscribe_frames = subscribe_frames
         self._keepalive_frames = keepalive_frames
         self._keepalive_seconds = keepalive_seconds
         # Seconds between outgoing frames: venues that cap a client's message
         # rate (Lighter) close a socket that subscribes to everything at once.
         self._send_interval = send_interval
         self._on_connect = on_connect
-        self._headers = headers or {}
-        self._backoff_base = backoff_base
-        self._backoff_max = backoff_max
-        self._ping_idle = ping_idle_timeout
-        self._ping_reply = ping_reply_timeout
 
         self._connected = False
         self._frames = 0
@@ -109,8 +99,6 @@ class WsClient:
         self._last_error: str | None = None
         self._transport: WSTransport | None = None
         self._outbox: asyncio.Queue[bytes] | None = None
-
-   
 
     def _on_connected(self, transport: WSTransport) -> None:
         self._connected = True
@@ -122,26 +110,21 @@ class WsClient:
         self._transport = None
         log.warning("%s: disconnected", self.name)
 
-    def health(self, *, reset_frames: bool = False) -> WsHealth:
-        """Snapshot the counters. `reset_frames` zeroes the frame count so the
-        caller reads frames-since-last-heartbeat rather than a lifetime total."""
-        now = time.monotonic()
-        snap = WsHealth(
+    def health(self) -> WsHealth:
+        """The counters, with the frames received since the last call."""
+        frames, self._frames = self._frames, 0
+        return WsHealth(
             connected=self._connected,
-            frames=self._frames,
+            frames=frames,
             reconnects=self._reconnects,
             seconds_since_payload=(
-                None if self._last_payload_at is None else now - self._last_payload_at
+                None if self._last_payload_at is None else time.monotonic() - self._last_payload_at
             ),
             last_error=self._last_error,
         )
-        if reset_frames:
-            self._frames = 0
-        return snap
 
     def _backoff(self, attempt: int) -> float:
-        ceiling = min(self._backoff_max, self._backoff_base * (2 ** attempt))
-        return random.uniform(0.0, ceiling)
+        return random.uniform(0.0, min(30.0, 0.5 * (2 ** attempt)))
 
     def send(self, frames: Sequence[bytes]) -> None:
         """Queue frames on the live connection, paced like the subscriptions:
@@ -178,9 +161,9 @@ class WsClient:
                     lambda: _Listener(self),
                     self._url,
                     enable_auto_ping=True,
-                    auto_ping_idle_timeout=self._ping_idle,
-                    auto_ping_reply_timeout=self._ping_reply,
-                    extra_headers=self._headers or None,
+                    auto_ping_idle_timeout=15.0,
+                    auto_ping_reply_timeout=10.0,
+                    extra_headers={"User-Agent": "overseer/0.1"},
                 )
             except Exception as exc:
                 self._last_error = repr(exc)
@@ -203,14 +186,13 @@ class WsClient:
                 log.exception("%s: subscribe failed", self.name)
             self._outbox = outbox
             sender = asyncio.ensure_future(self._drain(transport, outbox))
-            if self._on_connect is not None:
-                try:
-                    self._on_connect()
-                except Exception:
-                    log.exception("%s: connect hook raised", self.name)
+            try:
+                self._on_connect()
+            except Exception:
+                log.exception("%s: connect hook raised", self.name)
 
             keepalive = None
-            if self._keepalive_frames is not None and self._keepalive_seconds:
+            if self._keepalive_seconds:
                 keepalive = asyncio.ensure_future(
                     self._keepalive(transport, stop)
                 )
@@ -241,7 +223,6 @@ class WsClient:
         protocol level: some venues ignore protocol pings for idle-timeout
         purposes and want their own JSON heartbeat instead.
         """
-        assert self._keepalive_frames is not None and self._keepalive_seconds
         while not stop.is_set() and not transport.is_disconnected:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=self._keepalive_seconds)

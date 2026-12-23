@@ -11,7 +11,7 @@ from typing import ClassVar
 from core.config import settings
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, WalletFill
-from data_collection.base import BaseExchangeScraper, Capability
+from data_collection.base import BaseExchangeScraper
 from data_collection.http import HttpClient, HttpError
 from data_collection.ratelimit import RateLimiter
 
@@ -44,44 +44,23 @@ _RESOLUTIONS: dict[Timeframe, str] = {
 }
 
 
-def _from_ts_flexible(ts: int | float) -> datetime:
-    if ts > 1e11:                      
-        ts = ts / 1000
-    return datetime.fromtimestamp(ts, tz=timezone.utc)
-
-
 class LighterScraper(BaseExchangeScraper):
     exchange: ClassVar[Exchange] = Exchange.LIGHTER
     base_url: ClassVar[str] = "https://mainnet.zklighter.elliot.ai"
     market_type: ClassVar[MarketType] = MarketType.PERP        
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
-    capabilities: ClassVar[frozenset[Capability]] = frozenset(
-        {
-            Capability.OHLCV,
-            Capability.FUNDING,
-            Capability.LIQUIDITY,
-            Capability.VENUE_VOLUME,
-            Capability.BBO,
-            Capability.MARKETS,
-        }
-    )
 
     def __init__(self, http: HttpClient | None = None) -> None:
         super().__init__(http)
         self._markets: dict[str, tuple[int, MarketType, dict]] | None = None
 
     def _build_http(self) -> HttpClient:
-        # Lighter allows 60 unweighted requests per rolling minute per IP, and
-        # trips a 60 s firewall cooldown past it; opening the trade stream counts
-        # as one. The rest is left for the execution reader and the web.
-        return HttpClient(limiter=RateLimiter.per_minute(48, burst=4), default_headers=lighter_headers())
-
-
-    def to_symbol(self, native: str) -> str:
-        return native
-
-    def to_native(self, symbol: str) -> str:
-        return symbol
+        # Past its limit Lighter blocks us for up to a minute. Without a token
+        # that is 60 requests a minute for the whole IP, the website's included;
+        # with one, 80 on the token's account (Plus or better: 24,000 weight, 300
+        # each), which leaves the IP's to the website.
+        return HttpClient(limiter=RateLimiter.per_minute(76 if settings.lighter_token else 48, burst=4),
+                          default_headers=lighter_headers())
 
     @classmethod
     def market_type_for(cls, symbol: str) -> MarketType:
@@ -124,7 +103,7 @@ class LighterScraper(BaseExchangeScraper):
                 and m.get("status") == "active"
                 and not (m.get("market_config") or {}).get("force_reduce_only")
             ):
-                symbols[self.to_symbol(m["symbol"])] = None
+                symbols[m["symbol"]] = None
         return [Listing(symbol=symbol, base=symbol.upper()) for symbol in symbols]
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
@@ -133,24 +112,13 @@ class LighterScraper(BaseExchangeScraper):
             f"{self.base_url}/api/v1/orderBookOrders",
             params={"market_id": str(market_id), "limit": "1"},
         )
-        bids, asks = payload.get("bids", []), payload.get("asks", [])
-        if not bids or not asks:
-            raise RuntimeError(f"lighter returned an empty book for {symbol}")
-        bid, ask = bids[0], asks[0]
-        return TopOfBook(
-            exchange=self.exchange,
-            symbol=symbol,
-            quote_currency=self.quote_currency,
-            ts=datetime.now(timezone.utc),
-            bid_price=self._dec(bid["price"]),
-            bid_size=self._dec(bid["remaining_base_amount"]),
-            ask_price=self._dec(ask["price"]),
-            ask_size=self._dec(ask["remaining_base_amount"]),
-        )
-
+        # Best first.
+        bids, asks = ([(row["price"], row["remaining_base_amount"]) for row in (payload.get(side) or [])[:1]]
+                      for side in ("bids", "asks"))
+        return self._top_of_book(symbol, bids, asks)
 
     async def fetch_ohlcv(
-        self, symbol: str, interval: Timeframe, since: datetime, *, limit: int = 500
+        self, symbol: str, interval: Timeframe, since: datetime
     ) -> Sequence[OHLCV]:
         market_id = await self._market_id(symbol)
         payload = await self.http.get_json(
@@ -160,32 +128,18 @@ class LighterScraper(BaseExchangeScraper):
                 "resolution": _RESOLUTIONS[interval],
                 "start_timestamp": str(self._to_ms(since)),
                 "end_timestamp": str(self._to_ms(datetime.now(timezone.utc))),
-                "count_back": str(limit),
+                "count_back": "500",
             },
         )
-        mt = self.market_type_for(symbol)
-        out: list[OHLCV] = []
-        for c in payload.get("c", []) or []:
-            out.append(
-                OHLCV(
-                    exchange=self.exchange,
-                    market_type=mt,
-                    symbol=symbol,
-                    interval=interval,
-                    ts=_from_ts_flexible(c["t"]),
-                    open=self._dec(c.get("o", 0)),
-                    high=self._dec(c.get("h", 0)),
-                    low=self._dec(c.get("l", 0)),
-                    close=self._dec(c.get("c", 0)),
-                    volume=self._dec(c.get("v", 0)),         
-                )
-            )
+        out = [
+            self._bar(symbol, interval, self._from_epoch(c["t"]), *(c.get(field, 0) for field in "ohlcv"))
+            for c in payload.get("c", []) or []
+        ]
         out.sort(key=lambda b: b.ts)
         return out
 
-
     async def fetch_funding(
-        self, symbol: str, since: datetime, *, limit: int = 750
+        self, symbol: str, since: datetime
     ) -> Sequence[FundingRate]:
         market_id = await self._market_id(symbol)
         payload = await self.http.get_json(
@@ -195,7 +149,7 @@ class LighterScraper(BaseExchangeScraper):
                 "resolution": "1h",
                 "start_timestamp": str(self._to_ms(since)),
                 "end_timestamp": str(self._to_ms(datetime.now(timezone.utc))),
-                "count_back": str(limit),
+                "count_back": "750",
             },
         )
         out: list[FundingRate] = []
@@ -203,18 +157,9 @@ class LighterScraper(BaseExchangeScraper):
             rate = self._dec(f["rate"]) / 100
             if f.get("direction") == "short":
                 rate = -rate               
-            out.append(
-                FundingRate(
-                    exchange=self.exchange,
-                    symbol=symbol,
-                    ts=_from_ts_flexible(int(f["timestamp"])),
-                    rate=rate,
-                    interval_hours=1,
-                )
-            )
+            out.append(self._funding(symbol, self._from_epoch(int(f["timestamp"])), rate, 1))
         out.sort(key=lambda r: r.ts)
         return out
-
 
     async def fetch_liquidity(
         self, symbols: Sequence[str]
@@ -236,28 +181,17 @@ class LighterScraper(BaseExchangeScraper):
             if entry is None:
                 continue
             _, _, stats = entry
-            mark = stats.get("mark_price") or stats.get("last_trade_price", 0)
             current_rate = current_rates.get(symbol)
-            out.append(
-                LiquiditySnapshot(
-                    exchange=self.exchange,
-                    symbol=symbol,
-                    ts=now,
-                    open_interest=self._dec(stats.get("open_interest", 0)),
-                    volume_24h=self._dec(stats.get("daily_quote_token_volume", 0)),
-                    mark_price=self._dec(mark),
-                    index_price=self._dec(stats["index_price"]),
-                    current_funding_rate=(
-                        self._dec(current_rate) / 8
-                        if current_rate is not None
-                        else None
-                    ),
-                    funding_interval_hours=1,
-                    next_funding_at=next_funding,
-                )
-            )
+            out.append(self._snapshot(
+                symbol, now,
+                open_interest=stats.get("open_interest", 0),
+                volume=stats.get("daily_quote_token_volume", 0),
+                mark=stats.get("mark_price") or stats.get("last_trade_price", 0),
+                index=self._dec(stats["index_price"]),
+                rate=self._dec(current_rate) / 8 if current_rate is not None else None,
+                hours=1, next_funding=next_funding,
+            ))
         return out
-
 
     # Pages of 100 per backfill: the limiter's 48 a minute is shared with every
     # other Lighter job, and a busy account (LLP) fills 1000 times in minutes.
@@ -305,14 +239,14 @@ class LighterScraper(BaseExchangeScraper):
         return WalletFill(
             exchange=self.exchange,
             market_type=MarketType.SPOT if kind == "spot" else MarketType.PERP,
-            symbol=self.to_symbol(t["market_symbol"]),
+            symbol=t["market_symbol"],
             trade_id=str(t["trade_id"]),
             wallet=account,
             side=side,
             maker=maker,
             price=self._dec(t["price"]),
             amount=self._dec(t["size"]),
-            ts=_from_ts_flexible(t["timestamp"]),
+            ts=self._from_epoch(t["timestamp"]),
         )
 
     # Lighter's answer for an account index it does not know.

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any
 
 import pytest
 
@@ -12,25 +11,9 @@ from core.models import Trade, WalletFill
 from data_collection.exchanges.lighter import LighterScraper
 from data_collection.http import HttpError
 from data_collection.exchanges.lighter_ws import LighterTradesStream
-from data_collection.exchanges.registry import STREAM_REGISTRY
+from fakes import FakeHTTP
 
 LLP = "281474976710654"
-
-
-class FakeHTTP:
-    """Answers each GET with the next queued body, or raises it if it is an
-    exception, and records the request."""
-
-    def __init__(self, *bodies: Any) -> None:
-        self.bodies = list(bodies)
-        self.calls: list[tuple[str, dict]] = []
-
-    async def get_json(self, url: str, *, params: dict[str, str] | None = None, **_: Any) -> Any:
-        self.calls.append((url, dict(params or {})))
-        body = self.bodies.pop(0)
-        if isinstance(body, Exception):
-            raise body
-        return body
 
 
 def book(market_id: int, symbol: str, *, market_type: str = "perp", status: str = "active") -> dict:
@@ -61,20 +44,13 @@ def trade_row(trade_id: int, market_id: int, *, maker_ask: bool, bid: int = 5130
 
 
 async def discovered(*symbols: str, all_markets: bool = False) -> LighterTradesStream:
-    stream = LighterTradesStream(symbols, all_markets=all_markets, http=FakeHTTP(ORDER_BOOKS))
+    stream = LighterTradesStream(symbols, all_markets=all_markets, http=FakeHTTP([ORDER_BOOKS]))
     await stream.discover()
     return stream
 
 
-def test_stream_is_registered_and_names_accounts() -> None:
-    assert STREAM_REGISTRY["lighter"] is LighterTradesStream
-    assert LighterTradesStream.names_accounts
-    assert LighterTradesStream().stream_id == "stream:lighter:trades"
-
-
-@pytest.mark.asyncio
 async def test_discover_all_markets_keeps_active_perps() -> None:
-    http = FakeHTTP(ORDER_BOOKS)
+    http = FakeHTTP([ORDER_BOOKS])
     stream = LighterTradesStream(("BTC",), all_markets=True, http=http)
     await stream.discover()
 
@@ -83,13 +59,11 @@ async def test_discover_all_markets_keeps_active_perps() -> None:
     assert http.calls == [("https://mainnet.zklighter.elliot.ai/api/v1/orderBooks", {})]
 
 
-@pytest.mark.asyncio
 async def test_discover_configured_keeps_only_listed_symbols() -> None:
     stream = await discovered("AAPL", "BTC", "NOPE", "OLD")
     assert stream.markets == ("AAPL", "BTC")
 
 
-@pytest.mark.asyncio
 async def test_subscribe_frames_use_market_ids() -> None:
     stream = await discovered("BTC", "AAPL")
     assert [json.loads(f) for f in stream.subscribe_frames()] == [
@@ -99,7 +73,6 @@ async def test_subscribe_frames_use_market_ids() -> None:
     assert [json.loads(f) for f in stream.keepalive_frames()] == [{"type": "ping"}]
 
 
-@pytest.mark.asyncio
 async def test_parse_taker_side_accounts_and_liquidations() -> None:
     stream = await discovered(all_markets=True)
     frame = json.dumps({
@@ -129,7 +102,6 @@ async def test_parse_taker_side_accounts_and_liquidations() -> None:
     ]
 
 
-@pytest.mark.asyncio
 async def test_parse_ignores_snapshot_and_control_messages() -> None:
     stream = await discovered("ETH")
     snapshot = {"channel": "trade:0", "nonce": 1, "type": "subscribed/trade",
@@ -153,7 +125,6 @@ def fill(trade_id: int, ts: int, *, bid: str, ask: str, maker_ask: bool) -> dict
     return row
 
 
-@pytest.mark.asyncio
 async def test_fetch_wallet_fills_pages_until_since_and_maps_side_and_maker() -> None:
     since = datetime.fromtimestamp(1796999400, tz=timezone.utc)
     other = "281474976492962"
@@ -168,7 +139,7 @@ async def test_fetch_wallet_fills_pages_until_since_and_maps_side_and_maker() ->
         fill(102, 1796999406000, bid=other, ask=LLP, maker_ask=False),   # taker sell
         fill(101, 1796999399000, bid=LLP, ask=other, maker_ask=False),   # before since
     ]}
-    http = FakeHTTP(page1, page2)
+    http = FakeHTTP([page1, page2])
 
     fills = await LighterScraper(http).fetch_wallet_fills(LLP, since)
 
@@ -186,7 +157,6 @@ async def test_fetch_wallet_fills_pages_until_since_and_maps_side_and_maker() ->
     assert all(url.endswith("/api/v1/trades") for url, _ in http.calls)
 
 
-@pytest.mark.asyncio
 async def test_fetch_wallet_fills_stops_at_page_cap_and_without_cursor() -> None:
     since = datetime.fromtimestamp(0, tz=timezone.utc)
     other = "7"
@@ -198,22 +168,21 @@ async def test_fetch_wallet_fills_stops_at_page_cap_and_without_cursor() -> None
             body["next_cursor"] = cursor
         return body
 
-    capped = FakeHTTP(*(page(n, f"c{n}") for n in range(LighterScraper.FILL_PAGES + 5)))
+    capped = FakeHTTP([page(n, f"c{n}") for n in range(LighterScraper.FILL_PAGES + 5)])
     fills = await LighterScraper(capped).fetch_wallet_fills(LLP, since)
     assert len(capped.calls) == LighterScraper.FILL_PAGES == len(fills)
     assert [f.ts for f in fills] == sorted(f.ts for f in fills)
 
-    last = FakeHTTP(page(0, None), page(1, "never"))
+    last = FakeHTTP([page(0, None), page(1, "never")])
     assert len(await LighterScraper(last).fetch_wallet_fills(LLP, since)) == 1
     assert len(last.calls) == 1
 
 
-@pytest.mark.asyncio
 async def test_fetch_account_address_lowercases_the_owner_and_knows_unknown_accounts() -> None:
     found = {"code": 200, "total": 1, "accounts": [
         {"index": 702389, "l1_address": "0xe1788ABB11767079339d5adCA5a746E67AD790d4"}]}
     unknown = HttpError(400, "client error", '{"code":29404,"message":"not found"}')
-    http = FakeHTTP(found, unknown)
+    http = FakeHTTP([found, unknown])
     scraper = LighterScraper(http)
 
     assert await scraper.fetch_account_address("702389") == "0xe1788abb11767079339d5adca5a746e67ad790d4"
@@ -221,7 +190,6 @@ async def test_fetch_account_address_lowercases_the_owner_and_knows_unknown_acco
     assert http.calls[0] == (f"{LighterScraper.base_url}/api/v1/account", {"by": "index", "value": "702389"})
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("error", [
     HttpError(400, "client error", '{"code":21100,"message":"invalid"}'),
     HttpError(400, "client error", "<html>bad gateway</html>"),
@@ -229,4 +197,4 @@ async def test_fetch_account_address_lowercases_the_owner_and_knows_unknown_acco
 ])
 async def test_fetch_account_address_raises_other_errors(error) -> None:
     with pytest.raises(HttpError):
-        await LighterScraper(FakeHTTP(error)).fetch_account_address("1")
+        await LighterScraper(FakeHTTP([error])).fetch_account_address("1")

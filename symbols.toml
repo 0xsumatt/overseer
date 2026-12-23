@@ -14,9 +14,7 @@ orderbook = true
 funding = "all"
 liquidity = true
 stream=true
-# Binance's own liquidation stream, every market (its largest per second).
-# Kept from $10k here and on Bybit and Lighter; from $5k on the small venues
-# (BULK, RISEx, QFEX), whose liquidations run far smaller.
+# Smallest liquidation kept, in USD: lower on venues whose liquidations run small.
 liquidation_usd = 10000
 
 [venues.hyperliquid]
@@ -46,13 +44,11 @@ orderbook = true
 funding = "all"
 liquidity = "all"
 stream = true
-# Bybit's own liquidation stream, every linear perp; kept from $10k.
 liquidation_usd = 10000
 
-# Each Lighter market costs two of the client's 48 requests a minute (candles
-# and a best bid/ask snapshot); 21 markets take about 44. Lighter also lists
-# NET, LINK, NFLX, ALGO, EWY, TQQQ, NMR and NIGHT, left out for that reason
-# (2026-12-18). The daily listings check has seen them, so it won't suggest them.
+# Each Lighter market costs two requests a minute (candles and a best bid/ask
+# snapshot), so these 29 need about 60: set OVERSEER_LIGHTER_TOKEN. Without it
+# the scheduler stays at 48 a minute and misses some snapshots.
 [venues.lighter]
 intervals = ["1m"]
 orderbook = true
@@ -61,7 +57,6 @@ liquidity = "all"
 stream = true
 stream_all_markets = true
 large_trade_usd = 100000
-# Liquidation trades from the same stream, merged per forced order; from $10k.
 liquidation_usd = 10000
 
 [venues.extended]
@@ -74,8 +69,6 @@ liquidity = "all"
 intervals = ["1m"]
 funding = true
 liquidity = true
-# BULK's global liquidator feed, with every market's trades for the forced
-# fill that names the liquidated account; kept from $5k.
 liquidation_usd = 5000
 
 [venues.rise]
@@ -83,8 +76,6 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
-# The forced fills on RISEx's public trade tape (every market), merged per
-# order, the taker named; kept from $5k.
 liquidation_usd = 5000
 
 [venues.bullet]
@@ -98,8 +89,6 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
-# The forced fills on QFEX's public trade tape (every market), merged per
-# order; no account. Kept from $5k.
 liquidation_usd = 5000
 
 [venues.phoenix]
@@ -196,15 +185,13 @@ rise = "ZEC/USDC"
 bulk = "ZEC-USD"
 phoenix = "ZEC"
 
-# Added 2026-12-18 from the weekly listings post, each market's symbol read
-# from the venue's own list. Lighter lists LINK, ALGO, NMR and NIGHT (and NET,
-# NFLX, EWY and TQQQ below) but is left out: see [venues.lighter].
 [assets.LINK]
 binance_spot = "LINK/USDT"
 binance_perp = "LINK/USDT"
 hyperliquid = "LINK"
 bybit_spot = "LINK/USDT"
 bybit_perp = "LINK/USDT"
+lighter = "LINK"
 extended = "LINK-USD"
 rise = "LINK/USDC"
 phoenix = "LINK"
@@ -215,6 +202,7 @@ binance_perp = "ALGO/USDT"
 hyperliquid = "ALGO"
 bybit_spot = "ALGO/USDT"
 bybit_perp = "ALGO/USDT"
+lighter = "ALGO"
 extended = "ALGO-USD"
 rise = "ALGO/USDC"
 
@@ -232,6 +220,7 @@ extended = "STX-USD"
 binance_spot = "NMR/USDT"
 binance_perp = "NMR/USDT"
 bybit_perp = "NMR/USDT"
+lighter = "NMR"
 phoenix = "NMR"
 
 [assets.NIGHT]
@@ -239,6 +228,7 @@ binance_spot = "NIGHT/USDT"
 binance_perp = "NIGHT/USDT"
 bybit_spot = "NIGHT/USDT"
 bybit_perp = "NIGHT/USDT"
+lighter = "NIGHT"
 
 [assets.PREDICT]
 binance_spot = "PREDICT/USDT"
@@ -487,6 +477,7 @@ label = "Circle"
 binance_perp = "NFLX/USDT"
 hyperliquid_xyz = "xyz:NFLX"
 bybit_perp = "NFLX/USDT"
+lighter = "NFLX"
 extended = "NFLX-USD"   # the market trading; NFLX_24_5-USD is only pre-listed
 qfex = "NFLX-USD"
 phoenix = "NFLX"
@@ -501,6 +492,7 @@ label = "Netflix"
 binance_perp = "NET/USDT"
 hyperliquid_xyz = "xyz:NET"
 bybit_perp = "NET/USDT"
+lighter = "NET"
 rise = "NET/USDC"
 qfex = "NET-USD"
 bulk = "NET-USD"
@@ -566,6 +558,7 @@ label = "Roblox"
 binance_perp = "EWY/USDT"
 hyperliquid_xyz = "xyz:EWY"
 bybit_perp = "EWY/USDT"
+lighter = "EWY"
 extended = "EWY_24_5-USD"
 rise = "EWY/USDC"
 phoenix = "EWY"
@@ -580,6 +573,7 @@ label = "iShares MSCI South Korea ETF"
 binance_perp = "TQQQ/USDT"
 hyperliquid_xyz = "xyz:TQQQ"
 bybit_perp = "TQQQ/USDT"
+lighter = "TQQQ"
 rise = "TQQQ/USDC"
 
 [asset_metadata.TQQQ]
@@ -590,9 +584,7 @@ label = "ProShares UltraPro QQQ"
 
 
 # -- referral links -------------------------------------------------------------
-# Sign-up links carrying our referral codes, by exchange id. The funding table's
-# venue headers link to them, for visitors whose country is known and is not
-# the UK (web/referrals.py); market links stay direct. Read at web startup.
+# Our sign-up links by exchange id; who sees them is up to web/referrals.py.
 
 [referrals]
 extended = "https://app.extended.exchange/join/SUMATT"
@@ -602,9 +594,8 @@ rise     = "https://www.rise.trade/invite/over"
 
 
 # -- tracked wallets ------------------------------------------------------------
-# Every fill of these accounts is stored from the venue's trade stream (venues
-# with stream_all_markets). Addresses sharing a label are shown as one. Names
-# come from public labels (cryexc.josedonato.com/hl-addresses): verify on-chain.
+# Addresses sharing a label show as one wallet. Names come from public labels
+# (cryexc.josedonato.com/hl-addresses): verify on-chain.
 
 [[wallets]]
 venue   = "hyperliquid"

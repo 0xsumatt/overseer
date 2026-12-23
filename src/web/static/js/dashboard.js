@@ -1,5 +1,5 @@
 (() => {
-// VENUE_COLORS / VENUE_ORDER / colorFor come from venues.js — one definition
+// VENUE_ORDER / colorFor / createChart come from venues.js — one definition
 // for every page, rather than three hand-synced copies that drifted.
 
 const { series: SERIES } = JSON.parse(document.getElementById('dashboard-config').textContent);
@@ -9,33 +9,35 @@ const dashboardFilters = Overseer.filterState('charts');
 const dashboardState = Overseer.pageState();
 let market = dashboardFilters.get('market') === 'spot' ? 'spot' : 'perp';
 let dashboardView = dashboardFilters.get('view') === 'charts' ? 'charts' : 'overview';
+// Axis formats: one precision per axis.
+const SPREAD_FORMAT = Object.freeze({
+  type: 'custom', minMove: 0.01, formatter: value => Fmt.bps(value),
+});
+const RATIO_FORMAT = Object.freeze({
+  type: 'custom', minMove: 0.01, formatter: value => `${Fmt.number(value, 2)}×`,
+});
+// What each metric plots, its names on the page, and what an empty panel (none)
+// and an empty overview (empty) say.
+const METRICS = {
+  price: {
+    value: row => row.close, format: CHART_PRICE_FORMAT,
+    title: 'Price', heading: 'Cross-venue prices', resource: 'Price series', none: 'No bars in window',
+    empty: 'No price bars for this market in this window. Choose another asset or a longer window.',
+  },
+  spread: {
+    value: row => row.spread_bps, format: SPREAD_FORMAT,
+    title: 'Spread', heading: 'Bid–ask spreads', resource: 'Spread series', none: 'No spread samples',
+    empty: 'No spread samples for this market in this window. Choose another asset or a longer window.',
+  },
+  volatility: {
+    value: row => row.rv_pct, format: chartPercentFormat(2),
+    title: 'Realised volatility', heading: 'Realised volatility', resource: 'Realised volatility',
+    none: 'No complete windows',
+    empty: 'No complete volatility windows in this range. Choose a shorter rolling window or a longer window.',
+  },
+};
 let chartMetric = ['spread', 'volatility'].includes(dashboardFilters.get('metric'))
   ? dashboardFilters.get('metric') : 'price';
-const SHARED_ASSETS_KEY = 'assets';
-const SHARED_EXCHANGES_KEY = 'exchanges';
-const EXCHANGE_STATE_VERSION_KEY = 'exchange-state-version';
-const EXCHANGE_STATE_VERSION = '2';
-if (dashboardFilters.get(EXCHANGE_STATE_VERSION_KEY) !== EXCHANGE_STATE_VERSION) {
-  // v1 saved only the exchanges visible in the active market. Applying "all"
-  // on Spot therefore hid every perp-only venue after switching back.
-  dashboardFilters.set(SHARED_EXCHANGES_KEY, null);
-  dashboardFilters.set(EXCHANGE_STATE_VERSION_KEY, EXCHANGE_STATE_VERSION);
-}
-// Discard the removed per-chart controls without resetting the global choice.
-const obsoleteExchangeKeys = new Set([
-  'exchange-override-overview',
-  ...SERIES.map(series => `exchange-override-${series.market_type}-${series.asset}`),
-]);
-obsoleteExchangeKeys.forEach(key => {
-  if (dashboardFilters.get(key) !== null) dashboardFilters.set(key, null);
-});
-if (dashboardFilters.get(SHARED_ASSETS_KEY) === null) {
-  const legacyAssets = dashboardFilters.get(`assets-${market}`) ??
-    dashboardFilters.get(`assets-${market === 'perp' ? 'spot' : 'perp'}`);
-  if (legacyAssets !== null) dashboardFilters.set(SHARED_ASSETS_KEY, legacyAssets);
-}
-dashboardFilters.set('assets-perp', null);
-dashboardFilters.set('assets-spot', null);
 // Go-to prompt arguments (`charts eth`, `charts btc eth binance`), saved as
 // if chosen in the controls: one asset → Overview, several → Charts.
 const commandArgs = Overseer.commandArgs();
@@ -48,7 +50,7 @@ if (commandArgs) {
   });
   if (assets.length === 1) {
     const [asset] = assets;
-    if (!availableAssets(market).includes(asset)) market = market === 'perp' ? 'spot' : 'perp';
+    if (!availableAssets().includes(asset)) market = market === 'perp' ? 'spot' : 'perp';
     dashboardView = 'overview';
     dashboardFilters.set('market', market);
     dashboardFilters.set('view', dashboardView);
@@ -58,42 +60,31 @@ if (commandArgs) {
     if (extra.length) commandArgs.skip(`Charts show at most ${MAX_CHARTS} assets; ${extra.join(', ')} not added.`);
     dashboardView = 'charts';
     dashboardFilters.set('view', dashboardView);
-    saveSelectedAssets(assets.slice(0, MAX_CHARTS));
+    dashboardFilters.setList('assets', assets.slice(0, MAX_CHARTS));
   }
   // HIP-3 listings are charted under their Hyperliquid series.
   commandArgs.venues.filter(venue => venue.includes(':'))
     .forEach(venue => commandArgs.skip(`Charts show ${labelFor(venue)} markets under Hyperliquid.`));
   const venues = VENUE_ORDER.filter(venue => !venue.includes(':') && commandArgs.venues.includes(venue));
-  if (venues.length) saveSelectedExchanges(venues);
+  if (venues.length) dashboardFilters.setList('exchanges', venues);
 }
 let stagedAssets = new Set();
 const multiCards = new Map();
-const discoveredExchanges = { spot: new Set(), perp: new Set() };
 let volumeOiChart = null;
 let volumeOiReadout = null;
 let volumeOiRequest = 0;
-const volumeOiSeries = new Map();
+let volumeOiHandles = [];
 let volatilityHours = Number(dashboardFilters.get('volatility-hours'));
 if (![1, 6, 24].includes(volatilityHours)) volatilityHours = 24;
 const chartFilters = document.getElementById('chart-filters');
 
-// Axis formats: one precision per axis.
-const SPREAD_FORMAT = Object.freeze({
-  type: 'custom', minMove: 0.01, formatter: value => Fmt.bps(value, 2),
-});
-const RATIO_FORMAT = Object.freeze({
-  type: 'custom', minMove: 0.01, formatter: value => `${Fmt.number(value, 2)}×`,
-});
 const CURSOR_HTML = '<span class="cursor" aria-hidden="true"></span>';
 
-const windowLabel = () => document.getElementById('hours').selectedOptions[0]?.textContent || '';
-const stat = (label, value, { tone = 'text-body', meta = '' } = {}) => `<div class="kpi">
-    <p class="kpi-label">${label}</p>
-    <p class="kpi-value ${tone}">${value}</p>${meta ? `<p class="kpi-meta">${meta}</p>` : ''}</div>`;
+const windowLabel = () => document.getElementById('hours').selectedOptions[0].textContent;
 
-function availableAssets(forMarket = market) {
+function availableAssets() {
   return [...new Set(
-    SERIES.filter(series => series.market_type === forMarket).map(series => series.asset)
+    SERIES.filter(series => series.market_type === market).map(series => series.asset)
   )].sort();
 }
 
@@ -103,37 +94,16 @@ function chartAssets() {
 
 function selectedAssets() {
   const available = chartAssets();
-  const saved = dashboardFilters.get(SHARED_ASSETS_KEY);
-  if (saved === null) return available.includes('BTC') ? ['BTC'] : available.slice(0, 1);
-  return dashboardFilters.getList(SHARED_ASSETS_KEY)
+  if (dashboardFilters.get('assets') === null) return available.includes('BTC') ? ['BTC'] : available.slice(0, 1);
+  return dashboardFilters.getList('assets')
     .filter(asset => available.includes(asset))
     .slice(0, MAX_CHARTS);
 }
 
-function saveSelectedAssets(assets) {
-  dashboardFilters.setList(SHARED_ASSETS_KEY, assets);
-}
-
-function availableExchanges() {
-  const exchanges = new Set([...VENUE_ORDER, ...SERIES.map(series => series.exchange)]);
-  Object.values(discoveredExchanges)
-    .forEach(discovered => discovered.forEach(exchange => exchanges.add(exchange)));
-  return [...exchanges].sort((a, b) => {
-    const ai = VENUE_ORDER.indexOf(a);
-    const bi = VENUE_ORDER.indexOf(b);
-    return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi) || a.localeCompare(b);
-  });
-}
-
+// No saved list means every venue, including ones added later.
 function selectedExchanges() {
-  const available = availableExchanges();
-  if (dashboardFilters.get(SHARED_EXCHANGES_KEY) === null) return available;
-  return dashboardFilters.getList(SHARED_EXCHANGES_KEY)
-    .filter(exchange => available.includes(exchange));
-}
-
-function saveSelectedExchanges(exchanges) {
-  dashboardFilters.setList(SHARED_EXCHANGES_KEY, exchanges);
+  if (dashboardFilters.get('exchanges') === null) return VENUE_ORDER;
+  return dashboardFilters.getList('exchanges').filter(exchange => VENUE_ORDER.includes(exchange));
 }
 
 // A scheduled refresh extends the candles already held instead of loading the
@@ -143,9 +113,11 @@ function saveSelectedExchanges(exchanges) {
 const CANDLE_OVERLAP = 5;
 const CANDLE_RELOAD_MS = 15 * 60_000;
 
-async function fetchCandles(series, hours, { held = null, refresh = null } = {}) {
+// Each fetch answers with the venues it covers: [{ exchange, points }, …].
+async function fetchCandles(series, hours, refresh, held) {
+  const { exchange } = series;
   const qs = new URLSearchParams({
-    exchange: series.exchange,
+    exchange,
     market_type: series.market_type,
     symbol: series.symbol,
     interval: series.interval,
@@ -154,64 +126,55 @@ async function fetchCandles(series, hours, { held = null, refresh = null } = {})
   });
   if (held?.length) qs.set('since', (held.at(-CANDLE_OVERLAP) ?? held[0]).time);
   const rows = await Overseer.requestJSON(`/api/candles?${qs}`, { refresh });
-  if (!held?.length) return rows;
+  if (!held?.length) return [{ exchange, points: rows }];
   const windowStart = Date.now() / 1000 - hours * 3600;
   const firstNew = rows[0]?.time ?? Infinity;
-  return [...held.filter(row => row.time >= windowStart && row.time < firstNew), ...rows];
+  const kept = held.filter(row => row.time >= windowStart && row.time < firstNew);
+  return [{ exchange, points: [...kept, ...rows] }];
 }
 
-async function fetchVolatility(series, hours, windowHours, { refresh = null } = {}) {
-  const qs = new URLSearchParams({
-    exchange: series.exchange,
-    market_type: series.market_type,
-    symbol: series.symbol,
-    hours,
-    window_hours: windowHours,
-  });
-  return Overseer.requestJSON(`/api/realised-volatility?${qs}`, { refresh });
+async function fetchVolatility({ exchange, market_type, symbol }, hours, refresh, windowHours) {
+  const qs = new URLSearchParams({ exchange, market_type, symbol, hours, window_hours: windowHours });
+  return [{ exchange, ...await Overseer.requestJSON(`/api/realised-volatility?${qs}`, { refresh }) }];
 }
 
-async function fetchSpreads(asset, hours, { refresh = null } = {}) {
+async function fetchSpreads(asset, hours, refresh) {
   const qs = new URLSearchParams({ asset, market, hours });
-  return Overseer.requestJSON(`/api/orderbook-spreads?${qs}`, { refresh });
+  return (await Overseer.requestJSON(`/api/orderbook-spreads?${qs}`, { refresh })).series;
 }
+
+// A volatility window with candles missing has no value; any other row has one.
+const hasValue = row => row.rv_pct !== null;
 
 class MarketChartCard {
-  constructor(root, asset, { stats = null } = {}) {
+  constructor(root, asset, stats = null) {
+    const canvas = root.querySelector('[data-chart-canvas]');
     this.root = root;
     this.asset = asset;
     this.stats = stats;
     this.status = root.querySelector('[data-chart-status]');
     this.retry = root.querySelector('[data-chart-retry]');
-    this.volatilityCloses = {};
+    this.lastCloses = {};
     this.volatilityWindow = volatilityHours;
     this.legend = root.querySelector('[data-chart-legend]');
     this.title = root.querySelector('[data-chart-asset]');
     this.subtitle = root.querySelector('[data-chart-subtitle]');
-    this.chart = LightweightCharts.createChart(
-      root.querySelector('[data-chart-canvas]'),
-      chartOptions(),
-    );
+    this.chart = createChart(canvas);
     this.handles = [];
     this.data = {};
     this.metric = chartMetric;
     this.loadVersion = 0;
     this.availability = root.querySelector('[data-chart-availability]');
     this.availabilityText = document.createTextNode('');
-    this.availabilityDetail = document.createElement('span');
-    this.availabilityDetail.className = 'sr-only';
+    this.availabilityDetail = Overseer.node('span', null, 'sr-only');
     this.availability.replaceChildren(this.availabilityText, this.availabilityDetail);
     this.priceFormat = formatChartNumber;
     this.readout = legendReadout(this.chart, this.legend);
     // Fills the plot when every venue with data is hidden, instead of a blank canvas.
-    this.empty = document.createElement('div');
-    this.empty.className = 'empty-overlay pointer-events-none hidden';
-    this.emptyTitle = document.createElement('p');
-    this.emptyTitle.className = 'empty-state-title';
-    this.emptyHint = document.createElement('p');
-    this.emptyHint.className = 'empty-state-hint';
-    this.empty.append(this.emptyTitle, this.emptyHint);
-    root.querySelector('[data-chart-canvas]').append(this.empty);
+    this.empty = Overseer.node('div', null, 'empty-overlay pointer-events-none hidden');
+    this.emptyTitle = Overseer.node('p', null, 'empty-state-title');
+    this.empty.append(this.emptyTitle, Overseer.node('p', 'Choose venues above, or [all].', 'empty-state-hint'));
+    canvas.append(this.empty);
     // Which window this.data's candles cover, and when it last loaded whole.
     this.candles = { key: null, loadedAt: 0 };
     this.retry?.addEventListener('click', () => this.load({ refresh: 'database' }));
@@ -225,7 +188,7 @@ class MarketChartCard {
 
   rowValue(row) {
     if (!row) return Fmt.DASH;
-    if (this.metric === 'spread') return Fmt.bps(row.spread_bps, 2);
+    if (this.metric === 'spread') return Fmt.bps(row.spread_bps);
     if (this.metric === 'volatility') {
       const coverage = 100 * row.returns / (this.volatilityWindow * 60);
       return `${Fmt.percent(row.rv_pct, 2)} · ${Fmt.percent(coverage, 0)} cov.`;
@@ -237,19 +200,17 @@ class MarketChartCard {
   // last complete window (an incomplete one leaves a gap, not a point).
   latestRow(venue) {
     const rows = this.data[venue];
-    if (this.metric === 'volatility') return rows.findLast(row => row.rv_pct !== null) ?? rows.at(-1);
-    return rows.at(-1);
+    return rows.findLast(hasValue) ?? rows.at(-1);
   }
 
   updateAvailability(visible) {
     const selected = selectedExchanges();
-    const available = visible.filter(venue => this.metric !== 'volatility' ||
-      this.data[venue].some(row => row.rv_pct !== null));
+    const available = visible.filter(venue => this.data[venue].some(hasValue));
     const missing = selected.filter(venue => !available.includes(venue));
-    const partial = this.metric === 'volatility' ? visible.filter(venue => {
+    const partial = visible.filter(venue => {
       const last = this.data[venue].at(-1);
-      return last.rv_pct === null && last.returns > 0;
-    }).length : 0;
+      return !hasValue(last) && last.returns > 0;
+    }).length;
     this.availabilityText.textContent = selected.length
       ? `${available.length}/${selected.length} selected venues available${
         partial ? ` · ${partial} latest ${partial === 1 ? 'window' : 'windows'} incomplete` : ''}`
@@ -262,101 +223,51 @@ class MarketChartCard {
       `${missingText ? ` ${missingText}` : ''}${latest ? ` Latest values: ${latest}.` : ''}`;
   }
 
-  clearSeries() {
-    this.handles.forEach(handle => this.chart.removeSeries(handle));
-    this.handles = [];
-  }
-
   async load({ refresh = null } = {}) {
     const version = ++this.loadVersion;
-    const requestedMetric = chartMetric;
-    const requestedWindow = volatilityHours;
-    const isVolatility = requestedMetric === 'volatility';
+    const metric = chartMetric;
+    const windowHours = volatilityHours;
     const hours = document.getElementById('hours').value;
     this.setStatus(Object.keys(this.data).length ? 'Refreshing' : 'Loading', { busy: true });
 
-    if (requestedMetric === 'spread') {
-      try {
-        const payload = await fetchSpreads(this.asset, hours, { refresh });
-        if (version !== this.loadVersion) return;
-        payload.series.forEach(series => {
-          discoveredExchanges[payload.market].add(series.exchange);
-        });
-        renderExchangeSummary();
-        this.metric = requestedMetric;
-        this.data = Object.fromEntries(
-          payload.series.map(series => [series.exchange, series.points])
-        );
-        this.render();
-        if (Object.values(this.data).some(rows => rows.length)) {
-          this.setStatus('');
-          dashboardState.ready();
-        } else {
-          this.setStatus('No spread samples');
-          if (dashboardView === 'overview') {
-            dashboardState.empty(
-              'No spread samples for this market in this window. Choose another asset or a longer window.',
-            );
-          }
-        }
-      } catch (error) {
-        if (version !== this.loadVersion) return;
-        this.metric = requestedMetric;
-        this.data = {};
-        this.render();
-        this.setStatus('Load failed', { retry: true });
-        if (dashboardView === 'overview') {
-          dashboardState.error('Spread series', options => this.load(options));
-        }
+    const key = `${market} ${this.asset} ${hours}`;
+    const extend = refresh === 'server' && metric === 'price' && this.metric === 'price'
+      && this.candles.key === key && Date.now() - this.candles.loadedAt < CANDLE_RELOAD_MS;
+    const candles = extend ? this.candles : { key, loadedAt: Date.now() };
+    let requests;
+    if (metric === 'spread') {
+      requests = [fetchSpreads(this.asset, hours, refresh)];
+    } else {
+      const byVenue = {};
+      for (const series of SERIES) {
+        if (series.market_type !== market || series.asset !== this.asset) continue;
+        if (metric === 'volatility' && series.interval !== '1m') continue;
+        if (!byVenue[series.exchange] || series.interval === '1m') byVenue[series.exchange] = series;
       }
-      return;
+      requests = Object.values(byVenue).map(series => metric === 'volatility'
+        ? fetchVolatility(series, hours, refresh, windowHours)
+        : fetchCandles(series, hours, refresh, extend ? this.data[series.exchange] : null));
     }
-
-    const byVenue = {};
-    for (const series of SERIES.filter(
-      series => series.market_type === market && series.asset === this.asset
-    )) {
-      if (isVolatility && series.interval !== '1m') continue;
-      if (!byVenue[series.exchange] || series.interval === '1m') {
-        byVenue[series.exchange] = series;
-      }
-    }
-    const venues = Object.keys(byVenue);
-    if (!venues.length) {
-      this.metric = requestedMetric;
+    if (!requests.length) {
+      this.metric = metric;
       this.data = {};
       this.render();
       this.setStatus(`No ${market} series`);
       return;
     }
-    const key = `${market} ${this.asset} ${hours}`;
-    const extend = refresh === 'server' && !isVolatility && this.metric === 'price'
-      && this.candles.key === key && Date.now() - this.candles.loadedAt < CANDLE_RELOAD_MS;
-    const candles = extend ? this.candles : { key, loadedAt: Date.now() };
-    const results = await Promise.allSettled(
-      venues.map(venue => isVolatility
-        ? fetchVolatility(byVenue[venue], hours, requestedWindow, { refresh })
-        : fetchCandles(byVenue[venue], hours, { held: extend ? this.data[venue] : null, refresh }))
-    );
+    const results = await Promise.allSettled(requests);
     if (version !== this.loadVersion) return;
+    const loaded = results.flatMap(result => result.value ?? []);
     this.candles = candles;
-    this.metric = requestedMetric;
-    this.volatilityWindow = requestedWindow;
-    this.volatilityCloses = {};
-    this.data = Object.fromEntries(
-      venues.flatMap((venue, index) => {
-        if (results[index].status !== 'fulfilled') return [];
-        const payload = results[index].value;
-        if (isVolatility) this.volatilityCloses[venue] = payload.last_close_time;
-        return [[venue, isVolatility ? payload.points : payload]];
-      })
-    );
+    this.metric = metric;
+    this.volatilityWindow = windowHours;
+    this.data = Object.fromEntries(loaded.map(series => [series.exchange, series.points]));
+    this.lastCloses = Object.fromEntries(loaded.map(series => [series.exchange, series.last_close_time]));
     this.render();
+
+    const { resource, none, empty } = METRICS[metric];
     const failures = results.filter(result => result.status === 'rejected').length;
-    const hasBars = Object.values(this.data).some(rows =>
-      isVolatility ? rows.some(row => row.rv_pct !== null) : rows.length
-    );
-    if (hasBars) {
+    if (loaded.some(series => series.points.some(hasValue))) {
       this.setStatus(
         failures
           ? `${failures} ${failures === 1 ? 'venue' : 'venues'} unavailable`
@@ -366,46 +277,36 @@ class MarketChartCard {
       dashboardState.ready();
     } else if (failures === results.length) {
       this.setStatus('Load failed', { retry: true });
-      if (dashboardView === 'overview') {
-        dashboardState.error(isVolatility ? 'Realised volatility' : 'Price series',
-          options => this.load(options));
-      }
+      if (dashboardView === 'overview') dashboardState.error(resource, options => this.load(options));
     } else {
-      this.setStatus(isVolatility ? 'No complete windows' : 'No bars in window');
-      if (dashboardView === 'overview') {
-        dashboardState.empty(
-          isVolatility
-            ? 'No complete volatility windows in this range. Choose a shorter rolling window or a longer window.'
-            : 'No price bars for this market in this window. Choose another asset or a longer window.',
-        );
-      }
+      this.setStatus(none);
+      if (dashboardView === 'overview') dashboardState.empty(empty);
     }
   }
 
   render() {
-    this.clearSeries();
-    const ordered = [...Object.keys(VENUE_COLORS), ...Object.keys(this.data)]
-      .filter((venue, index, all) => all.indexOf(venue) === index && this.data[venue]?.length);
+    const { title, value, format } = METRICS[this.metric];
+    const ordered = VENUE_ORDER.filter(venue => this.data[venue]?.length);
     const allowed = new Set(selectedExchanges());
     const visible = ordered.filter(venue => allowed.has(venue));
-    const isSpread = this.metric === 'spread';
-    const isVolatility = this.metric === 'volatility';
-    const metricTitle = isSpread ? 'Spread' : isVolatility ? 'Realised volatility' : 'Price';
     this.title.textContent = this.asset;
-    this.subtitle.textContent = `${metricTitle} · ${windowLabel()}`;
-    this.root.dataset.panelLabel = `${this.asset} ${metricTitle.toLowerCase()} chart`;
-    const candles = !isSpread && !isVolatility && visible.length === 1;
+    this.subtitle.textContent = `${title} · ${windowLabel()}`;
+    this.root.dataset.panelLabel = `${this.asset} ${title.toLowerCase()} chart`;
+    const candles = this.metric === 'price' && visible.length === 1;
     // Data exists but no selected venue has any: say so on the plot. Missing
     // data and failed loads are explained by the panel status instead.
     const hiddenOnly = !visible.length && (ordered.length > 0 || !allowed.size);
     this.empty.classList.toggle('hidden', !hiddenOnly);
-    if (hiddenOnly) {
-      this.emptyTitle.textContent = allowed.size ? 'No selected venue has data here' : 'No venues selected';
-      this.emptyHint.textContent = 'Choose venues above, or [all].';
-    }
+    this.emptyTitle.textContent = allowed.size ? 'No selected venue has data here' : 'No venues selected';
 
+    this.handles.forEach(handle => this.chart.removeSeries(handle));
+    this.handles = [];
+    const plot = (series, points) => {
+      series.setData(points);
+      this.handles.push(series);
+    };
     if (candles) {
-      const series = this.chart.addCandlestickSeries({
+      plot(this.chart.addCandlestickSeries({
         upColor: CHART_THEME.gain,
         downColor: CHART_THEME.loss,
         wickUpColor: CHART_THEME.gain,
@@ -413,126 +314,105 @@ class MarketChartCard {
         borderVisible: false,
         priceLineVisible: false,
         priceFormat: CHART_PRICE_FORMAT,
-      });
-      series.setData(this.data[visible[0]]);
-      this.handles.push(series);
+      }), this.data[visible[0]]);
     } else {
       for (const venue of visible) {
-        const options = {
-          color: colorFor(venue),
-          lineWidth: 2,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          priceFormat: isSpread ? SPREAD_FORMAT : isVolatility ? chartPercentFormat(2) : CHART_PRICE_FORMAT,
-        };
-        if (isVolatility) {
-          // Separate segments prevent the library joining across missing windows.
-          const timeline = this.chart.addLineSeries({
-            ...options, lineVisible: false, crosshairMarkerVisible: false,
-          });
-          timeline.setData(this.data[venue].map(row => ({ time: row.time })));
-          this.handles.push(timeline);
-          let segment = [];
-          const addSegment = () => {
-            if (!segment.length) return;
-            const line = this.chart.addLineSeries(options);
-            line.setData(segment);
-            this.handles.push(line);
-            segment = [];
-          };
-          for (const row of this.data[venue]) {
-            if (row.rv_pct === null) addSegment();
-            else segment.push({ time: row.time, value: row.rv_pct });
-          }
-          addSegment();
-          continue;
+        const rows = this.data[venue];
+        const options = { ...LINE_OPTIONS, color: colorFor(venue), priceFormat: format };
+        if (this.metric === 'volatility') {
+          plot(this.chart.addLineSeries({ ...options, lineVisible: false, crosshairMarkerVisible: false }),
+            rows.map(row => ({ time: row.time })));
         }
-        const series = this.chart.addLineSeries(options);
-        series.setData(this.data[venue].map(row => ({
-          time: row.time,
-          value: isSpread ? row.spread_bps : row.close,
-        })));
-        this.handles.push(series);
+        // Separate segments prevent the library joining across missing windows.
+        let segment = [];
+        const addSegment = () => {
+          if (segment.length) plot(this.chart.addLineSeries(options), segment);
+          segment = [];
+        };
+        for (const row of rows) {
+          if (hasValue(row)) segment.push({ time: row.time, value: value(row) });
+          else addSegment();
+        }
+        addSegment();
       }
     }
 
-    this.priceFormat = fixedFormatter(visible.map(venue => this.latestRow(venue)?.close));
+    this.priceFormat = fixedFormatter(visible.map(venue => this.latestRow(venue).close));
     this.updateAvailability(visible);
-    this.readout.set(visible.map(venue => ({
-      label: labelFor(venue),
-      color: colorFor(venue),
-      shape: candles ? 'bar' : 'line',
-      text: time => this.rowValue(time === null
-        ? this.latestRow(venue)
-        : rowAt(this.data[venue], time)),
-    })));
+    this.readout.set(visible.map(venue => {
+      // Each entry keeps its own rows: the chart reports crosshair moves while
+      // its lines are being swapped, when this.data is already the next asset's.
+      const rows = this.data[venue], latest = this.latestRow(venue);
+      return {
+        label: labelFor(venue),
+        color: colorFor(venue),
+        shape: candles ? 'bar' : 'line',
+        text: time => this.rowValue(time === null ? latest : rowAt(rows, time)),
+      };
+    }));
     this.legend.classList.toggle('hidden', !visible.length);
-
     if (this.stats) {
-      const reference = [...visible]
-        .sort((a, b) => this.data[b].length - this.data[a].length)[0];
-      if (reference) {
-        const rows = this.data[reference];
-        const last = rows[rows.length - 1];
-        const venue = Fmt.escape(labelFor(reference));
-        const span = `${Fmt.escape(windowLabel())} window`;
-        if (isSpread) {
-          const values = rows.map(row => row.spread_bps);
-          const average = values.reduce((sum, value) => sum + value, 0) / values.length;
-          this.stats.innerHTML =
-            stat('Last', Fmt.bps(last.spread_bps, 2), { meta: venue }) +
-            stat(`Average ${Fmt.escape(windowLabel())}`, Fmt.bps(average, 2), { meta: venue }) +
-            stat('Widest', Fmt.bps(Math.max(...values), 2), { meta: span }) +
-            stat('Tightest', Fmt.bps(Math.min(...values), 2), { meta: span });
-        } else if (isVolatility) {
-          const close = this.volatilityCloses[reference];
-          this.stats.innerHTML =
-            stat('Last', Fmt.percent(last.rv_pct, 2), { meta: venue }) +
-            stat('Rolling window', `${this.volatilityWindow}h`, { meta: '1m closes' }) +
-            stat('Coverage', Fmt.percent(100 * last.returns / (this.volatilityWindow * 60), 1),
-                 { meta: 'latest window' }) +
-            stat('Last close', close ? Fmt.time(close, { seconds: false }) : Fmt.DASH, { meta: venue });
-        } else {
-          const first = rows[0];
-          const delta = (last.close - first.close) / first.close * 100;
-          const high = Math.max(...rows.map(row => row.high));
-          const low = Math.min(...rows.map(row => row.low));
-          const price = fixedFormatter([last.close, high, low]);
-          this.stats.innerHTML =
-            stat('Last', price(last.close), { meta: venue }) +
-            stat(`<span class="unit">${Fmt.escape(windowLabel())}</span> change`, Fmt.signedPercent(delta, 2), {
-              tone: delta > 0 ? 'text-gain' : delta < 0 ? 'text-loss' : 'text-body',
-              meta: 'since window open',
-            }) +
-            stat('High', price(high), { meta: span }) +
-            stat('Low', price(low), { meta: span });
-        }
-      } else {
-        // Same tiles, dashed, so the strip keeps its shape.
-        const labels = isSpread ? ['Last', `Average ${Fmt.escape(windowLabel())}`, 'Widest', 'Tightest']
-          : isVolatility ? ['Last', 'Rolling window', 'Coverage', 'Last close']
-          : ['Last', `<span class="unit">${Fmt.escape(windowLabel())}</span> change`, 'High', 'Low'];
-        const why = allowed.size ? 'No data from the selected venues' : 'No venues selected';
-        this.stats.innerHTML = labels
-          .map((label, index) => stat(label, Fmt.DASH, { tone: 'text-dim', meta: index ? '' : why }))
-          .join('');
-      }
+      this.renderStats(visible, allowed.size ? 'No data from the selected venues' : 'No venues selected');
     }
     if (visible.length) this.chart.timeScale().fitContent();
+  }
+
+  // The overview's four tiles, read from the venue with the most rows. With no
+  // data they are the same tiles, dashed, so the strip keeps its shape.
+  renderStats(visible, why) {
+    const [reference] = [...visible].sort((a, b) => this.data[b].length - this.data[a].length);
+    const rows = this.data[reference] ?? [];
+    const last = rows.at(-1) ?? {};
+    const venue = reference && Fmt.escape(labelFor(reference));
+    const hours = Fmt.escape(windowLabel());
+    const span = `${hours} window`;
+    let tiles;   // [label, value, meta, tone]
+    if (this.metric === 'spread') {
+      const values = rows.map(row => row.spread_bps);
+      const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+      tiles = [
+        ['Last', Fmt.bps(last.spread_bps), venue],
+        [`Average ${hours}`, Fmt.bps(average), venue],
+        ['Widest', Fmt.bps(Math.max(...values)), span],
+        ['Tightest', Fmt.bps(Math.min(...values)), span],
+      ];
+    } else if (this.metric === 'volatility') {
+      tiles = [
+        ['Last', Fmt.percent(last.rv_pct), venue],
+        ['Rolling window', `${this.volatilityWindow}h`, '1m closes'],
+        ['Coverage', Fmt.percent(100 * last.returns / (this.volatilityWindow * 60), 1), 'latest window'],
+        ['Last close', Fmt.time(this.lastCloses[reference], { seconds: false }), venue],
+      ];
+    } else {
+      const delta = (last.close - rows[0]?.close) / rows[0]?.close * 100;
+      const high = Math.max(...rows.map(row => row.high));
+      const low = Math.min(...rows.map(row => row.low));
+      const price = fixedFormatter([last.close, high, low]);
+      tiles = [
+        ['Last', price(last.close), venue],
+        [`<span class="unit">${hours}</span> change`, Fmt.signedPercent(delta), 'since window open',
+          delta > 0 ? 'text-gain' : delta < 0 ? 'text-loss' : 'text-body'],
+        ['High', price(high), span],
+        ['Low', price(low), span],
+      ];
+    }
+    if (!reference) tiles = tiles.map(([label], index) => [label, Fmt.DASH, index ? '' : why, 'text-dim']);
+    this.stats.innerHTML = tiles.map(([label, value, meta, tone = 'text-body']) => `<div class="kpi">
+    <p class="kpi-label">${label}</p>
+    <p class="kpi-value ${tone}">${value}</p>${meta ? `<p class="kpi-meta">${meta}</p>` : ''}</div>`).join('');
   }
 
   destroy() {
     this.loadVersion += 1;
     this.chart.remove();
+    this.root.remove();
   }
 }
 
 const overviewCard = new MarketChartCard(
   document.querySelector('[data-panel="overview-chart"]'),
   'BTC',
-  {
-    stats: document.getElementById('overview-stats'),
-  },
+  document.getElementById('overview-stats'),
 );
 
 function populateTokens() {
@@ -549,11 +429,10 @@ function populateTokens() {
 }
 
 function createMultiCard(asset) {
-  const root = document.createElement('section');
+  const root = Overseer.node('section', null, 'chart-card dashboard-market-chart flex flex-col overflow-hidden');
   root.dataset.panel = `chart-${market}-${asset}`;
   root.dataset.panelLabel = `${asset} chart`;
   root.dataset.chartCard = '';
-  root.className = 'chart-card dashboard-market-chart flex flex-col overflow-hidden';
   const assetText = Fmt.escape(asset);
   root.innerHTML = `
     <div class="panel-header">
@@ -580,111 +459,83 @@ function createMultiCard(asset) {
   return new MarketChartCard(root, asset);
 }
 
+const assetPickerTrigger = document.getElementById('asset-picker-trigger');
+const assetPickerOpen = () => assetPickerTrigger.getAttribute('aria-expanded') === 'true';
+
 function renderAssetSummary() {
   const assets = selectedAssets();
   const summary = assets.length ? assets.join(', ') : 'Choose assets';
-  const trigger = document.getElementById('asset-picker-trigger');
   document.getElementById('asset-picker-label').textContent = summary;
   document.getElementById('asset-picker-count').textContent =
     `${assets.length} / ${MAX_CHARTS}`;
-  trigger.title = assets.length ? `Selected charts: ${summary}` : 'Choose chart assets';
-  trigger.setAttribute('aria-label', `${trigger.title}. ${assets.length} of ${MAX_CHARTS} selected.`);
+  assetPickerTrigger.title = assets.length ? `Selected charts: ${summary}` : 'Choose chart assets';
+  assetPickerTrigger.setAttribute('aria-label',
+    `${assetPickerTrigger.title}. ${assets.length} of ${MAX_CHARTS} selected.`);
   syncChartFilters();
 }
 
+// The rows are made when the picker first opens and kept, so a checkbox keeps
+// its focus when a choice redraws them.
 function renderAssetOptions() {
   const options = document.getElementById('asset-options');
-  const query = document.getElementById('asset-search').value.trim().toLowerCase();
-  const atLimit = stagedAssets.size >= MAX_CHARTS;
-  const rows = new Map(
-    [...options.querySelectorAll('label[data-asset]')]
-      .map(row => [row.dataset.asset, row]),
-  );
-  let matchCount = 0;
-  for (const asset of chartAssets()) {
-    let row = rows.get(asset);
-    if (!row) {
-      row = document.createElement('label');
-      row.dataset.asset = asset;
-      const input = document.createElement('input');
+  if (!options.childElementCount) {
+    for (const asset of chartAssets()) {
+      const input = Overseer.node('input', null, 'h-4 w-4 accent-phosphor disabled:cursor-not-allowed');
       input.type = 'checkbox';
       input.value = asset;
-      input.className = 'h-4 w-4 accent-phosphor disabled:cursor-not-allowed';
-      const name = document.createElement('span');
-      name.textContent = asset;
-      row.append(input, name);
+      const row = Overseer.node('label');
+      row.append(input, Overseer.node('span', asset));
       options.append(row);
     }
-    const checked = stagedAssets.has(asset);
-    const disabled = atLimit && !checked;
-    const matches = !query || asset.toLowerCase().includes(query);
-    const input = row.querySelector('input');
-    input.checked = checked;
-    input.disabled = disabled;
+    options.append(Overseer.node('div', 'No assets match', 'px-2 py-6 text-center font-mono text-data text-dim'));
+  }
+  const query = document.getElementById('asset-search').value.trim().toLowerCase();
+  const atLimit = stagedAssets.size >= MAX_CHARTS;
+  let matchCount = 0;
+  for (const row of options.querySelectorAll('label')) {
+    const [input, name] = row.children;
+    const matches = input.value.toLowerCase().includes(query);
+    input.checked = stagedAssets.has(input.value);
+    input.disabled = atLimit && !input.checked;
     row.className = `${matches ? 'flex' : 'hidden'} min-h-11 items-center gap-3 rounded px-2 font-mono text-data
-      ${disabled ? 'cursor-not-allowed bg-panel/30 text-faint'
-                 : 'cursor-pointer hover:bg-panel2'}`;
-    row.querySelector('span').className = disabled ? 'text-faint' : 'text-body';
+      ${input.disabled ? 'cursor-not-allowed bg-panel/30 text-faint'
+                       : 'cursor-pointer hover:bg-panel2'}`;
+    name.className = input.disabled ? 'text-faint' : 'text-body';
     if (matches) matchCount++;
   }
-  let empty = options.querySelector('[data-asset-empty]');
-  if (!empty) {
-    empty = document.createElement('div');
-    empty.dataset.assetEmpty = '';
-    empty.className = 'px-2 py-6 text-center font-mono text-data text-dim';
-    empty.textContent = 'No assets match';
-    options.append(empty);
-  }
-  empty.hidden = matchCount > 0;
+  options.lastElementChild.hidden = matchCount > 0;
 }
 
 function setAssetPicker(open, restoreFocus = false) {
-  const picker = document.getElementById('asset-picker');
-  const trigger = document.getElementById('asset-picker-trigger');
-  picker.classList.toggle('hidden', !open);
-  trigger.setAttribute('aria-expanded', String(open));
+  document.getElementById('asset-picker').classList.toggle('hidden', !open);
+  assetPickerTrigger.setAttribute('aria-expanded', String(open));
   if (open) {
     stagedAssets = new Set(selectedAssets());
     document.getElementById('asset-search').value = '';
     renderAssetOptions();
     document.getElementById('asset-search').focus();
   } else if (restoreFocus) {
-    trigger.focus();
+    assetPickerTrigger.focus();
   }
 }
 
+const venueChips = VENUE_ORDER.map(venue => {
+  const chip = Overseer.node('button', null, 'chip');
+  chip.type = 'button';
+  chip.dataset.exchange = venue;
+  chip.style.setProperty('--swatch', colorFor(venue));
+  chip.append(Overseer.node('span', null, 'chip-swatch'), Overseer.node('span', labelFor(venue)));
+  return chip;
+});
+document.getElementById('exchange-legend').append(...venueChips);
+
 function renderExchangeSummary() {
-  const available = availableExchanges();
   const selected = selectedExchanges();
-  const legend = document.getElementById('exchange-legend');
-  const activeVenues = new Set(selected);
-  const buttons = new Map(
-    [...legend.querySelectorAll('[data-exchange]')]
-      .map(button => [button.dataset.exchange, button]),
-  );
-  available.forEach((venue, index) => {
-    let button = buttons.get(venue);
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'chip';
-      button.dataset.exchange = venue;
-      button.style.setProperty('--swatch', colorFor(venue));
-      const swatch = document.createElement('span');
-      swatch.className = 'chip-swatch';
-      const label = document.createElement('span');
-      label.textContent = labelFor(venue);
-      button.append(swatch, label);
-    }
-    buttons.delete(venue);
-    const active = activeVenues.has(venue);
-    button.setAttribute('aria-pressed', String(active));
-    button.title = `${labelFor(venue)}: ${active ? 'shown' : 'hidden'} on every chart`;
-    if (legend.children[index] !== button) {
-      legend.insertBefore(button, legend.children[index] ?? null);
-    }
-  });
-  buttons.forEach(button => button.remove());
+  for (const chip of venueChips) {
+    const active = selected.includes(chip.dataset.exchange);
+    chip.setAttribute('aria-pressed', String(active));
+    chip.title = `${labelFor(chip.dataset.exchange)}: ${active ? 'shown' : 'hidden'} on every chart`;
+  }
   syncChartFilters();
 }
 
@@ -710,7 +561,6 @@ function syncMultiCards() {
   for (const [asset, card] of multiCards) {
     if (!assets.includes(asset)) {
       card.destroy();
-      card.root.remove();
       multiCards.delete(asset);
     }
   }
@@ -734,8 +584,12 @@ async function loadActiveCharts({ refresh = null } = {}) {
   );
 }
 
-function setSegmentState(button, active) {
-  button.setAttribute('aria-pressed', String(active));
+// Marks the chosen button of a segmented control; ids are `${group}-${option}`.
+const SEGMENTS = { view: ['overview', 'charts'], mkt: ['perp', 'spot'], metric: Object.keys(METRICS) };
+function markSegment(group, chosen) {
+  for (const option of SEGMENTS[group]) {
+    document.getElementById(`${group}-${option}`).setAttribute('aria-pressed', String(option === chosen));
+  }
 }
 
 function setDashboardView(nextView, reload = true) {
@@ -746,8 +600,7 @@ function setDashboardView(nextView, reload = true) {
   document.getElementById('charts-view').classList.toggle('hidden', !isCharts);
   document.getElementById('token-select-wrap').classList.toggle('hidden', isCharts);
   document.getElementById('asset-picker-wrap').classList.toggle('hidden', !isCharts);
-  setSegmentState(document.getElementById('view-overview'), !isCharts);
-  setSegmentState(document.getElementById('view-charts'), isCharts);
+  markSegment('view', nextView);
   setAssetPicker(false);
   if (isCharts) syncMultiCards();
   syncChartFilters();
@@ -764,33 +617,22 @@ function setDashboardView(nextView, reload = true) {
 function setMetric(nextMetric, reload = true) {
   chartMetric = nextMetric;
   dashboardFilters.set('metric', nextMetric);
-  setSegmentState(document.getElementById('metric-price'), nextMetric === 'price');
-  const isSpread = nextMetric === 'spread';
-  const isVolatility = nextMetric === 'volatility';
-  const controls = document.getElementById('volatility-controls');
-  controls.classList.toggle('hidden', !isVolatility);
-  document.getElementById('dashboard-title').textContent =
-    isSpread ? 'Bid–ask spreads' : isVolatility ? 'Realised volatility' : 'Cross-venue prices';
-  setSegmentState(document.getElementById('metric-spread'), isSpread);
-  setSegmentState(document.getElementById('metric-volatility'), isVolatility);
+  markSegment('metric', nextMetric);
+  document.getElementById('volatility-controls').classList.toggle('hidden', nextMetric !== 'volatility');
+  document.getElementById('dashboard-title').textContent = METRICS[nextMetric].heading;
   document.querySelectorAll('[data-volatility-hours]').forEach(button => {
-    setSegmentState(button, Number(button.dataset.volatilityHours) === volatilityHours);
+    button.setAttribute('aria-pressed', String(Number(button.dataset.volatilityHours) === volatilityHours));
   });
   syncChartFilters();
   if (reload) loadActiveCharts();
 }
 
-
 function setMarket(nextMarket, reload = true) {
   market = nextMarket;
   dashboardFilters.set('market', nextMarket);
-  setSegmentState(document.getElementById('mkt-perp'), nextMarket === 'perp');
-  setSegmentState(document.getElementById('mkt-spot'), nextMarket === 'spot');
+  markSegment('mkt', nextMarket);
   setAssetPicker(false);
-  for (const card of multiCards.values()) {
-    card.destroy();
-    card.root.remove();
-  }
+  for (const card of multiCards.values()) card.destroy();
   multiCards.clear();
   populateTokens();
   renderAssetSummary();
@@ -806,24 +648,11 @@ chartFilters.addEventListener('toggle', () => {
   if (chartFilters.contains(document.activeElement)) chartFiltersSummary.focus();
 });
 
-document.getElementById('view-overview').addEventListener('click', () => setDashboardView('overview'));
-document.getElementById('view-charts').addEventListener('click', () => setDashboardView('charts'));
-document.getElementById('mkt-perp').addEventListener('click', () => setMarket('perp'));
-document.getElementById('mkt-spot').addEventListener('click', () => setMarket('spot'));
-document.getElementById('metric-price').addEventListener('click', () => setMetric('price'));
-document.getElementById('metric-spread').addEventListener('click', () => setMetric('spread'));
-document.getElementById('metric-volatility').addEventListener('click', () => setMetric('volatility'));
-document.getElementById('token').addEventListener('change', event => {
-  dashboardFilters.set('token', event.target.value);
-  syncChartFilters();
-  loadActiveCharts();
-});
-document.getElementById('hours').addEventListener('change', event => {
-  dashboardFilters.set('hours', event.target.value);
-  syncChartFilters();
-  loadActiveCharts();
-  if (dashboardView === 'overview') loadVolumeOiRatio();
-});
+for (const [group, choose] of [['view', setDashboardView], ['mkt', setMarket], ['metric', setMetric]]) {
+  for (const option of SEGMENTS[group]) {
+    document.getElementById(`${group}-${option}`).addEventListener('click', () => choose(option));
+  }
+}
 document.getElementById('volatility-controls').addEventListener('click', event => {
   const button = event.target.closest('[data-volatility-hours]');
   if (!button) return;
@@ -831,14 +660,13 @@ document.getElementById('volatility-controls').addEventListener('click', event =
   dashboardFilters.set('volatility-hours', volatilityHours);
   setMetric('volatility');
 });
-document.getElementById('asset-picker-trigger').addEventListener('click', () => {
-  const open = document.getElementById('asset-picker-trigger').getAttribute('aria-expanded') === 'true';
+assetPickerTrigger.addEventListener('click', () => {
+  const open = assetPickerOpen();
   setAssetPicker(!open, open);
 });
 function setAllVenues(show) {
-  // No saved list means every venue, including ones discovered later.
-  if (show) dashboardFilters.set(SHARED_EXCHANGES_KEY, null);
-  else saveSelectedExchanges([]);
+  if (show) dashboardFilters.set('exchanges', null);
+  else dashboardFilters.setList('exchanges', []);
   renderExchangeSummary();
   renderMarketCards();
 }
@@ -850,13 +678,12 @@ document.getElementById('exchange-legend').addEventListener('click', event => {
   const selected = new Set(selectedExchanges());
   const venue = button.dataset.exchange;
   selected.has(venue) ? selected.delete(venue) : selected.add(venue);
-  saveSelectedExchanges([...selected]);
+  dashboardFilters.setList('exchanges', selected);
   renderExchangeSummary();
   renderMarketCards();
 });
 document.getElementById('asset-search').addEventListener('input', renderAssetOptions);
 document.getElementById('asset-options').addEventListener('change', event => {
-  if (event.target.type !== 'checkbox') return;
   event.target.checked
     ? stagedAssets.add(event.target.value)
     : stagedAssets.delete(event.target.value);
@@ -867,7 +694,7 @@ document.getElementById('asset-clear').addEventListener('click', () => {
   renderAssetOptions();
 });
 document.getElementById('asset-apply').addEventListener('click', () => {
-  saveSelectedAssets([...stagedAssets].slice(0, MAX_CHARTS));
+  dashboardFilters.setList('assets', [...stagedAssets].slice(0, MAX_CHARTS));
   renderAssetSummary();
   setAssetPicker(false, true);
   syncMultiCards();
@@ -876,25 +703,18 @@ document.getElementById('asset-apply').addEventListener('click', () => {
 document.addEventListener('click', event => {
   const remove = event.target.closest('[data-remove-asset]');
   if (remove) {
-    saveSelectedAssets(selectedAssets().filter(asset => asset !== remove.dataset.removeAsset));
+    dashboardFilters.setList('assets', selectedAssets().filter(asset => asset !== remove.dataset.removeAsset));
     renderAssetSummary();
     syncMultiCards();
-    (chartFilters.open
-      ? document.getElementById('asset-picker-trigger')
-      : chartFiltersSummary).focus();
+    (chartFilters.open ? assetPickerTrigger : chartFiltersSummary).focus();
     return;
   }
-  const assetWrapper = document.getElementById('asset-picker-wrap');
-  if (!assetWrapper.contains(event.target) &&
-      document.getElementById('asset-picker-trigger').getAttribute('aria-expanded') === 'true') {
+  if (assetPickerOpen() && !document.getElementById('asset-picker-wrap').contains(event.target)) {
     setAssetPicker(false);
   }
 });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return;
-  if (document.getElementById('asset-picker-trigger').getAttribute('aria-expanded') === 'true') {
-    setAssetPicker(false, true);
-  }
+  if (event.key === 'Escape' && assetPickerOpen()) setAssetPicker(false, true);
 });
 
 
@@ -913,29 +733,24 @@ let maxedPanel = null;
 function refreshPanels() {
   document.querySelectorAll('[data-panel]').forEach(sec => {
     const id = sec.dataset.panel;
-    const label = sec.dataset.panelLabel || `${id} panel`;
+    const label = sec.dataset.panelLabel;
     const isMax = maxedPanel === id;
     const isCol = collapsedPanels.has(id) && !isMax;
     sec.querySelector('[data-panel-body]').classList.toggle('hidden', isCol);
     sec.classList.toggle('panel-collapsed', isCol);
     sec.classList.toggle('panel-maxed', isMax);
     const grow = sec.querySelector('[data-max]');
-    if (grow) {
-      const action = isCol ? `Reopen ${label}` : isMax ? `${label} is enlarged` : `Enlarge ${label}`;
-      grow.textContent = '+';
-      grow.disabled = isMax;
-      grow.title = action;
-      grow.setAttribute('aria-label', action);
-    }
     const shrink = sec.querySelector('[data-collapse]');
-    if (shrink) {
-      const action = isMax ? `Restore ${label}` : isCol ? `${label} is collapsed` : `Collapse ${label}`;
-      shrink.textContent = '−';
-      shrink.disabled = isCol;
-      shrink.title = action;
-      shrink.setAttribute('aria-label', action);
-      shrink.setAttribute('aria-expanded', String(!isCol));
+    for (const [button, sign, atLimit, action] of [
+      [grow, '+', isMax, isCol ? `Reopen ${label}` : isMax ? `${label} is enlarged` : `Enlarge ${label}`],
+      [shrink, '−', isCol, isMax ? `Restore ${label}` : isCol ? `${label} is collapsed` : `Collapse ${label}`],
+    ]) {
+      button.textContent = sign;
+      button.disabled = atLimit;
+      button.title = action;
+      button.setAttribute('aria-label', action);
     }
+    shrink.setAttribute('aria-expanded', String(!isCol));
   });
 }
 
@@ -956,7 +771,7 @@ document.addEventListener('click', e => {
   localStorage.setItem(PANELS_KEY, JSON.stringify([...collapsedPanels]));
   refreshPanels();
   // At a limit the pressed button is now disabled; keep focus on the control.
-  if (btn.disabled) sec.querySelector(grow ? '[data-collapse]' : '[data-max]')?.focus();
+  if (btn.disabled) sec.querySelector(grow ? '[data-collapse]' : '[data-max]').focus();
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && maxedPanel) { maxedPanel = null; refreshPanels(); }
@@ -964,9 +779,16 @@ document.addEventListener('keydown', e => {
 refreshPanels();
 
 const syncChartFilters = Overseer.filtersFold(chartFilters, describeChartFilters);
-dashboardFilters.restoreSelect(document.getElementById('hours'));
-populateTokens();
-renderAssetSummary();
+dashboardFilters.bindSelect(document.getElementById('hours'), () => {
+  syncChartFilters();
+  loadActiveCharts();
+  loadVolumeOiRatio();
+});
+// Its options, and the asset saved for them, come with the market.
+dashboardFilters.bindSelect(document.getElementById('token'), () => {
+  syncChartFilters();
+  loadActiveCharts();
+});
 setMarket(market, false);
 setMetric(chartMetric, false);
 setDashboardView(dashboardView, false);
@@ -985,58 +807,35 @@ function bar(label, value, max, color) {
   </div>`;
 }
 
-function ensureVolumeOiChart() {
-  if (volumeOiChart) return volumeOiChart;
-  volumeOiChart = LightweightCharts.createChart(
-    document.getElementById('volume-oi-chart'),
-    chartOptions({ rightPriceScale: { minimumWidth: 68 } }),
-  );
-  volumeOiReadout = legendReadout(volumeOiChart, document.getElementById('volume-oi-legend'),
-    { empty: 'No venues reported' });
-  return volumeOiChart;
-}
-
 const ratioText = point => (point ? `${Fmt.number(point.ratio, 2)}×` : Fmt.DASH);
 
-function orderedVolumeOiSeries(payload) {
-  const byVenue = new Map(payload.series.map(item => [item.exchange, item]));
-  return [...VENUE_ORDER, ...byVenue.keys()]
-    .filter((venue, index, all) => all.indexOf(venue) === index && byVenue.has(venue))
-    .map(venue => byVenue.get(venue));
-}
-
 function renderVolumeOiRatio(payload) {
-  const chart = ensureVolumeOiChart();
-  volumeOiSeries.forEach(series => chart.removeSeries(series));
-  volumeOiSeries.clear();
-
-  const ordered = orderedVolumeOiSeries(payload);
-  for (const item of ordered) {
-    const series = chart.addLineSeries({
-      color: colorFor(item.exchange),
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      crosshairMarkerRadius: 4,
-      priceFormat: RATIO_FORMAT,
-    });
-    series.setData(item.points.map(point => ({ time: point.time, value: point.ratio })));
-    volumeOiSeries.set(item.exchange, series);
+  if (!volumeOiChart) {
+    volumeOiChart = createChart(document.getElementById('volume-oi-chart'), { rightPriceScale: { minimumWidth: 68 } });
+    volumeOiReadout = legendReadout(volumeOiChart, document.getElementById('volume-oi-legend'),
+      { empty: 'No venues reported' });
   }
-  if (ordered.length) chart.timeScale().fitContent();
+  volumeOiHandles.forEach(series => volumeOiChart.removeSeries(series));
+  const pointsOf = Object.fromEntries(payload.series.map(item => [item.exchange, item.points]));
+  const venues = sortVenues(Object.keys(pointsOf));
+  volumeOiHandles = venues.map(venue => {
+    const series = volumeOiChart.addLineSeries({ ...LINE_OPTIONS, color: colorFor(venue), priceFormat: RATIO_FORMAT });
+    series.setData(pointsOf[venue].map(point => ({ time: point.time, value: point.ratio })));
+    return series;
+  });
+  if (venues.length) volumeOiChart.timeScale().fitContent();
 
-  volumeOiReadout.set(ordered.map(item => ({
-    label: labelFor(item.exchange),
-    color: colorFor(item.exchange),
+  volumeOiReadout.set(venues.map(venue => ({
+    label: labelFor(venue),
+    color: colorFor(venue),
     shape: 'line',
-    text: time => ratioText(time === null ? item.points.at(-1) : rowAt(item.points, time)),
+    text: time => ratioText(rowAt(pointsOf[venue], time)),
   })));
 
-  document.getElementById('volume-oi-empty').classList.toggle('hidden', ordered.length > 0);
+  document.getElementById('volume-oi-empty').classList.toggle('hidden', venues.length > 0);
 
-  const latest = ordered
-    .map(item => [item.exchange, item.points[item.points.length - 1]?.ratio])
-    .filter(([, ratio]) => ratio != null)
+  const latest = venues
+    .map(venue => [venue, pointsOf[venue].at(-1).ratio])
     .sort((a, b) => b[1] - a[1]);
   document.getElementById('volume-oi-summary').textContent = latest.length
     ? `Latest volume to open interest ratios. ${latest.map(
@@ -1119,12 +918,8 @@ Overseer.poll(loadOverview, 300);
 // ---- basis snapshot: same-venue spot/perp pairs, latest bar -----------------
 async function loadBasis({ refresh = null } = {}) {
   if (dashboardView !== 'overview') return;
-  const pairs = [];
-  for (const s of SERIES.filter(x => x.market_type === 'spot')) {
-    if (SERIES.some(p => p.market_type === 'perp' && p.exchange === s.exchange && p.symbol === s.symbol))
-      pairs.push(s);
-  }
-  const shown = pairs.filter(p => p.exchange === 'binance').slice(0, 8);
+  const shown = SERIES.filter(s => s.exchange === 'binance' && s.market_type === 'spot'
+    && SERIES.some(p => p.market_type === 'perp' && p.exchange === s.exchange && p.symbol === s.symbol)).slice(0, 8);
   try {
     const results = await Promise.all(shown.map(async p => {
       const qs = new URLSearchParams({ spot_exchange: p.exchange, spot_symbol: p.symbol,

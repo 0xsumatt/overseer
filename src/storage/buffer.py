@@ -5,19 +5,24 @@ import contextlib
 import logging
 import time
 from collections.abc import Sequence
-from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from core.models import TradeFlow
+
 log = logging.getLogger("overseer.buffer")
 
-
-
 LARGE_TRADE_NOTIONAL = Decimal(10_000)
+# How long after its end a minute waits for late trades before it is written.
+GRACE_SECONDS = 5.0
+# A WriteBuffer writes once it holds MAX_ROWS or MAX_SECONDS after its last
+# write, and holds at most HARD_CAP while writes fail or fall behind.
+MAX_ROWS = 1000
+MAX_SECONDS = 2.0
+HARD_CAP = 50_000
 
 
 class _Bucket:
-  
 
     __slots__ = ("trades", "volume", "buy", "sell", "notional",
                  "large", "large_buy", "large_sell", "max_notional",
@@ -60,18 +65,9 @@ class _Bucket:
 
 class FlowBuffer:
 
-    def __init__(
-        self,
-        storage: Any,
-        *,
-        write: str = "write_trade_flow",
-        grace_seconds: float = 5.0,
-    ) -> None:
+    def __init__(self, storage: Any) -> None:
         self._storage = storage
-        self._write_name = write
-        self._grace = grace_seconds
         self._buckets: dict[tuple, _Bucket] = {}
-        self._lock = asyncio.Lock()
         self.written = 0
 
     def add(self, records: Sequence[Any]) -> None:
@@ -83,108 +79,65 @@ class FlowBuffer:
                 bucket = self._buckets[key] = _Bucket(trade)
             bucket.add(trade)
 
-    def _sealed(self, now: datetime) -> list[tuple]:
-        cutoff = now.timestamp() - 60 - self._grace
-        return [k for k in self._buckets if k[3].timestamp() <= cutoff]
-
-    async def flush(self, now: datetime | None = None) -> int:
-        """Write every completed minute. Returns rows written."""
-        from core.models import TradeFlow
-
-        async with self._lock:
-            now = now or datetime.now(timezone.utc)
-            keys = self._sealed(now)
-            if not keys:
-                return 0
-            records = []
-            for key in keys:
-                b = self._buckets.pop(key)
-                exchange, market_type, symbol, minute = key
-                records.append(TradeFlow(
-                    exchange=exchange, market_type=market_type, symbol=symbol,
-                    bucket=minute, trades=b.trades, volume=b.volume,
-                    buy_volume=b.buy, sell_volume=b.sell, notional=b.notional,
-                    large_trades=b.large, large_buy_volume=b.large_buy,
-                    large_sell_volume=b.large_sell,
-                    max_trade_notional=b.max_notional,
-                    open=b.open, high=b.high, low=b.low, close=b.close,
-                ))
-            try:
-                written = await getattr(self._storage, self._write_name)(records)
-            except Exception:
-                for record in records:
-                    key = (record.exchange, record.market_type,
-                           record.symbol, record.bucket)
-                    self._buckets.setdefault(key, _replay(record))
-                log.exception("%s: flow flush failed, %d bucket(s) requeued",
-                              self._write_name, len(records))
-                raise
+    async def flush(self) -> None:
+        """Write every completed minute; after a failure they wait for the next flush."""
+        cutoff = time.time() - 60 - GRACE_SECONDS
+        sealed = [key for key in self._buckets if key[3].timestamp() <= cutoff]
+        if not sealed:
+            return
+        records = []
+        for key in sealed:
+            b = self._buckets[key]
+            exchange, market_type, symbol, minute = key
+            records.append(TradeFlow(
+                exchange=exchange, market_type=market_type, symbol=symbol,
+                bucket=minute, trades=b.trades, volume=b.volume,
+                buy_volume=b.buy, sell_volume=b.sell, notional=b.notional,
+                large_trades=b.large, large_buy_volume=b.large_buy,
+                large_sell_volume=b.large_sell,
+                max_trade_notional=b.max_notional,
+                open=b.open, high=b.high, low=b.low, close=b.close,
+            ))
+        try:
+            written = await self._storage.write_trade_flow(records)
             self.written += written
-            return written
+        except Exception:
+            # The buckets stay, with any trade that reached them during the write.
+            sealed = []
+            log.exception("write_trade_flow: flow flush failed, %d bucket(s) requeued", len(records))
+        finally:
+            # Dropped when cancelled too: the final flush must not repeat a
+            # write that shutdown gave up on.
+            for key in sealed:
+                del self._buckets[key]
 
     async def run(self, stop: asyncio.Event) -> None:
         try:
             while not stop.is_set():
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=5.0)
-                with contextlib.suppress(Exception):
-                    await self.flush()
-        finally:
-            with contextlib.suppress(Exception):
                 await self.flush()
-
-
-def _replay(record) -> _Bucket:
-    """Rebuild an accumulator from an already-finalised row, for requeueing
-    after a failed flush."""
-    class _Seed:
-        ts, price = record.bucket, record.open
-    bucket = _Bucket(_Seed())
-    bucket.trades = record.trades
-    bucket.volume, bucket.buy, bucket.sell = (
-        record.volume, record.buy_volume, record.sell_volume)
-    bucket.notional = record.notional
-    bucket.large = record.large_trades
-    bucket.large_buy, bucket.large_sell = (
-        record.large_buy_volume, record.large_sell_volume)
-    bucket.max_notional = record.max_trade_notional
-    bucket.open, bucket.high = record.open, record.high
-    bucket.low, bucket.close = record.low, record.close
-    return bucket
+        finally:
+            await self.flush()
 
 
 class WriteBuffer:
 
-    def __init__(
-        self,
-        storage: Any,
-        write: str = "write_trades",
-        *,
-        max_rows: int = 1000,
-        max_seconds: float = 2.0,
-        hard_cap: int = 50_000,
-    ) -> None:
+    def __init__(self, storage: Any, write: str) -> None:
         self._storage = storage
         self._write_name = write
-        self._max_rows = max_rows
-        self._max_seconds = max_seconds
-        self._hard_cap = hard_cap
-
         self._pending: dict[Any, Any] = {}
         self._last_flush = time.monotonic()
-        self._lock = asyncio.Lock()
         self.written = 0
         self.dropped = 0
-
 
     def add(self, records: Sequence[Any]) -> None:
         if not records:
             return
         for record in records:
             self._pending[record.key] = record
-        overflow = len(self._pending) - self._hard_cap
+        overflow = len(self._pending) - HARD_CAP
         if overflow > 0:
-         
             for key in list(self._pending)[:overflow]:
                 del self._pending[key]
             self.dropped += overflow
@@ -196,31 +149,25 @@ class WriteBuffer:
     @property
     def due(self) -> bool:
         return bool(self._pending) and (
-            len(self._pending) >= self._max_rows
-            or (time.monotonic() - self._last_flush) >= self._max_seconds
+            len(self._pending) >= MAX_ROWS
+            or (time.monotonic() - self._last_flush) >= MAX_SECONDS
         )
 
-
-    async def flush(self) -> int:
-        async with self._lock:
-            if not self._pending:
-                self._last_flush = time.monotonic()
-                return 0
-            batch = list(self._pending.values())
-            self._pending.clear()
-            try:
-                writer = getattr(self._storage, self._write_name)
-                new_rows = await writer(batch)
-            except Exception:
-                for record in batch:
-                    self._pending.setdefault(record.key, record)
-                log.exception("%s: flush failed, %d records requeued",
-                              self._write_name, len(batch))
-                raise
-            finally:
-                self._last_flush = time.monotonic()
-            self.written += new_rows
-            return new_rows
+    async def flush(self) -> None:
+        """Write what is held; after a failure it is held again, behind any newer record."""
+        if not self._pending:
+            return
+        batch = list(self._pending.values())
+        self._pending.clear()
+        try:
+            written = await getattr(self._storage, self._write_name)(batch)
+            self.written += written
+        except Exception:
+            for record in batch:
+                self._pending.setdefault(record.key, record)
+            log.exception("%s: flush failed, %d records requeued", self._write_name, len(batch))
+        finally:
+            self._last_flush = time.monotonic()
 
     async def run(self, stop: asyncio.Event) -> None:
         """Flush whenever a batch comes due, until stopped — then flush once
@@ -228,12 +175,8 @@ class WriteBuffer:
         try:
             while not stop.is_set():
                 with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(
-                        stop.wait(), timeout=min(self._max_seconds, 1.0)
-                    )
+                    await asyncio.wait_for(stop.wait(), timeout=1.0)
                 if self.due:
-                    with contextlib.suppress(Exception):
-                        await self.flush()
+                    await self.flush()
         finally:
-            with contextlib.suppress(Exception):
-                await self.flush()
+            await self.flush()

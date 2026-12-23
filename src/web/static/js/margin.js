@@ -37,12 +37,7 @@
   let queued = false;
   let generation = 0;
 
-  const node = (tag, text, className) => {
-    const element = document.createElement(tag);
-    if (text !== undefined && text !== null) element.textContent = String(text);
-    if (className) element.className = className;
-    return element;
-  };
+  const {node} = Overseer;
   const supplied = value => value !== null && value !== undefined && value !== '';
   // Capital and margin amounts in whole dollars; costs (digits = 2) in cents.
   const usd = (value, digits = 0) => Fmt.usd(value, digits);
@@ -99,21 +94,16 @@
     const value = Number(match[1]) * (match[2] === 'k' ? 1e3 : match[2] === 'm' ? 1e6 : 1);
     return Number.isFinite(value) ? value : null;
   }
-  class InputError extends Error {
-    constructor(input, message) {
-      super(message);
-      this.input = input;
-    }
-  }
+  const inputError = (input, message) => Object.assign(new Error(message), {input});
   function requestBody() {
     const size = amount(inputs.size.value);
     const move = amount(inputs.move.value);
     const rate = inputs.rate.value.trim() ? amount(inputs.rate.value) : 0;
-    if (size === null) throw new InputError(inputs.size, 'Enter the size in USD, for example 100000 or 100k.');
+    if (size === null) throw inputError(inputs.size, 'Enter the size in USD, for example 100000 or 100k.');
     if (move === null || move < 0.1 || move > 100) {
-      throw new InputError(inputs.move, 'Enter the move to survive as a percentage from 0.1 to 100, for example 10.');
+      throw inputError(inputs.move, 'Enter the move to survive as a percentage from 0.1 to 100, for example 10.');
     }
-    if (rate === null) throw new InputError(inputs.rate, 'Enter the capital rate as a yearly percentage, for example 5.');
+    if (rate === null) throw inputError(inputs.rate, 'Enter the capital rate as a yearly percentage, for example 5.');
     const body = {
       position: {asset: inputs.asset.value, direction: inputs.direction.value, size: String(size)},
       move: String(move), hold_hours: Number(inputs.hold.value), rate: String(rate), rank: inputs.goal.value,
@@ -121,7 +111,7 @@
     };
     if (pairActive()) {
       const pairSize = amount(inputs.pairSize.value);
-      if (pairSize === null) throw new InputError(inputs.pairSize, 'Enter the second position\'s size in USD.');
+      if (pairSize === null) throw inputError(inputs.pairSize, 'Enter the second position\'s size in USD.');
       body.pair = {asset: inputs.pairAsset.value, direction: inputs.pairDirection.value, size: String(pairSize)};
     }
     return body;
@@ -141,9 +131,7 @@
   // the lead ("Captured ") and a routine state ("7/8 ranked", the settings
   // while calculating) to keep the bar on one line; problems always show.
   function setStatus(state, value, detail = '', tone = '', lead = '') {
-    status.dataset.state = state;
     status.replaceChildren(...(lead ? [node('span', lead, 'status-bar-wide')] : []), value);
-    if (!statusState) return;
     statusState.hidden = !detail;
     statusState.classList.toggle('status-bar-wide', state === 'ready' || state === 'loading');
     statusState.querySelector('[data-status-text]').textContent = detail;
@@ -257,9 +245,13 @@
       const ranked = (b.status === 'ok') - (a.status === 'ok');
       return ranked || (a.status === 'ok' ? key(a) - key(b) : 0);
     });
+    const note = (text, tone, className = 'margin-flow-note') => {
+      const element = node('span', text, className);
+      if (tone) element.dataset.tone = tone;
+      return element;
+    };
     tbody.replaceChildren(...rows.map(row => {
       const tr = node('tr');
-      tr.dataset.venue = row.venue;
       tr.dataset.best = String(row.best);
       const venue = node('th', null, 'sticky-col margin-venue-cell');
       venue.scope = 'row';
@@ -298,35 +290,19 @@
       ].map(text => node('td', text, 'num'));
       // A pair's caps stack one per line, in the legend's order.
       cells[0].replaceChildren(...row.legs.map(leg => node('span', Fmt.leverageCap(leg.max_leverage), 'block')));
-      if (combined?.capped) {
-        const note = node('span', 'leverage cap', 'margin-flow-note');
-        note.dataset.tone = 'warning';
-        cells[1].append(note);
-      }
+      if (combined?.capped) cells[1].append(note('leverage cap', 'warning'));
       const offset = pair && combined ? offsetText(combined) : '';
-      if (offset) {
-        const note = node('span', offset, 'margin-offset');
-        note.dataset.tone = Number(combined.offset_usd) > 0 ? 'gain' : 'loss';
-        cells[1].append(note);
-      }
+      if (offset) cells[1].append(note(offset, Number(combined.offset_usd) > 0 ? 'gain' : 'loss', 'margin-offset'));
       if (row.costs) {
         const funding = flow(row.costs.funding_usd);
         cells[5].replaceChildren(node('span', funding.text, 'block'));
-        if (!funding.zero) {
-          const note = node('span', funding.received ? 'received' : 'paid', 'margin-flow-note');
-          if (funding.received) note.dataset.tone = 'gain';
-          cells[5].append(note);
-        }
+        if (!funding.zero) cells[5].append(funding.received ? note('received', 'gain') : note('paid'));
       }
       const total = node('td', null, 'num margin-total');
       const net = flow(row.costs?.total_usd);
       total.append(node('span', net.text, 'margin-total-value'));
       if (row.costs) {
-        if (net.received) {
-          const note = node('span', 'received', 'margin-flow-note');
-          note.dataset.tone = 'gain';
-          total.append(note);
-        }
+        if (net.received) total.append(note('received', 'gain'));
         total.append(node('span', Fmt.bps(Math.abs(Number(row.costs.total_bps))), 'margin-total-bps'));
       }
       tr.append(venue, ...cells, total);
@@ -348,21 +324,6 @@
       `${data.venues.filter(row => row.status === 'ok').length}/${data.venues.length} ranked`, 'fresh', 'Captured ');
     pageState.ready();
   }
-  function fail(message) {
-    setStatus('error', 'Calculation failed', message, 'error');
-    pageState.error('Margin comparison', () => calculate());
-  }
-
-  function save() {
-    for (const [name, input] of Object.entries(inputs)) filters.set(name, input.value);
-  }
-  function restore() {
-    for (const [name, input] of Object.entries(inputs)) {
-      if (input.tagName === 'SELECT') filters.restoreSelect(input, name);
-      else if (filters.get(name) !== null) input.value = filters.get(name);
-    }
-  }
-
   async function calculate() {
     syncControls();
     for (const input of Object.values(inputs)) input.removeAttribute('aria-invalid');
@@ -378,7 +339,7 @@
       setStatus('invalid', 'Check settings', error.message, 'warning');
       return;
     }
-    save();
+    for (const [name, input] of Object.entries(inputs)) filters.set(name, input.value);
     if (controller) {
       queued = true;
       return;
@@ -398,7 +359,9 @@
       if (current === generation && !queued) render(data, body);
     } catch (error) {
       if (current === generation && !queued) {
-        fail(error instanceof SyntaxError ? 'The calculator returned an unreadable response.' : (error.message || 'Calculation failed.'));
+        setStatus('error', 'Calculation failed', error instanceof SyntaxError
+          ? 'The calculator returned an unreadable response.' : (error.message || 'Calculation failed.'), 'error');
+        pageState.error('Margin comparison', () => calculate());
       }
     } finally {
       controller = null;
@@ -416,8 +379,8 @@
     schedules, programs: config.discount_programs || {}, identities: config.venue_identities || {},
     onChange: () => calculate(),
   });
-  // Go-to prompt (`margin sol`): saves the first position's asset for
-  // restore() to pick up, as choosing it would; no pair from the prompt.
+  // Go-to prompt (`margin sol`): saves the first position's asset for the
+  // restore below to pick up, as choosing it would; no pair from the prompt.
   const args = Overseer.commandArgs();
   if (args) {
     const [wanted, ...extra] = args.assets;
@@ -426,16 +389,15 @@
     for (const other of extra) args.skip(`Margin calculator takes one asset from the prompt; ${other} was not applied.`);
     for (const venue of args.venues) args.skip(`Margin calculator compares every venue; ${labelFor(venue)} was not applied.`);
   }
-  restore();
+  for (const [name, input] of Object.entries(inputs)) {
+    if (input.tagName === 'SELECT') filters.restoreSelect(input, name);
+    else if (filters.get(name) !== null) input.value = filters.get(name);
+  }
   syncControls();
   for (const input of Object.values(inputs)) input.addEventListener('change', () => calculate());
   // Dimmed (aria-disabled) while a calculation runs; it keeps focus, unlike disabled.
   refresh.addEventListener('click', () => {
     if (refresh.getAttribute('aria-disabled') !== 'true') calculate();
   });
-  if (inputs.asset.options.length) calculate();
-  else {
-    refresh.disabled = true;
-    pageState.empty('No perpetual assets are configured. Add an asset to the symbol list to compare margin.');
-  }
+  calculate();
 })();

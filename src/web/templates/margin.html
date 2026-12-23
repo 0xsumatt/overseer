@@ -3,7 +3,7 @@
 {% block title %}margin · overseer{% endblock %}
 {% block status_bar %}
 {% call(slot) ui.status_bar('Order books') %}
-  {%- if slot == 'value' %}<span id="margin-status" class="status-bar-value" role="status" aria-live="polite" aria-atomic="true" data-state="loading">Calculating…</span>
+  {%- if slot == 'value' %}<span id="margin-status" class="status-bar-value" role="status" aria-live="polite" aria-atomic="true">Calculating…</span>
   <span id="margin-status-state" class="status-bar-state" hidden><span class="status-dot" aria-hidden="true"></span><span data-status-text></span></span>
   <button id="margin-refresh" type="button" class="bracket-btn" aria-label="Recalculate with fresh order books" aria-describedby="margin-status">Refresh</button>
   {%- else %}<span>Prices move — refresh before trading</span>{% endif %}

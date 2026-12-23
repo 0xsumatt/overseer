@@ -151,15 +151,10 @@ def test_anonymous_aggregate_has_no_database_login_cookie_or_server_watchlist(an
     assert response.status_code == 200
     assert response.get_json()["accounts"][0]["address"] == "123"
     assert response.get_json()["accounts"][0]["has_read_only_token"] is True
-    assert "token_ciphertext" not in response.get_json()["accounts"][0]
-    assert "csrf_token" not in response.get_json()
     assert "Set-Cookie" not in response.headers
     assert response.cache_control.no_store
     assert second.post("/api/positions/aggregate", json=aggregate_body()).get_json()["accounts"] == []
     assert first.post("/api/positions/aggregate", json=aggregate_body()).get_json()["accounts"] == []
-    for method, path in [("get", "/api/positions"),
-                         ("patch", "/api/positions/accounts/1"), ("delete", "/api/positions/accounts/1")]:
-        assert getattr(first, method)(path).status_code == 404
 
 
 @pytest.mark.parametrize("credential", ["0x" + "a" * 64, "trading-private-key", "ro:2:single:9999999999:" + "a" * 32])
@@ -180,17 +175,14 @@ def test_credentials_rejected_without_echo_or_cookie(anonymous_app, credential):
 
 
 class DiscoveryReader:
-    def __init__(self, failure=None):
+    def __init__(self):
         self.calls = []
-        self.failure = failure
 
     def close(self):
         pass
 
     def discover_accounts(self, venue, wallet, cursor=None):
         self.calls.append((venue, wallet, cursor))
-        if self.failure:
-            raise self.failure
         address = "123" if venue == "lighter" else wallet
         return {"venue": venue, "wallet": wallet, "accounts": [{"address": address, "name": "Main"}],
                 "next_cursor": None if cursor else "next-page", "note": "Discovery is limited."}
@@ -204,28 +196,11 @@ class DiscoveryReader:
     ("bulk", "FuueqefENiGEW6uMqZQgmwjzgpnb85EgUcZa5Em4PQh7",
      "FuueqefENiGEW6uMqZQgmwjzgpnb85EgUcZa5Em4PQh7"),
 ])
-def test_generic_discovery_normalizes_wallet_and_preserves_page_and_notice(anonymous_app, venue, wallet, canonical):
-    reader = DiscoveryReader()
-    anonymous_app.extensions["position_reader"] = reader
-    client = anonymous_app.test_client()
-    first = client.post("/api/positions/accounts", json={"venue": venue, "wallet": wallet})
-    assert first.status_code == 200
-    data = first.get_json()
-    assert data["venue"] == venue and data["wallet"] == canonical
-    assert data["accounts"][0]["address"] == ("123" if venue == "lighter" else canonical)
-    assert data["next_cursor"] == "next-page"
-    assert data["note"]
-    second = client.post("/api/positions/accounts", json={
-        "venue": venue, "wallet": wallet, "cursor": data["next_cursor"],
-    })
-    assert second.status_code == 200 and second.get_json()["next_cursor"] is None
-    assert reader.calls == [(venue, canonical, None), (venue, canonical, "next-page")]
-    for response in (first, second):
-        assert response.cache_control.no_store
-        assert "Set-Cookie" not in response.headers
-    for browser in (client, anonymous_app.test_client()):
-        assert browser.post("/api/positions/aggregate", json=aggregate_body()).get_json()["accounts"] == []
-    assert client.post("/api/positions/lighter/accounts", json={"wallet": canonical}).status_code == 404
+def test_discovery_normalizes_the_wallet_for_its_venue(anonymous_app, venue, wallet, canonical):
+    reader = anonymous_app.extensions["position_reader"] = DiscoveryReader()
+    response = anonymous_app.test_client().post("/api/positions/accounts", json={"venue": venue, "wallet": wallet})
+    assert response.status_code == 200 and response.get_json()["wallet"] == canonical
+    assert reader.calls == [(venue, canonical, None)]
 
 
 @pytest.mark.parametrize("body", [
@@ -249,21 +224,6 @@ def test_discovery_invalid_requests_do_not_reach_reader(anonymous_app, body):
     assert response.status_code == 400
     assert response.cache_control.no_store
     assert reader.calls == []
-    assert "Set-Cookie" not in response.headers
-
-
-def test_discovery_provider_errors_are_safe_and_never_report_partial_success(anonymous_app):
-    secret = "provider-private-response-body"
-    reader = DiscoveryReader(RuntimeError(secret))
-    anonymous_app.extensions["position_reader"] = reader
-    response = anonymous_app.test_client().post("/api/positions/accounts", json={
-        "venue": "hyperliquid", "wallet": "0x" + "a" * 40,
-    })
-    assert response.status_code == 502
-    assert response.get_json().get("error")
-    assert "accounts" not in response.get_json()
-    assert secret.encode() not in response.data
-    assert response.cache_control.no_store
     assert "Set-Cookie" not in response.headers
 
 

@@ -64,7 +64,7 @@
         <span id="table-rate-value" data-rate-value class="w-full truncate">Annualised</span>
       </button>
       <div id="table-rate-menu" role="menu" aria-labelledby="table-rate-label"
-           class="popover absolute left-0 top-full z-30 mt-2 hidden w-56 max-w-[calc(100vw-2rem)] p-1">
+           class="popover absolute right-0 top-full z-30 mt-2 hidden w-56 max-w-[calc(100vw-2rem)] p-1 sm:left-0 sm:right-auto">
         <button type="button" role="menuitemradio" aria-checked="true" tabindex="-1" data-rate-option="apr"
                 class="menu-item">Annualised</button>
         <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-rate-option="period"
@@ -135,7 +135,7 @@
         <a href="{{ url_for('pages.about') }}#referrals"
            class="underline decoration-line-strong underline-offset-4 transition-colors hover:text-body">about referrals</a>
         {% endif %}
-        <span id="layout-note" class="text-phosphor" hidden>Too narrow for columns · showing summary</span>
+        <span id="layout-note" class="text-warn" hidden>Too narrow for columns · showing summary</span>
       </div>
       <div id="fmarkets" class="funding-markets-scroll scroll-thin scroll-fade">
         <table class="data-table" id="ftable">

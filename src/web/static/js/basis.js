@@ -1,50 +1,32 @@
 /* Spot–perpetual basis page. */
 (() => {
   const PCT_AXIS = chartPercentFormat(2);
-  // Token colour at partial opacity, so the bars sit behind the basis line.
-  const translucent = (color, alpha) =>
-    color.length === 7 ? color + Math.round(alpha * 255).toString(16).padStart(2, '0') : color;
-  const FUNDING_UP = translucent(CHART_THEME.gain, 0.5);
-  const FUNDING_DOWN = translucent(CHART_THEME.loss, 0.5);
+  // Half opacity, so the bars sit behind the basis line.
+  const FUNDING_UP = `${CHART_THEME.gain}80`;
+  const FUNDING_DOWN = `${CHART_THEME.loss}80`;
 
-  const chart = LightweightCharts.createChart(document.getElementById('chart'), chartOptions({
+  const chart = createChart(document.getElementById('chart'), {
     leftPriceScale: { visible: true },
-  }));
+  });
   const line = chart.addLineSeries({
     color: CHART_THEME.body, lineWidth: 2, priceFormat: PCT_AXIS, priceLineVisible: false,
   });
   const zero = chart.addLineSeries({ color: CHART_THEME.zero, lineWidth: 1, priceFormat: PCT_AXIS,
     priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-  const funding = chart.addHistogramSeries({
-    priceScaleId: 'left', priceFormat: PCT_AXIS, base: 0,
-  });
+  const funding = chart.addHistogramSeries({ priceScaleId: 'left', priceFormat: PCT_AXIS });
   const basisFilters = Overseer.filterState('basis');
   const basisState = Overseer.pageState();
   let basisRequest = 0;
 
   let basisRows = [];
   let fundingRows = [];
-  // Funding settles sparsely: the hovered value is the last settlement at or before the time.
-  function fundingAt(time) {
-    let found = null;
-    for (const row of fundingRows) {
-      if (row.time > time) break;
-      found = row;
-    }
-    return found;
-  }
   const readout = legendReadout(chart, document.getElementById('basis-legend'));
   readout.set([
     { label: 'Basis %, right axis', color: CHART_THEME.body, shape: 'line',
-      text: time => {
-        const row = time === null ? basisRows.at(-1) : rowAt(basisRows, time);
-        return Fmt.signedPercent(row ? row.basis_pct : null, 2);
-      } },
+      text: time => Fmt.signedPercent(rowAt(basisRows, time)?.basis_pct) },
+    // Funding settles sparsely: the hovered value is the last settlement at or before the time.
     { label: 'Funding APR, perp leg, left axis', color: CHART_THEME.gain, shape: 'bar',
-      text: time => {
-        const row = time === null ? fundingRows.at(-1) : fundingAt(time);
-        return Fmt.signedPercent(row ? row.apr_pct : null, 2);
-      } },
+      text: time => Fmt.signedPercent(rowAtOrBefore(fundingRows, time)?.apr_pct) },
   ]);
 
   function setKpi(id, text, value = null) {
@@ -56,26 +38,17 @@
 
   function renderKpis(data, fdata, windowLabel) {
     const last = data.at(-1);
-    if (last && last.basis_pct != null) {
-      setKpi('kpi-basis', Fmt.signedPercent(last.basis_pct, 2), last.basis_pct);
-      document.getElementById('kpi-basis-meta').textContent =
-        `Perp vs spot · ${Fmt.time(last.time, { seconds: false })}`;
-    } else {
-      setKpi('kpi-basis', Fmt.DASH);
-      document.getElementById('kpi-basis-meta').textContent = 'Perp vs spot';
-    }
+    setKpi('kpi-basis', Fmt.signedPercent(last?.basis_pct), last?.basis_pct);
+    document.getElementById('kpi-basis-meta').textContent =
+      last ? `Perp vs spot · ${Fmt.time(last.time, { seconds: false })}` : 'Perp vs spot';
     document.getElementById('kpi-sum-meta').textContent = `Over ${windowLabel}`;
-    if (fdata.length) {
-      const cum = fdata.reduce((sum, f) => sum + f.rate, 0) * 100;
-      const avg = fdata.reduce((sum, f) => sum + f.apr_pct, 0) / fdata.length;
-      setKpi('kpi-apr', Fmt.signedPercent(avg, 2), avg);
-      setKpi('kpi-sum', Fmt.signedPercent(cum, 2), cum);
-      setKpi('kpi-count', Fmt.number(fdata.length, 0));
-    } else {
-      setKpi('kpi-apr', Fmt.DASH);
-      setKpi('kpi-sum', Fmt.DASH);
-      setKpi('kpi-count', Fmt.DASH);
-    }
+    // Without a settlement all three read as a dash, not as zero.
+    const count = fdata.length || null;
+    const cum = count && fdata.reduce((sum, f) => sum + f.rate, 0) * 100;
+    const avg = count && fdata.reduce((sum, f) => sum + f.apr_pct, 0) / count;
+    setKpi('kpi-apr', Fmt.signedPercent(avg), avg);
+    setKpi('kpi-sum', Fmt.signedPercent(cum), cum);
+    setKpi('kpi-count', Fmt.number(count, 0));
   }
 
   async function load({ refresh = null } = {}) {
@@ -137,13 +110,6 @@
     for (const other of extra) commandArgs.skip(`Basis shows one asset; ${other} was not applied.`);
     for (const venue of commandArgs.venues) commandArgs.skip(`Basis has no venue filter; ${VENUE_LABELS[venue]} was not applied.`);
   }
-  for (const id of ['spot', 'perp', 'hours']) {
-    const control = document.getElementById(id);
-    basisFilters.restoreSelect(control);
-    control.addEventListener('change', () => {
-      basisFilters.set(id, control.value);
-      load();
-    });
-  }
+  for (const id of ['spot', 'perp', 'hours']) basisFilters.bindSelect(document.getElementById(id), load);
   Overseer.poll(load, 60);
 })();

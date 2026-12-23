@@ -39,16 +39,14 @@
       price: card.querySelector('[data-best-price]'), cost: card.querySelector('[data-best-cost]'),
       detail: card.querySelector('[data-best-detail]'), breakdown: card.querySelector('[data-best-breakdown]'),
       note: card.querySelector('[data-best-note]'), badge: card.querySelector('[data-best-badge]'),
-      estimate: null, model: null, rendered: null};
+      estimate: null, model: null};
   });
   const rows = new Map();
   let generation = 0;
   let controller = null;
   let snapshot = null;
-  // Display precision for the current comparison, from the asset's price magnitude.
-  let snapshotDigits = 2;
-  let receivedAt = 0;
-  let completedAt = 0;
+  // Server completion time less this page's clock then; ages count on from it.
+  let captureOffset = 0;
   let refreshTimer = null;
   let nextCaptureAt = 0;
   let pageActive = true;
@@ -59,15 +57,8 @@
   let dismissedPrice = null;
   let touchFocus = false;
   let hideTooltipTimer = null;
-  let renderedTooltipData = null;
-  let renderedTooltipExpired = null;
 
-  const node = (tag, text, className) => {
-    const element = document.createElement(tag);
-    if (text !== undefined && text !== null) element.textContent = String(text);
-    if (className) element.className = className;
-    return element;
-  };
+  const {node} = Overseer;
   const skeleton = width => {
     const element = node('span', null, 'skeleton');
     element.style.width = width;
@@ -87,12 +78,6 @@
     if (!isRoundTrip(value)) return held ? `${value}, then ${held}` : value;
     const [open, close] = value === 'buy_sell' ? ['buy', 'sell'] : ['sell', 'buy'];
     return held ? `${open}, ${held}, then ${close}` : `${open}, then ${close}`;
-  }
-  // Number of decimal places that shows about `figures` significant figures.
-  function sigDigits(value, figures) {
-    const magnitude = Math.abs(Number(value));
-    if (!magnitude) return 0;
-    return Math.max(0, figures - 1 - Math.floor(Math.log10(magnitude)));
   }
   // A server decimal string written out in full, without rounding: exponent
   // notation expanded, trailing fractional zeros dropped, integer digits grouped.
@@ -117,21 +102,12 @@
     return supplied(value) ? `${exactNumber(value)}${unit ? ' ' + unit : ''}` : missing;
   }
   // Costs in bps, two places; a tiny non-zero cost reads "<0.01 bps", never zero.
-  function bps(value) {
-    return supplied(value) && Number.isFinite(Number(value)) ? Fmt.bps(value, 2) : UNKNOWN;
-  }
-  function signedBps(value) {
-    return supplied(value) && Number.isFinite(Number(value)) ? Fmt.bps(value, 2, {sign: true}) : UNKNOWN;
-  }
-  // Fee rates in bps, one place, at their published precision (3.0, 3.75).
-  function feeRate(value) {
-    return supplied(value) && Number.isFinite(Number(value)) ? Fmt.feeBps(value) : UNKNOWN;
+  function bps(value, options) {
+    return supplied(value) && Number.isFinite(Number(value)) ? Fmt.bps(value, 2, options) : UNKNOWN;
   }
   function fundingRateText(funding) {
-    const numeric = Number(funding?.rate) * 100;
-    if (!supplied(funding?.rate) || !Number.isFinite(numeric)) return funding?.unavailable || 'Funding unknown';
     const hours = Number(funding.interval_hours);
-    return `${Fmt.signedPercent(numeric, 4)} per ${Fmt.number(hours, Number.isInteger(hours) ? 0 : 1)}h`;
+    return `${Fmt.signedPercent(Number(funding.rate) * 100, 4)} per ${Fmt.number(hours, Number.isInteger(hours) ? 0 : 1)}h`;
   }
   // A venue that keeps a share of each payment (Bullet, 5%) charges the payer
   // more and pays the receiver less than the published gross rate.
@@ -143,7 +119,6 @@
     return ` · venue keeps ${percent(share)}% of each payment: payer pays ${percent(100 + share)}%, receiver gets ${percent(100 - share)}%`;
   }
   function fundingBasisText(funding) {
-    if (!funding) return 'No hold';
     const source = funding.basis === 'current'
       ? 'current rate, pro rata over the hold'
       : 'previous 24 hours of settled funding, repeated over the hold';
@@ -152,30 +127,19 @@
   // One precision per comparison: about five significant figures at the asset's
   // price magnitude (2 dp for BTC or ETH, more for low-priced assets).
   function priceDigits(snap) {
-    let magnitude = Math.abs(Number(snap?.reference_price_usd));
-    if (!Number.isFinite(magnitude) || magnitude === 0) {
-      const sample = (snap?.venues || []).flatMap(venue => venue.estimates || [])
-        .map(estimate => Math.abs(Number(estimate.average_price_usd ?? estimate.average_price ?? estimate.buy?.average_price_usd)))
-        .find(value => Number.isFinite(value) && value > 0);
-      magnitude = sample || 0;
-    }
-    if (!magnitude) return 2;
-    return Math.min(10, Math.max(2, 4 - Math.floor(Math.log10(magnitude))));
+    const reference = Number(snap.reference_price_usd);
+    if (!reference) return 2;
+    return Math.min(10, Math.max(2, 4 - Math.floor(Math.log10(reference))));
   }
-  const usdPrice = (value, digits) => Fmt.usd(value, digits);
   // A base quantity to four significant figures, whole units from 1,000 up.
-  function quantityText(value) {
-    if (!supplied(value) || !Number.isFinite(Number(value))) return '—';
-    return Fmt.number(value, Math.abs(Number(value)) >= 1000 ? 0 : sigDigits(value, 4));
-  }
+  const quantityText = value => Fmt.number(value, Math.max(0, 3 - Math.floor(Math.log10(value))));
   // The cost line beneath each value. A total that cannot be known shows the
   // part that can, labelled, rather than nothing or a fake zero.
   function allInCostDisplay(estimate, snap = snapshot) {
     const roundTrip = isRoundTrip(snap.side);
     const held = holding(snap);
     const value = roundTrip || held ? estimate.total_cost_bps : estimate.all_in_cost_bps;
-    const known = supplied(value) && Number.isFinite(Number(value))
-      && (estimate.status === 'ok' || (!roundTrip && estimate.status === 'fx_missing'));
+    const known = supplied(value);
     const partial = roundTrip
       ? (supplied(estimate.trading_cost_bps) ? [estimate.trading_cost_bps, 'before funding']
         : supplied(estimate.spread_slippage_bps) ? [estimate.spread_slippage_bps, held ? 'before fees and funding' : 'before fees'] : null)
@@ -198,19 +162,6 @@
     order_limit: 'Above venue limit', funding_unknown: 'Funding unknown',
   };
   const label = value => statusLabels[value] || 'Unavailable';
-  function sourceLink(url, text) {
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'https:') return node('span', 'Official source unavailable');
-      const link = node('a', text, 'execution-source-link');
-      link.href = parsed.href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      return link;
-    } catch (_) {
-      return node('span', 'Official source unavailable');
-    }
-  }
   function detailLine(list, name, value) {
     list.append(node('dt', name), node('dd', value));
   }
@@ -222,29 +173,18 @@
     // The sign is the displayed buy/sell operation, not client-side fee math.
     return supplied(value) ? `${snapshot.side === 'buy' ? '+' : '−'} (${exact(value, currency)}) per ${snapshot.asset}` : missing;
   }
-  function nativeAndUsd(native, dollars, venue, missing = 'Unavailable', format = exact, snap = snapshot) {
-    const nativeText = format(native, `${venue.quote_currency || 'native quote'} per ${snap.asset}`, missing);
-    return venue.quote_currency === 'USD' ? nativeText
-      : `${nativeText} · ${format(dollars, `USD per ${snap.asset}`, 'USD unavailable (FX unknown)')}`;
+  // A native price, with its USD value where the venue does not quote in USD.
+  function nativeLine(list, name, native, dollars, venue, snap, rounded) {
+    const text = format => {
+      const nativeText = format(native, `${venue.quote_currency || 'native quote'} per ${snap.asset}`, 'Unavailable');
+      return venue.quote_currency === 'USD' ? nativeText
+        : `${nativeText} · ${format(dollars, `USD per ${snap.asset}`, 'USD unavailable (FX unknown)')}`;
+    };
+    tooltipLine(list, name, text(rounded), text(exact));
   }
   function registerPriceTrigger(trigger, estimate, venue, snap = snapshot) {
-    trigger.removeAttribute('title');
-    const priced = isRoundTrip(snap.side) ? supplied(estimate.spread_slippage) : supplied(estimate.top_of_book_price);
-    if (!estimate.complete || !priced) {
-      unregisterPriceTrigger(trigger);
-      return;
-    }
-    const prior = priceData.get(trigger);
-    if (prior?.estimate !== estimate || prior?.venue !== venue || prior?.snapshot !== snap) {
-      priceData.set(trigger, {estimate, venue, snapshot: snap});
-    }
+    priceData.set(trigger, {estimate, venue, snapshot: snap});
     trigger.dataset.priceTooltip = 'true';
-  }
-  function unregisterPriceTrigger(trigger) {
-    if (tooltipTarget === trigger) hidePriceTooltip();
-    priceData.delete(trigger);
-    delete trigger.dataset.priceTooltip;
-    trigger.removeAttribute('aria-describedby');
   }
   function hidePriceTooltip() {
     window.clearTimeout(hideTooltipTimer);
@@ -252,8 +192,6 @@
     tooltipTarget?.removeAttribute('aria-describedby');
     tooltipTarget = null;
     tooltipHovered = false;
-    renderedTooltipData = null;
-    renderedTooltipExpired = null;
     tooltip.hidden = true;
     tooltip.replaceChildren();
   }
@@ -261,9 +199,6 @@
     hidePriceTooltip();
     hoveredPrice = null;
     dismissedPrice = null;
-  }
-  function priceTrigger(target) {
-    return target instanceof Element ? target.closest('[data-price-tooltip="true"]') : null;
   }
   function positionPriceTooltip() {
     if (!tooltipTarget || tooltip.hidden) return;
@@ -286,13 +221,11 @@
     tooltip.style.left = `${left}px`;
     tooltip.style.top = `${Math.max(topEdge, Math.min(top, bottomEdge - box.height))}px`;
   }
-  function roundTripTooltipLines(list, estimate, venue, snap, rounded) {
-    const unit = `USD per ${snap.asset}`;
+  function roundTripTooltipLines(list, estimate, venue, snap, usdLine) {
     for (const [name, leg] of [['Buy', estimate.buy], ['Sell', estimate.sell]]) {
       const afterFee = supplied(leg?.effective_price_usd);
-      const value = afterFee ? leg.effective_price_usd : leg?.average_price_usd;
-      tooltipLine(list, `${name} fill · ${afterFee ? 'after fee' : 'before fees'}`,
-        rounded(value, unit, 'USD unavailable (FX unknown)'), exact(value, unit, 'USD unavailable (FX unknown)'));
+      usdLine(`${name} fill · ${afterFee ? 'after fee' : 'before fees'}`,
+        afterFee ? leg.effective_price_usd : leg?.average_price_usd, 'USD unavailable (FX unknown)');
     }
     tooltipLine(list, 'Spread + slippage',
       supplied(estimate.spread_slippage_usd) ? `${Fmt.usd(estimate.spread_slippage_usd)} · ${bps(estimate.spread_slippage_bps)}` : 'USD unavailable (FX unknown)',
@@ -302,25 +235,16 @@
     if (holding(snap)) {
       const missing = venue.funding?.unavailable ? `${venue.funding.unavailable} — not ranked` : 'Unavailable';
       tooltipLine(list, `Funding · ${holdLabels[String(snap.hold_hours)]}`,
-        supplied(estimate.funding_usd) ? `${Fmt.usd(estimate.funding_usd)} · ${signedBps(estimate.funding_bps)}` : missing,
+        supplied(estimate.funding_usd) ? `${Fmt.usd(estimate.funding_usd)} · ${bps(estimate.funding_bps, {sign: true})}` : missing,
         exact(estimate.funding_usd, 'USD', missing));
     }
     tooltipLine(list, 'Total', supplied(estimate.total_cost_usd) ? `${Fmt.usd(estimate.total_cost_usd)} · ${bps(estimate.total_cost_bps)}` : UNKNOWN,
       exact(estimate.total_cost_usd, 'USD', UNKNOWN));
   }
   function updatePriceTooltip() {
-    const data = tooltipTarget && priceData.get(tooltipTarget);
-    // Table cells are rebuilt per capture; best cards re-register (or drop)
-    // their retained winner on every render, so a connected trigger is current.
-    if (!data || !tooltipTarget.isConnected || tooltipTarget.closest('[hidden]') || !pageActive) {
-      hidePriceTooltip();
-      return;
-    }
-    const {estimate, venue, snapshot: snap} = data;
-    const row = snap === snapshot ? rows.get(venue.venue) : null;
-    const age = ageSeconds(venue);
-    const expired = row?.stale || estimate.status === 'stale' || venue.status === 'stale' || (age !== null && age > maxAge);
-    if (renderedTooltipData !== data || renderedTooltipExpired !== expired) {
+    const {estimate, venue, snapshot: snap} = priceData.get(tooltipTarget);
+    // Built once per showing; only the age line changes while it is open.
+    if (!tooltip.hasChildNodes()) {
       const digits = priceDigits(snap);
       const rounded = (value, unit, missing) => supplied(value) ? `${Fmt.number(value, digits)} ${unit}` : missing;
       const roundTrip = isRoundTrip(snap.side);
@@ -328,46 +252,40 @@
         ? `${labelFor(venue.identity)} · ${tradePhrase(snap.side, snap.hold_hours)} · ${sizeLabel(estimate.notional_usd)}`
         : `${labelFor(venue.identity)} · ${snap.side} · per 1 ${snap.asset}`, 'execution-tooltip-heading');
       heading.id = 'execution-price-tooltip-heading';
-      const ageNode = node('p', null, 'execution-tooltip-age');
-      ageNode.dataset.tooltipAge = 'true';
-      ageNode.dataset.expired = String(Boolean(expired));
       const list = node('dl', null, 'execution-tooltip-list');
+      const unit = `USD per ${snap.asset}`;
+      const usdLine = (name, value, missing) => tooltipLine(list, name, rounded(value, unit, missing), exact(value, unit, missing));
       if (roundTrip) {
-        roundTripTooltipLines(list, estimate, venue, snap, rounded);
+        roundTripTooltipLines(list, estimate, venue, snap, usdLine);
       } else {
-        tooltipLine(list, `OB best ${snap.side === 'buy' ? 'ask' : 'bid'}`,
-          nativeAndUsd(estimate.top_of_book_price, estimate.top_of_book_price_usd, venue, 'Unavailable', rounded, snap),
-          nativeAndUsd(estimate.top_of_book_price, estimate.top_of_book_price_usd, venue, 'Unavailable', exact, snap));
+        nativeLine(list, `OB best ${snap.side === 'buy' ? 'ask' : 'bid'}`, estimate.top_of_book_price, estimate.top_of_book_price_usd, venue, snap, rounded);
         tooltipLine(list, 'Book slippage', bps(estimate.price_impact_bps), exact(estimate.price_impact_bps, 'bps', UNKNOWN));
-        tooltipLine(list, 'Gross fill',
-          nativeAndUsd(estimate.average_price, estimate.average_price_usd, venue, 'Unavailable', rounded, snap),
-          nativeAndUsd(estimate.average_price, estimate.average_price_usd, venue, 'Unavailable', exact, snap));
-        tooltipLine(list, 'Taker fee rate', feeRate(venue.fee?.taker_bps), exact(venue.fee?.taker_bps, 'bps', UNKNOWN));
-        const missingEffectivePrice = !supplied(venue.fee?.taker_bps) ? 'Fee unknown — not ranked' : 'USD unavailable (FX unknown)';
-        tooltipLine(list, 'Fee-adjusted price · USD',
-          rounded(estimate.effective_price_usd, `USD per ${snap.asset}`, missingEffectivePrice),
-          exact(estimate.effective_price_usd, `USD per ${snap.asset}`, missingEffectivePrice));
+        nativeLine(list, 'Gross fill', estimate.average_price, estimate.average_price_usd, venue, snap, rounded);
+        const feeKnown = supplied(venue.fee?.taker_bps);
+        tooltipLine(list, 'Taker fee rate', feeKnown ? Fmt.feeBps(venue.fee.taker_bps) : UNKNOWN, exact(venue.fee?.taker_bps, 'bps', UNKNOWN));
+        usdLine('Fee-adjusted price · USD', estimate.effective_price_usd, feeKnown ? 'USD unavailable (FX unknown)' : 'Fee unknown — not ranked');
         if (holding(snap)) {
           const missingFunding = venue.funding?.unavailable ? `${venue.funding.unavailable} — not ranked` : 'Unavailable';
           tooltipLine(list, `Funding · ${holdLabels[String(snap.hold_hours)]}`,
-            supplied(estimate.funding_bps) ? signedBps(estimate.funding_bps) : missingFunding,
+            supplied(estimate.funding_bps) ? bps(estimate.funding_bps, {sign: true}) : missingFunding,
             exact(estimate.funding_bps, 'bps', missingFunding));
-          tooltipLine(list, 'After funding · USD',
-            rounded(estimate.held_price_usd, `USD per ${snap.asset}`, missingFunding),
-            exact(estimate.held_price_usd, `USD per ${snap.asset}`, missingFunding));
+          usdLine('After funding · USD', estimate.held_price_usd, missingFunding);
         }
       }
-      tooltip.replaceChildren(heading, ageNode, list, node('p', `Rounded · select the ${roundTrip ? 'cost' : 'price'} for the full breakdown.`, 'execution-tooltip-help'));
-      renderedTooltipData = data;
-      renderedTooltipExpired = expired;
+      tooltip.append(heading, node('p', null, 'execution-tooltip-age'), list,
+        node('p', `Rounded · select the ${roundTrip ? 'cost' : 'price'} for the full breakdown.`, 'execution-tooltip-help'));
     }
-    tooltip.querySelector('[data-tooltip-age]').textContent = expired
-      ? `Expired${age === null ? '' : ` · ${Math.floor(age)}s old`} — last capture, not a current quote`
-      : `Captured quote${age === null ? ' · Age unknown' : ` · ${Math.floor(age)}s old`} · expires after ${maxAge}s`;
+    const age = ageSeconds(venue);
+    const expired = age > maxAge;
+    const ageNode = tooltip.querySelector('.execution-tooltip-age');
+    ageNode.dataset.expired = String(expired);
+    ageNode.textContent = expired
+      ? `Expired · ${Math.floor(age)}s old — last capture, not a current quote`
+      : `Captured quote · ${Math.floor(age)}s old · expires after ${maxAge}s`;
     positionPriceTooltip();
   }
   function showPriceTooltip(trigger) {
-    if (!trigger || trigger === dismissedPrice || !priceData.has(trigger)) return;
+    if (!trigger || trigger === dismissedPrice) return;
     window.clearTimeout(hideTooltipTimer);
     if (tooltipTarget !== trigger) hidePriceTooltip();
     tooltipTarget = trigger;
@@ -392,7 +310,7 @@
         window.clearTimeout(hideTooltipTimer);
         return;
       }
-      const trigger = priceTrigger(event.target);
+      const trigger = event.target.closest('[data-price-tooltip]');
       if (!trigger) return;
       hoveredPrice = trigger;
       showPriceTooltip(trigger);
@@ -403,14 +321,14 @@
         tooltipHovered = false;
         scheduleTooltipHide();
       }
-      const trigger = priceTrigger(event.target);
+      const trigger = event.target.closest('[data-price-tooltip]');
       if (!trigger || trigger.contains(event.relatedTarget)) return;
       hoveredPrice = null;
       if (dismissedPrice === trigger && document.activeElement !== trigger) dismissedPrice = null;
       scheduleTooltipHide();
     });
     app.addEventListener('focusin', event => {
-      if (!touchFocus) showPriceTooltip(priceTrigger(event.target));
+      if (!touchFocus) showPriceTooltip(event.target.closest('[data-price-tooltip]'));
     });
     app.addEventListener('focusout', event => {
       if (dismissedPrice === event.target && hoveredPrice !== event.target) dismissedPrice = null;
@@ -435,9 +353,6 @@
     window.addEventListener('scroll', positionPriceTooltip, true);
     window.visualViewport?.addEventListener('resize', positionPriceTooltip);
     window.visualViewport?.addEventListener('scroll', positionPriceTooltip);
-    new MutationObserver(() => {
-      if (tooltipTarget && (!tooltipTarget.isConnected || tooltipTarget.closest('[hidden]'))) hidePriceTooltip();
-    }).observe(app, {childList: true, subtree: true, attributes: true, attributeFilter: ['hidden']});
   }
   // A best price's breakdown opens as an overlay beneath the strip, one at a
   // time, so the strip keeps its height; Escape or a press elsewhere closes it.
@@ -476,8 +391,6 @@
   // adds a line to every row alike. The name waits for the first capture,
   // which carries the venue identity.
   function buildRow(venueId) {
-    if (rows.has(venueId)) return rows.get(venueId);
-    const schedule = schedules[venueId];
     const tr = node('tr');
     tr.dataset.venue = venueId;
     const venueCell = node('th', null, 'sticky-col');
@@ -486,7 +399,7 @@
     identity.setAttribute('aria-hidden', 'true');
     const name = node('span', null, 'venue-name');
     name.append(skeleton('9ch'));
-    if (schedule?.label) name.title = schedule.label;
+    name.title = schedules[venueId].label;
     const heading = node('div', null, 'venue-heading');
     heading.append(identity, name);
     const age = node('span', null, 'execution-age');
@@ -495,7 +408,6 @@
     state.hidden = true;
     const bookDetails = node('details');
     const bookSummary = node('summary', 'Details', 'bracket-btn');
-    bookSummary.setAttribute('aria-label', 'Quote and availability details');
     bookDetails.append(bookSummary);
     const bookBody = node('div', null, 'execution-book-body');
     bookDetails.append(bookBody);
@@ -508,35 +420,20 @@
     stats.append(venueFee, age);
     meta.append(stats, bookDetails);
     venueCell.append(heading, state, meta, funding);
-    const cells = notionals.map(notional => {
-      const cell = node('td', null, 'num execution-price-cell');
-      cell.dataset.notional = notional;
-      return cell;
-    });
+    const cells = notionals.map(() => node('td', null, 'num execution-price-cell'));
     tr.append(venueCell, ...cells);
     tbody.append(tr);
-    const row = {tr, name, named: false, identity, age, state, bookSummary, bookDetails, bookBody, venueFee, funding, cells, venue: null, prices: [], stale: false};
-    rows.set(venueId, row);
-    return row;
+    rows.set(venueId, {tr, name, named: false, identity, age, state, bookSummary, bookDetails, bookBody, venueFee, funding, cells, venue: null, prices: [], stale: false});
   }
   function ageSeconds(venue) {
     const timestamp = Date.parse(venue.captured_at);
-    if (!Number.isFinite(timestamp) || !Number.isFinite(completedAt)) return null;
-    return Math.max(0, (completedAt - timestamp + performance.now() - receivedAt) / 1000);
+    return Number.isFinite(timestamp) ? Math.max(0, (captureOffset + performance.now() - timestamp) / 1000) : null;
   }
   // The value a comparison ranks: the price per unit (after funding when
   // held), or a round trip's whole-trade cost.
   function rankedValue(estimate, snap = snapshot) {
     if (isRoundTrip(snap?.side)) return estimate?.total_cost_usd;
     return holding(snap) ? estimate?.held_price_usd : estimate?.effective_price_usd;
-  }
-  // A venue's quote can win a size; staleness is judged separately so an
-  // expired winner can stay on screen, marked, until a new capture lands.
-  function bestCandidate(row, index) {
-    const venue = row.venue;
-    const estimate = row.prices[index];
-    return Boolean(venue && estimate?.best && estimate.complete && estimate.status === 'ok' && venue.status === 'ok'
-      && supplied(venue.fee?.taker_bps) && supplied(rankedValue(estimate)) && ageSeconds(venue) !== null);
   }
   // Rows run best-first at one size: cheapest to buy, highest to sell, the
   // cheapest round trip, by the same value the server ranks. Venues with no
@@ -548,9 +445,7 @@
   let sortIndex = Math.max(0, notionals.indexOf(sortFilters.get('sort')));
   function sortValue(row) {
     const estimate = row.prices[sortIndex];
-    if (!row.venue || estimate?.status !== 'ok' || !estimate.complete) return null;
-    const value = Number(rankedValue(estimate));
-    return supplied(rankedValue(estimate)) && Number.isFinite(value) ? value : null;
+    return estimate.status === 'ok' ? Number(rankedValue(estimate)) : null;
   }
   function sortRows() {
     const highestFirst = !isRoundTrip(snapshot?.side ?? trade.value) && (snapshot?.side ?? trade.value) === 'sell';
@@ -558,7 +453,6 @@
       const header = button.closest('th');
       if (index === sortIndex) header.setAttribute('aria-sort', highestFirst ? 'descending' : 'ascending');
       else header.removeAttribute('aria-sort');
-      button.setAttribute('aria-label', `Sort venues by ${sizeLabel(notionals[index])}, best first`);
     });
     if (!snapshot) return;
     const ordered = [...rows.values()].filter(row => !row.tr.hidden).sort((a, b) => {
@@ -572,7 +466,6 @@
   }
   function updateRowAge(row) {
     const venue = row.venue;
-    if (!venue) return;
     const age = ageSeconds(venue);
     const stale = venue.status === 'stale' || row.prices.some(price => price?.status === 'stale') || (age !== null && age > maxAge);
     row.stale = stale;
@@ -584,24 +477,17 @@
     row.state.title = venue.error || label(venue.status);
     row.state.hidden = ['ok', 'stale', 'fee_unknown', 'funding_unknown'].includes(venue.status) && !venue.error;
     row.cells.forEach((cell, index) => {
-      const best = bestCandidate(row, index) && !stale;
+      const best = row.prices[index].best && !stale;
       cell.dataset.best = String(best);
       cell.dataset.stale = String(stale);
       cell.querySelectorAll('[data-price-freshness]').forEach(reading => {
         setText(reading, stale ? 'Expired — last capture, not a current quote' : 'Captured quote — refresh before trading');
       });
-      const bestMark = cell.querySelector('[data-best-mark]');
+      const bestMark = cell.querySelector('.execution-best-mark');
       if (bestMark) bestMark.hidden = !best;
       const summary = cell.querySelector('.execution-price-detail > summary');
       if (summary) summary.setAttribute('aria-label', `${best ? 'Best. ' : ''}${summary.dataset.label}`);
     });
-  }
-  function comparisonKey() {
-    return JSON.stringify([asset.value, trade.value, hold.value, fees.tiers, fees.discounts]);
-  }
-  function setCardState(view, state) {
-    view.card.dataset.state = state;
-    view.rendered = state;
   }
   function renderBestCard(view) {
     const {estimate, venue, names, labels, snapshot: snap} = view.model;
@@ -609,8 +495,8 @@
     const expired = age === null || age > maxAge;
     const roundTrip = isRoundTrip(snap.side);
     const value = rankedValue(estimate, snap);
-    setCardState(view, expired ? 'expired' : 'ready');
-    setText(view.price, roundTrip ? Fmt.usd(value) : usdPrice(value, priceDigits(snap)));
+    view.card.dataset.state = expired ? 'expired' : 'ready';
+    setText(view.price, roundTrip ? Fmt.usd(value) : Fmt.usd(value, priceDigits(snap)));
     setText(view.venue, names.join(' / '));
     view.venue.title = labels.join(' / ');
     view.dot.hidden = false;
@@ -651,9 +537,9 @@
   }
   function renderEmptyCard(view) {
     const state = status.dataset.state === 'loading' ? 'loading' : status.dataset.state === 'error' ? 'error' : 'unavailable';
-    if (view.rendered === state) return;
-    setCardState(view, state);
-    unregisterPriceTrigger(view.price);
+    if (view.card.dataset.state === state) return;
+    view.card.dataset.state = state;
+    delete view.price.dataset.priceTooltip;
     view.price.removeAttribute('aria-label');
     view.price.setAttribute('aria-disabled', 'true');
     view.price.setAttribute('tabindex', '-1');
@@ -664,8 +550,6 @@
     view.dot.hidden = true;
     view.venue.removeAttribute('title');
     view.cost.hidden = true;
-    view.cost.textContent = '';
-    view.cost.removeAttribute('title');
     if (state === 'loading') {
       view.price.replaceChildren(skeleton('9ch'));
       view.venue.replaceChildren(skeleton('12ch'));
@@ -691,10 +575,12 @@
       setText($('execution-price-heading'), `${buying ? 'Buy' : 'Sell'} price per ${asset.value || 'unit'} in USD after taker fees${funded}`);
       setText($('execution-cost-legend'), `Beneath: ${held ? 'cost' : 'one-way cost'} in bps (taker fee + book slippage${held ? ' + funding' : ''})`);
     }
-    const key = comparisonKey();
+    const key = JSON.stringify([asset.value, trade.value, hold.value, fees.changedTiers(), fees.changedDiscounts()]);
     bestCards.forEach((view, index) => {
       if (snapshot) {
-        const winners = [...rows.values()].filter(row => !row.tr.hidden && bestCandidate(row, index));
+        // Expiry is judged separately, so an expired winner can stay on
+        // screen, marked, until a new capture lands.
+        const winners = [...rows.values()].filter(row => !row.tr.hidden && row.prices[index].best);
         view.model = winners.length ? {
           key, snapshot, names: winners.map(row => labelFor(row.venue.identity)), labels: winners.map(row => row.venue.label),
           estimate: winners[0].prices[index], venue: winners[0].venue,
@@ -816,7 +702,7 @@
     }
     if (!supplied(price)) return null;
     return {
-      text: unit === 'USD' ? usdPrice(price, snapshotDigits) : `${Fmt.number(price, snapshotDigits)} ${unit}`,
+      text: unit === 'USD' ? Fmt.usd(price, priceDigits(snapshot)) : `${Fmt.number(price, priceDigits(snapshot))} ${unit}`,
       exact: `${exact(price, unit)} per ${snapshot.asset}`, label, qualifier,
       note: fxUnknown && feeUnknown ? 'Fee unknown · before fees' : null,
     };
@@ -838,20 +724,10 @@
   }
   function renderPrice(cell, estimate, venue) {
     cell.replaceChildren();
-    cell.removeAttribute('title');
-    cell.dataset.best = 'false';
-    cell.dataset.status = estimate?.status || 'unavailable';
-    if (!estimate) {
-      cell.append(node('div', 'Unavailable', 'execution-price-state'));
-      return;
-    }
     // The winner is marked inside the cost line, so it never adds a line.
     const bestMark = node('span', 'best', 'execution-best-mark');
-    bestMark.dataset.bestMark = 'true';
-    bestMark.hidden = true;
     const roundTrip = isRoundTrip(snapshot.side);
-    const rejected = ['insufficient_depth', 'order_limit', 'no_reference', 'invalid_book', 'invalid_timestamp', 'unavailable'].includes(estimate.status);
-    const shown = rejected ? null : roundTrip ? roundTripValue(estimate, venue) : oneWayValue(estimate, venue);
+    const shown = roundTrip ? roundTripValue(estimate, venue) : oneWayValue(estimate, venue);
     if (shown) {
       const details = node('details', null, 'execution-price-detail');
       const summary = node('summary');
@@ -862,7 +738,6 @@
       summary.append(cost);
       if (shown.qualifier) summary.append(node('span', shown.qualifier, 'execution-price-label'));
       summary.dataset.label = `${shown.label}: ${shown.exact}. ${costExplanation} Expand for the ${roundTrip ? 'cost' : 'price and fee'} breakdown.`;
-      summary.setAttribute('aria-label', summary.dataset.label);
       registerPriceTrigger(summary, estimate, venue);
       details.append(summary, ...(roundTrip ? roundTripBreakdown(estimate, venue) : priceBreakdown(estimate, venue)));
       cell.append(details);
@@ -883,10 +758,9 @@
       if (shallow) {
         // A round trip is as shallow as its shorter side.
         const book = roundTrip ? estimate.short_side : snapshot.side;
-        const leg = roundTrip ? estimate[book] || estimate : estimate;
+        const leg = roundTrip ? estimate[book] : estimate;
         const share = Fmt.number(leg.fill_percent, 1);
-        const fill = node('div', share === '—' ? 'Partly captured'
-          : wholeBook ? `${share}% of this size` : `${share}% visible`, 'execution-fill');
+        const fill = node('div', wholeBook ? `${share}% of this size` : `${share}% visible`, 'execution-fill');
         const depth = book === 'buy' ? venue.depth?.ask_levels : venue.depth?.bid_levels;
         const covered = `${supplied(depth) ? `${depth} captured ${book === 'buy' ? 'ask' : 'bid'} levels cover ` : 'Captured depth covers '}${exact(leg.filled_quantity, snapshot.asset)} of ${exact(leg.quantity, snapshot.asset)} requested.`;
         const explanation = floor
@@ -903,16 +777,15 @@
   }
   function renderReference() {
     $('execution-reference').textContent = supplied(snapshot.reference_price_usd)
-      ? `${snapshot.asset} reference · ${usdPrice(snapshot.reference_price_usd, snapshotDigits)}`
+      ? `${snapshot.asset} reference · ${Fmt.usd(snapshot.reference_price_usd, priceDigits(snapshot))}`
       : `${snapshot.asset}: no fresh common USD reference; full-size comparisons unavailable.`;
     $('execution-reference').title = `Exact reference USD midpoint median: ${exact(snapshot.reference_price_usd, 'USD')}. Reference-USD entry comparison, not a cash purchase or conversion commitment.`;
-    for (const header of document.querySelectorAll('[data-execution-notional]')) {
-      const index = notionals.indexOf(header.dataset.executionNotional);
-      const quantity = snapshot.quantities?.[index];
+    document.querySelectorAll('[data-execution-notional]').forEach((header, index) => {
+      const quantity = snapshot.quantities[index];
       const target = header.querySelector('.execution-quantity');
       target.textContent = supplied(quantity) ? `${quantityText(quantity)} ${snapshot.asset}` : '—';
       target.title = supplied(quantity) ? `Common unrounded base quantity: ${exact(quantity, snapshot.asset)}; reference notional ${exact(header.dataset.executionNotional, 'USD')}, not an all-in cash budget.` : 'No fresh common USD reference price.';
-    }
+    });
     const fx = snapshot.fx || {};
     const rates = Object.entries(fx.rates || {}).filter(([currency]) => currency !== 'USD')
       .map(([currency, rate]) => `${currency} ${Fmt.number(rate, 4)}`).join(' · ');
@@ -920,8 +793,11 @@
     const fxTime = fx.ts && Number.isFinite(Date.parse(fx.ts)) ? Fmt.time(fx.ts) : null;
     fxNode.title = `Exact USD reference rates: ${Object.entries(fx.rates || {}).map(([currency, rate]) => `${currency} = ${exact(rate, 'USD')}`).join('; ')}. Checked: ${fx.ts || 'unavailable'}. ${fx.error || 'No stablecoin peg assumed; not an executed conversion.'}`;
     fxNode.replaceChildren(node('span', `USD FX · ${rates || 'stablecoin rates unavailable'}${fxTime ? ' · ' + fxTime : ''}${fx.error ? ' · incomplete' : ''} · `));
-    const source = sourceLink(fx.source_url, 'Source');
-    source.setAttribute('aria-label', fx.source || 'Official reference FX source');
+    const source = node('a', 'Source', 'execution-source-link');
+    source.href = fx.source_url;
+    source.target = '_blank';
+    source.rel = 'noopener noreferrer';
+    source.setAttribute('aria-label', fx.source);
     fxNode.append(source);
   }
   // Status bar: a short value, read with the comparison first; a state with a
@@ -957,19 +833,15 @@
   function renderSnapshot(data) {
     clearPriceTooltip();
     snapshot = data;
-    snapshotDigits = priceDigits(data);
-    completedAt = Date.parse(data.completed_at);
-    receivedAt = performance.now();
+    captureOffset = Date.parse(data.completed_at) - performance.now();
     renderReference();
     const visible = new Set();
     for (const venue of data.venues) {
       visible.add(venue.venue);
-      const row = buildRow(venue.venue);
-      row.tr.hidden = false;
+      const row = rows.get(venue.venue);
       row.venue = venue;
       row.prices = notionals.map(notional => venue.estimates?.find(estimate => estimate.notional_usd === notional));
       row.name.textContent = labelFor(venue.identity);
-      row.name.title = venue.label;
       row.named = true;
       row.bookSummary.setAttribute('aria-label', `${labelFor(venue.identity)} quote and availability details`);
       row.identity.classList.remove('text-faint');
@@ -979,9 +851,9 @@
       row.funding.hidden = !venue.funding;
       if (venue.funding) {
         // The hold's cost, on its own line; the rate it comes from is in the tooltip.
-        setText(row.funding, venue.funding.unavailable ? 'Funding unknown' : `${signedBps(venue.funding.cost_bps)} funding`);
+        setText(row.funding, venue.funding.unavailable ? 'Funding unknown' : `${bps(venue.funding.cost_bps, {sign: true})} funding`);
         row.funding.title = `${fundingBasisText(venue.funding)}. Over ${holdLabels[String(data.hold_hours)]}, positive is paid by the position and negative is received.`;
-        row.funding.classList.toggle('text-phosphor', Boolean(venue.funding.unavailable));
+        row.funding.classList.toggle('text-warn', Boolean(venue.funding.unavailable));
       }
       renderBookDetails(row, venue);
       row.cells.forEach((cell, index) => renderPrice(cell, row.prices[index], venue));
@@ -990,21 +862,13 @@
     for (const [venueId, row] of rows) row.tr.hidden = !visible.has(venueId);
     fees.setVisible(visible);
     sortRows();
-    if (!data.venues.length) {
-      const empty = node('tr', null, 'execution-empty-row');
-      const cell = node('td', `No native perpetual venues list ${data.asset}. Choose another asset.`, 'empty-cell');
-      cell.colSpan = notionals.length + 1;
-      empty.append(cell);
-      tbody.append(empty);
-    }
     const count = data.venues.filter(venue => supplied(venue.fetched_at)).length;
     setStatus('ready', Fmt.time(data.completed_at), {
       lead: `${count}/${data.venues.length} captured `,
       context: `${data.asset} ${tradePhrase(data.side, data.hold_hours)}`, stateText: 'Fresh', tone: 'fresh',
     });
     const missing = data.venues.length - count;
-    setWarning(!data.venues.length ? ''
-      : !supplied(data.reference_price_usd) ? `No fresh common USD reference for ${data.asset}; full-size prices are not compared. Retry, or choose another asset.`
+    setWarning(!supplied(data.reference_price_usd) ? `No fresh common USD reference for ${data.asset}; full-size prices are not compared. Retry, or choose another asset.`
       : missing ? `${missing} of ${data.venues.length} venues returned no book in this capture; their rows show why.` : '');
     pageState.ready();
     renderBestSummary();
@@ -1040,7 +904,6 @@
         cell.removeAttribute('title');
         cell.dataset.best = 'false';
         cell.dataset.stale = 'false';
-        cell.dataset.status = 'loading';
       }
     }
     setStatus('loading', 'Fetching…', {context: `${asset.value} ${tradePhrase(trade.value, hold.value)}`});
@@ -1053,20 +916,15 @@
     setStatus('error', 'Unavailable', {context: `${asset.value} ${tradePhrase(trade.value, hold.value)}`, note: detail, stateText: rowState, tone: 'error'});
     setWarning(`${rowState}: ${detail}. Prices below are not current; Retry, or wait for the next automatic refresh.`);
     pageState.error(`${asset.value} prices`, () => capture());
-    let shown = 0;
     for (const row of rows.values()) {
       // A venue never captured has no display name yet, so its row stays out.
       row.tr.hidden = !row.named;
-      if (row.named) shown++;
       row.state.textContent = rowState;
       row.state.hidden = false;
       row.age.textContent = '—';
-      for (const cell of row.cells) {
-        cell.replaceChildren(node('span', '—', 'execution-price-state'));
-        cell.dataset.status = 'unavailable';
-      }
+      for (const cell of row.cells) cell.replaceChildren(node('span', '—', 'execution-price-state'));
     }
-    if (!shown) {
+    if (![...rows.values()].some(row => row.named)) {
       const empty = node('tr', null, 'execution-empty-row');
       const cell = node('td', `${rowState}: no prices captured.`, 'empty-cell');
       cell.colSpan = notionals.length + 1;
@@ -1079,9 +937,7 @@
     return pageActive && !document.hidden;
   }
   function updateRefreshCadence() {
-    if (!asset.options.length) {
-      refreshCadence.textContent = 'Automatic refresh unavailable';
-    } else if (!pageVisible()) {
+    if (!pageVisible()) {
       refreshCadence.textContent = 'Auto-refresh paused while this page is hidden';
     } else {
       const remaining = Math.max(0, Math.ceil((nextCaptureAt - Date.now()) / 1000));
@@ -1095,7 +951,7 @@
   function scheduleRefreshTimer() {
     stopRefreshTimer();
     updateRefreshCadence();
-    if (!pageVisible() || !asset.options.length) return;
+    if (!pageVisible()) return;
     refreshTimer = window.setTimeout(refreshClock, Math.max(1, Math.min(1000, nextCaptureAt - Date.now())));
   }
   function skipElapsedRefreshes(now) {
@@ -1105,29 +961,19 @@
     }
   }
   function updateSnapshotAge() {
-    let captured = 0;
-    let allStale = true;
-    if (snapshot) {
-      for (const row of rows.values()) {
-        if (row.tr.hidden) continue;
-        updateRowAge(row);
-        if (row.venue?.captured_at) {
-          captured++;
-          allStale &&= row.stale;
-        }
-      }
-    }
+    const captured = [...rows.values()].filter(row => row.venue?.captured_at);
+    captured.forEach(updateRowAge);
     // Runs without a snapshot too, so retained winners keep ticking.
     renderBestSummary();
     if (tooltipTarget) updatePriceTooltip();
-    if (captured && allStale && status.dataset.state === 'ready') {
+    if (status.dataset.state === 'ready' && captured.length && captured.every(row => row.stale)) {
       status.dataset.state = 'stale';
       setStatusState('Expired', 'warning');
     }
   }
   function refreshClock() {
     stopRefreshTimer();
-    if (!pageVisible() || !asset.options.length) {
+    if (!pageVisible()) {
       updateRefreshCadence();
       return;
     }
@@ -1144,27 +990,22 @@
   }
   // One request per page at a time. The server keeps capturing after a fetch
   // is abandoned, so overlapping requests from quick setting changes would
-  // pile up there and can exhaust its two capture slots. A change made while
-  // a request runs is captured once that request settles; the stale result
-  // is dropped, and several changes become one capture.
-  let captureQueued = false;
+  // use up its few waiting places. A change made while a request runs is
+  // captured once that request settles; the stale result is dropped, and
+  // several changes become one capture.
   async function capture() {
-    clearPriceTooltip();
-    if (!pageVisible() || !asset.options.length) return;
+    if (!pageVisible()) return;
     const current = ++generation;
     nextCaptureAt = Date.now() + refreshIntervalMs;
     clearQuotes();
     table.setAttribute('aria-busy', 'true');
     refresh.setAttribute('aria-disabled', 'true');
     scheduleRefreshTimer();
-    if (controller) {
-      captureQueued = true;
-      return;
-    }
+    if (controller) return;
     controller = new AbortController();
     const signal = controller.signal;
     const request = {asset: asset.value, side: trade.value, hold_hours: Number(hold.value),
-      fees: {...fees.tiers}, discounts: {...fees.discounts}};
+      fees: fees.changedTiers(), discounts: fees.changedDiscounts()};
     try {
       const response = await fetch(config.endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
@@ -1173,10 +1014,6 @@
       const data = await response.json();
       if (current !== generation || signal.aborted) return;
       if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : `Snapshot request failed (${response.status}).`);
-      if (data.asset !== request.asset || data.side !== request.side || data.hold_hours !== request.hold_hours
-          || !Array.isArray(data.venues) || !Number.isFinite(Date.parse(data.completed_at))) {
-        throw new Error('Snapshot response did not match the requested comparison.');
-      }
       renderSnapshot(data);
     } catch (error) {
       if (current !== generation || signal.aborted) return;
@@ -1184,12 +1021,11 @@
     } finally {
       if (!signal.aborted) {
         controller = null;
-        if (captureQueued) {
-          captureQueued = false;
+        if (current !== generation) {
           // If the page is hidden by now, the refresh clock captures on return.
           nextCaptureAt = Date.now();
           capture();
-        } else if (current === generation) {
+        } else {
           table.setAttribute('aria-busy', 'false');
           refresh.removeAttribute('aria-disabled');
           skipElapsedRefreshes(Date.now());
@@ -1235,7 +1071,7 @@
     const age = (Date.now() - last) / 1000;
     const item = node('span', `latest ${age >= 86_400 ? Fmt.dateTime(data.last_capture) : Fmt.time(data.last_capture)}`);
     if (age > 3 * data.interval_seconds) {
-      item.classList.add('text-phosphor');
+      item.classList.add('text-warn');
       item.title = `No capture for ${Fmt.age(age)}; captures normally arrive every ${Math.round(data.interval_seconds / 60)} minutes.`;
     }
     return item;
@@ -1317,10 +1153,8 @@
     if (!history.assets.includes(chosen)) {
       // This supersedes any in-flight load, whose finally no longer owns the busy flag.
       historyGrid.setAttribute('aria-busy', 'false');
-      historyMeta.replaceChildren(node('span', `Collected for ${history.assets.join(', ') || 'no assets'}`));
-      showHistoryEmpty(history.assets.length
-        ? `History is collected for ${history.assets.join(', ')}. Choose one of those assets to see which venue is usually cheapest.`
-        : 'No assets are configured for cheapest-venue history.');
+      historyMeta.replaceChildren(node('span', `Collected for ${history.assets.join(', ')}`));
+      showHistoryEmpty(`History is collected for ${history.assets.join(', ')}. Choose one of those assets to see which venue is usually cheapest.`);
       return;
     }
     const params = new URLSearchParams({asset: chosen, side: isRoundTrip(trade.value) ? 'round_trip' : trade.value, days: String(historyDays)});
@@ -1406,7 +1240,6 @@
     stopRefreshTimer();
     updateRefreshCadence();
     ++generation;
-    captureQueued = false;
     if (!controller) return;
     controller.abort();
     controller = null;
@@ -1414,21 +1247,8 @@
     refresh.removeAttribute('aria-disabled');
     showFailure('Comparison interrupted; automatic refresh resumes when this page is visible', 'Capture interrupted');
   });
-  if (asset.options.length) {
-    nextCaptureAt = Date.now();
-    if (pageVisible()) capture();
-    else scheduleRefreshTimer();
-    loadHistory();
-  }
-  else {
-    refresh.disabled = true;
-    trade.disabled = true;
-    hold.disabled = true;
-    asset.disabled = true;
-    setStatus('empty', 'No assets configured');
-    for (const row of rows.values()) row.tr.hidden = true;
-    pageState.empty('No perpetual assets are configured for execution estimates. Add an asset to the symbol list to compare venues.');
-    renderBestSummary();
-    updateRefreshCadence();
-  }
+  nextCaptureAt = Date.now();
+  if (pageVisible()) capture();
+  else scheduleRefreshTimer();
+  loadHistory();
 })();

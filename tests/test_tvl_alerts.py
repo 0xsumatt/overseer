@@ -4,10 +4,9 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-import pytest
-
 from core.enums import Exchange
 from core.models import VenueTvl
+from fakes import FakeNotifier
 from scheduler.jobs import run_tvl
 
 
@@ -39,22 +38,6 @@ class TvlStorage:
         pass
 
 
-class Notifier:
-    def __init__(self) -> None:
-        self.messages: list[str] = []
-        self.failures: list[str] = []
-
-    async def digest(self, text: str) -> None:
-        self.messages.append(text)
-
-    def failure(self, job_id: str, error: str | None) -> None:
-        self.failures.append(job_id)
-
-    def recovery(self, job_id: str, fetched: int, new_rows: int) -> None:
-        self.messages.append(f"recovered {job_id}")
-
-
-@pytest.mark.asyncio
 async def test_tvl_fall_from_the_trailing_high_alerts_once_until_steady() -> None:
     now = datetime.now(timezone.utc)
     storage = TvlStorage([
@@ -64,7 +47,7 @@ async def test_tvl_fall_from_the_trailing_high_alerts_once_until_steady() -> Non
         VenueTvl(Exchange.LIGHTER, now - timedelta(hours=7), Decimal("900000000")),
     ])
     llama = FakeDefiLlama({"lighter-bridge": Decimal("550000000")})
-    notifier, state = Notifier(), {}
+    notifier, state = FakeNotifier(), {}
 
     async def poll(tvl: str) -> None:
         llama.values["lighter-bridge"] = Decimal(tvl)
@@ -86,11 +69,10 @@ async def test_tvl_fall_from_the_trailing_high_alerts_once_until_steady() -> Non
     assert notifier.messages[1] == "↩️ **Lighter** TVL steady again: 0.8% below its 6h high"
 
 
-@pytest.mark.asyncio
 async def test_tvl_gaps_are_not_stored_and_alert_per_venue_unless_defillama_is_down() -> None:
     venues = [Exchange.HYPERLIQUID, Exchange.LIGHTER, Exchange.BULK]
     storage = TvlStorage()
-    notifier, state = Notifier(), {}
+    notifier, state = FakeNotifier(), {}
     llama = FakeDefiLlama({
         "hyperliquid-bridge": Decimal("6300000000"),
         "lighter-bridge": None,             # DefiLlama answered with nothing

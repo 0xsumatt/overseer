@@ -1,5 +1,5 @@
-// Tracked wallets page. colorFor / labelFor / chartOptions / legendReadout /
-// fixedFormatter / priceText / rowAt come from venues.js.
+// Tracked wallets page. colorFor / labelFor / venueCell / marketCell / createChart /
+// legendReadout / fixedFormatter / priceText / rowAt come from venues.js.
 (() => {
 document.querySelectorAll('[data-fills-scroll], [data-feed-scroll], [data-positions-scroll]')
   .forEach(box => Overseer.scrollFade(box));
@@ -66,28 +66,20 @@ if (positionsBody) {
         w.as_of ? `as of ${Fmt.time(w.as_of, { seconds: false })}` : 'no snapshot yet'}</span></p>
     </div>`;
 
-  const positionRow = r => {
-    const market = r.asset && r.asset !== r.symbol
-      ? `${escapeHtml(r.symbol)} <span class="text-faint">${escapeHtml(r.asset)}</span>`
-      : escapeHtml(r.symbol);
-    const price = priceText;
-    return `
+  const positionRow = r => `
     <tr>
       <td class="whitespace-nowrap text-body">${escapeHtml(r.label)}</td>
-      <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
-            style="--swatch:${colorFor(r.venue)}"></span>
-        <span class="ml-2 align-middle text-body">${escapeHtml(r.venue_label || labelFor(r.venue))}</span></td>
-      <td class="whitespace-nowrap text-body">${market}</td>
+      <td class="whitespace-nowrap">${venueCell(r.venue)}</td>
+      <td class="whitespace-nowrap text-body">${marketCell(r)}</td>
       <td class="${tone(r.size)}">${r.size > 0 ? 'long' : r.size < 0 ? 'short' : 'closed'}</td>
-      <td class="num text-dim">${price(Math.abs(r.size))}</td>
+      <td class="num text-dim">${priceText(Math.abs(r.size))}</td>
       <td class="num text-body">${r.notional == null ? Fmt.DASH : Fmt.usdCompact(Math.abs(r.notional))}</td>
-      <td class="num text-dim">${price(r.entry)}</td>
-      <td class="num text-dim">${price(r.mark)}</td>
+      <td class="num text-dim">${priceText(r.entry)}</td>
+      <td class="num text-dim">${priceText(r.mark)}</td>
       <td class="num ${tone(r.unrealized_pnl)}">${signedUsd(r.unrealized_pnl)}</td>
-      <td class="num ${tone(r.change_notional ?? 0)}" title="Bought (+) or sold (−) since the snapshot an hour earlier">${
-        r.change_notional == null ? Fmt.DASH : signedUsd(r.change_notional)}</td>
+      <td class="num ${tone(r.change_notional)}" title="Bought (+) or sold (−) since the snapshot an hour earlier">${
+        signedUsd(r.change_notional)}</td>
     </tr>`;
-  };
 
   const renderPositions = () => {
     if (!positionsData) return;
@@ -117,12 +109,7 @@ if (positionsBody) {
   };
 
   for (const id of ['positions-wallet', 'positions-sort']) {
-    const select = document.getElementById(id);
-    walletFilters.restoreSelect(select);
-    select.addEventListener('change', event => {
-      walletFilters.set(id, event.target.value);
-      renderPositions();
-    });
+    walletFilters.bindSelect(document.getElementById(id), renderPositions);
   }
   Overseer.poll(loadPositions, 120);
 }
@@ -137,25 +124,18 @@ if (feedBody) {
   let feedSeen = null;
   let feedRequest = 0;
 
-  const feedRow = (f, fresh) => {
-    const market = f.asset && f.asset !== f.symbol
-      ? `${escapeHtml(f.symbol)} <span class="text-faint">${escapeHtml(f.asset)}</span>`
-      : escapeHtml(f.symbol);
-    return `
+  const feedRow = (f, fresh) => `
     <tr class="feed-row${fresh ? ' feed-new' : ''}">
       <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(f.time)}">${Fmt.time(f.time)}</td>
       <td class="whitespace-nowrap text-body" title="${escapeHtml(f.account)}">${escapeHtml(f.label)}</td>
-      <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
-            style="--swatch:${colorFor(f.venue)}"></span>
-        <span class="ml-2 align-middle text-body">${escapeHtml(f.venue_label || labelFor(f.venue))}</span></td>
-      <td class="whitespace-nowrap text-body">${market}</td>
+      <td class="whitespace-nowrap">${venueCell(f.venue)}</td>
+      <td class="whitespace-nowrap text-body">${marketCell(f)}</td>
       <td class="${f.side === 'buy' ? 'text-long' : 'text-short'}">${escapeHtml(f.side)}</td>
-      <td class="${f.maker === false ? 'text-phosphor' : 'text-dim'}">${roleText(f.maker)}</td>
+      <td class="${f.maker === false ? 'text-warn' : 'text-dim'}">${roleText(f.maker)}</td>
       <td class="num text-body">${Fmt.usdCompact(f.notional)}</td>
       <td class="num text-dim">${fixedFormatter([f.amount])(f.amount)}</td>
       <td class="num text-dim">${priceText(f.price)}</td>
     </tr>`;
-  };
 
   const loadFeed = async ({ refresh = null } = {}) => {
     const request = ++feedRequest;
@@ -184,10 +164,7 @@ if (feedBody) {
   };
 
   for (const id of ['feed-wallet', 'feed-min']) {
-    const select = document.getElementById(id);
-    walletFilters.restoreSelect(select);
-    select.addEventListener('change', event => {
-      walletFilters.set(id, event.target.value);
+    walletFilters.bindSelect(document.getElementById(id), () => {
       feedSeen = null;
       loadFeed();
     });
@@ -216,23 +193,23 @@ const config = JSON.parse(document.getElementById('wallets-config').textContent)
 // never repaints the others, and the chart and the share meters (one keyed by
 // label, one in config order) cannot disagree. Addresses sharing a label are
 // one wallet, so config.wallets has one entry per label.
-const WALLET_VENUE = Object.fromEntries(config.wallets.map(w => [w.label, w.venue]));
-
+//
 // Two wallets on one venue would share a hue, so they are separated by line
 // style instead — colour still says "which venue", dash says "which wallet".
-// Assigned in config order, so the chart and the meters always agree.
+// Assigned in config order, so the chart and the meters always agree. The
+// legend swatch mirrors the line (`shape`), so it still identifies a wallet.
 // (LightweightCharts.LineStyle: 0 solid, 2 dashed, 1 dotted, 3 large-dashed.)
 const DASHES = [0, 2, 1, 3];
 const WALLET_STYLE = {};
 config.wallets.forEach(w => {
   const n = Object.values(WALLET_STYLE).filter(s => s.venue === w.venue).length;
-  WALLET_STYLE[w.label] = { venue: w.venue, color: colorFor(w.venue), lineStyle: DASHES[n % DASHES.length] };
+  const lineStyle = DASHES[n % DASHES.length];
+  WALLET_STYLE[w.label] = { venue: w.venue, color: colorFor(w.venue), lineStyle, shape: lineStyle ? 'dash' : 'line' };
 });
-const walletStyle = label => WALLET_STYLE[label];
 
-const chart = LightweightCharts.createChart(document.getElementById('wchart'), chartOptions({
+const chart = createChart(document.getElementById('wchart'), {
   leftPriceScale: { visible: true },
-}));
+});
 const readout = legendReadout(chart, document.getElementById('wlegend'));
 // Net flow is signed base units: one fixed precision for the whole axis.
 const FLOW_FORMAT = { type: 'custom', minMove: 0.01, formatter: v => Fmt.number(v, 2, { sign: true }) };
@@ -273,8 +250,8 @@ async function loadWallets({ refresh = null } = {}) {
     if (candles.length) {
       // Dim and dashed: context for the flow lines, never mistaken for one.
       const px = chart.addLineSeries({
-        color: CHART_THEME.text, lineWidth: 1, lineStyle: 2, priceScaleId: 'right',
-        priceFormat: CHART_PRICE_FORMAT, lastValueVisible: false, priceLineVisible: false,
+        ...LINE_OPTIONS, color: CHART_THEME.text, lineWidth: 1, lineStyle: 2, priceScaleId: 'right',
+        priceFormat: CHART_PRICE_FORMAT,
       });
       const rows = candles.map(c => ({ time: c.time, value: c.close }));
       px.setData(rows);
@@ -284,30 +261,20 @@ async function loadWallets({ refresh = null } = {}) {
     Object.entries(flows).forEach(([label, pts]) => {
       if (!pts.length) return;
       let cum = 0;
-      const style = walletStyle(label);
+      const style = WALLET_STYLE[label];
       const line = chart.addLineSeries({
-        color: style.color, lineStyle: style.lineStyle, lineWidth: 2, priceScaleId: 'left',
-        priceFormat: FLOW_FORMAT, lastValueVisible: false, priceLineVisible: false,
+        ...LINE_OPTIONS, color: style.color, lineStyle: style.lineStyle, priceScaleId: 'left', priceFormat: FLOW_FORMAT,
       });
       const rows = pts.map(p => ({ time: p.time, value: positions ? p.size : (cum += p.net) }));
       line.setData(rows);
       handles.push(line);
-      // The swatch mirrors the line it stands for, so the legend still
-      // identifies a series when two wallets share a venue hue.
-      entries.push({ label: `${label.toUpperCase()} ${positions ? 'position' : 'net flow'} ${labelFor(WALLET_VENUE[label])}`,
-                     color: style.color, shape: style.lineStyle !== 0 ? 'dash' : 'line', unit: 'flow', rows });
+      entries.push({ label: `${label.toUpperCase()} ${positions ? 'position' : 'net flow'} ${labelFor(style.venue)}`,
+                     color: style.color, shape: style.shape, unit: 'flow', rows });
     });
     // One precision per unit group: the flows share a formatter, price has its own.
     const formatters = Object.fromEntries(['flow', 'price'].map(unit => [unit,
-      fixedFormatter(entries.filter(e => e.unit === unit).map(e => e.rows[e.rows.length - 1].value),
-                     { sign: unit === 'flow' })]));
-    readout.set(entries.map(e => ({
-      label: e.label, color: e.color, shape: e.shape,
-      text: (time) => {
-        const row = time === null ? e.rows[e.rows.length - 1] : rowAt(e.rows, time);
-        return formatters[e.unit](row ? row.value : null);
-      },
-    })));
+      fixedFormatter(entries.filter(e => e.unit === unit).map(e => e.rows.at(-1).value), { sign: unit === 'flow' })]));
+    readout.set(entries.map(e => ({ ...e, text: time => formatters[e.unit](rowAt(e.rows, time)?.value) })));
     chart.timeScale().fitContent();
     const hasFlow = Object.values(flows).some(points => points.length);
     if (hasFlow || (candles.length && !positions)) walletState.ready();
@@ -324,13 +291,11 @@ async function loadWallets({ refresh = null } = {}) {
 // Radial meter, not a 2-slice pie: one filled arc on a muted same-hue track,
 // the share % as the figure. Entity hues match the flow lines above.
 function meter(w) {
-  const style = walletStyle(w.label);
-  const color = style ? style.color : colorFor(w.venue);
-  const swatch = style && style.lineStyle !== 0 ? 'dash' : 'line';
+  const { color, shape } = WALLET_STYLE[w.label];
   const r = 34, c = 2 * Math.PI * r;
   const pct = w.share_pct;
-  const dash = pct == null ? 0 : Math.min(pct, 100) / 100 * c;
-  const shown = pct == null ? Fmt.DASH : Fmt.percent(pct, 1);
+  const dash = Math.min(pct ?? 0, 100) / 100 * c;
+  const shown = Fmt.percent(pct, 1);
   return `
   <div class="kpi flex flex-col items-start gap-3 md:flex-row md:items-center">
     <div class="relative h-24 w-24 shrink-0" role="img" style="color:${color}"
@@ -346,13 +311,13 @@ function meter(w) {
     </div>
     <div class="min-w-0">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="legend-swatch" data-shape="${swatch}" style="--swatch:${color}"></span>
+        <span class="legend-swatch" data-shape="${shape}" style="--swatch:${color}"></span>
         <span class="min-w-0 break-words font-mono text-data font-medium text-body">${escapeHtml(w.label.toUpperCase())}</span>
         <span class="font-mono text-label text-dim">${escapeHtml(labelFor(w.venue))}</span>
       </div>
       <p class="mt-1 font-mono text-data text-dim">
         ${Fmt.usdCompact(w.wallet_notional_24h)} filled of ${Fmt.usdCompact(w.venue_notional_24h)} venue 24h volume</p>
-      <p class="meta-line mt-1"><span>${Fmt.number(w.fills_24h ?? 0, 0)} fills</span>${
+      <p class="meta-line mt-1"><span>${Fmt.number(w.fills_24h, 0)} fills</span>${
         w.addresses > 1 ? `<span>${w.addresses} addresses</span>` : ''}</p>
     </div>
   </div>`;
@@ -363,13 +328,7 @@ async function loadShare({ refresh = null } = {}) {
     const rows = await Overseer.requestJSON('/api/wallet-share', { refresh });
     // Colour and line style per label, as on the chart lines, so a wallet
     // looks the same everywhere on this page.
-    const host = document.getElementById('wshare');
-    host.className = rows.length ? 'kpi-grid kpi-grid-2' : '';
-    host.innerHTML = rows.length
-      ? rows.map(meter).join('')
-      : `<div class="summary-card empty-state">
-           <p class="empty-state-title">No wallet fills in the last 24h.</p>
-           <p class="empty-state-hint">Share appears once a tracked wallet trades.</p></div>`;
+    document.getElementById('wshare').innerHTML = rows.map(meter).join('');
     walletState.ready('share');
   } catch (error) {
     walletState.error('Wallet share', loadShare, 'share');
@@ -380,14 +339,13 @@ async function loadShare({ refresh = null } = {}) {
 const MIX_STATUS = {
   taking: { text: 'Taking more', tone: 'warning' },
   making: { text: 'Making more', tone: 'success' },
-  steady: { text: 'Steady', tone: null },
-  quiet: { text: 'Quiet', tone: null },
+  steady: { text: 'Steady' },
+  quiet: { text: 'Quiet' },
 };
-const SHARE_FORMAT = { type: 'custom', minMove: 1, formatter: v => Fmt.percent(v, 0) };
 // Thin margins: the axis is a fixed 0-100%, and wider ones would label 120%.
-const mixChart = LightweightCharts.createChart(document.getElementById('mix-chart'), chartOptions({
+const mixChart = createChart(document.getElementById('mix-chart'), {
   rightPriceScale: { scaleMargins: { top: 0.05, bottom: 0.05 } },
-}));
+});
 const mixReadout = legendReadout(mixChart, document.getElementById('mix-legend'));
 let mixHandles = [];
 
@@ -399,7 +357,7 @@ function takenText(market) {
 }
 
 function mixCard(w, rule) {
-  const style = walletStyle(w.label);
+  const style = WALLET_STYLE[w.label];
   const status = MIX_STATUS[w.status];
   const recent = w.recent.share_pct;
   const before = w.baseline.share_pct;
@@ -412,7 +370,7 @@ function mixCard(w, rule) {
   return `
   <div class="kpi flex flex-col gap-2">
     <div class="flex flex-wrap items-center gap-2">
-      <span class="legend-swatch" data-shape="${style.lineStyle !== 0 ? 'dash' : 'line'}" style="--swatch:${style.color}"></span>
+      <span class="legend-swatch" data-shape="${style.shape}" style="--swatch:${style.color}"></span>
       <span class="font-mono text-data font-medium text-body">${escapeHtml(w.label.toUpperCase())}</span>
       <span class="font-mono text-label text-dim">${escapeHtml(labelFor(w.venue))}</span>
       <span class="badge ml-auto"${status.tone ? ` data-tone="${status.tone}"` : ''}${quiet}>${status.text}</span>
@@ -433,28 +391,21 @@ async function loadMix({ refresh = null } = {}) {
     mixHandles = [];
     const entries = [];
     data.wallets.forEach(w => {
-      const style = walletStyle(w.label);
+      const style = WALLET_STYLE[w.label];
       // A trailing hour without fills is a gap, not a zero.
       const points = w.series.map(p => (p.share_pct == null ? { time: p.time } : { time: p.time, value: p.share_pct }));
       const rows = points.filter(p => p.value !== undefined);
       if (!rows.length) return;
       const line = mixChart.addLineSeries({
-        color: style.color, lineStyle: style.lineStyle, lineWidth: 2, priceFormat: SHARE_FORMAT,
-        lastValueVisible: false, priceLineVisible: false,
+        ...LINE_OPTIONS, color: style.color, lineStyle: style.lineStyle, priceFormat: chartPercentFormat(0),
         autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
       });
       line.setData(points);
       mixHandles.push(line);
-      entries.push({ label: `${w.label.toUpperCase()} ${labelFor(w.venue)}`, color: style.color,
-                     shape: style.lineStyle !== 0 ? 'dash' : 'line', rows });
+      entries.push({ label: `${w.label.toUpperCase()} ${labelFor(w.venue)}`, color: style.color, shape: style.shape,
+                     text: time => Fmt.percent(rowAt(rows, time)?.value, 0) });
     });
-    mixReadout.set(entries.map(e => ({
-      label: e.label, color: e.color, shape: e.shape,
-      text: (time) => {
-        const row = time === null ? e.rows[e.rows.length - 1] : rowAt(e.rows, time);
-        return row ? Fmt.percent(row.value, 0) : Fmt.DASH;
-      },
-    })));
+    mixReadout.set(entries);
     mixChart.timeScale().fitContent();
     walletState.ready('mix');
   } catch (error) {
@@ -463,12 +414,7 @@ async function loadMix({ refresh = null } = {}) {
 }
 
 for (const id of ['wsym', 'whours', 'wseries']) {
-  const select = document.getElementById(id);
-  walletFilters.restoreSelect(select);
-  select.addEventListener('change', event => {
-    walletFilters.set(id, event.target.value);
-    loadWallets();
-  });
+  walletFilters.bindSelect(document.getElementById(id), loadWallets);
 }
 Overseer.poll(loadWallets, 120);
 Overseer.poll(loadShare, 120);

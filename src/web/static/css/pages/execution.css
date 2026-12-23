@@ -62,7 +62,7 @@
   }
   .execution-tooltip-heading { @apply text-data font-medium text-body; }
   .execution-tooltip-age { @apply mt-1 text-dim; }
-  .execution-tooltip-age[data-expired="true"] { @apply text-phosphor; }
+  .execution-tooltip-age[data-expired="true"] { @apply text-warn; }
   .execution-tooltip-list { @apply mt-2 space-y-1; }
   .execution-tooltip-list dt { @apply text-faint; }
   .execution-tooltip-list dd { @apply text-data tabular-nums text-body; }
@@ -100,7 +100,7 @@
   .execution-row-stats { @apply min-w-0; }
   .execution-row-stats > :empty { display: none; }
   .execution-age { @apply tabular-nums; }
-  .execution-table tr[data-stale="true"] .execution-age { @apply text-phosphor; }
+  .execution-table tr[data-stale="true"] .execution-age { @apply text-warn; }
   .execution-row-funding { @apply mt-0.5 text-label tabular-nums text-faint; }
   .execution-row-state { overflow-wrap: anywhere; @apply mt-1 text-label text-faint; }
   .execution-book-body { @apply mt-2 space-y-2; }

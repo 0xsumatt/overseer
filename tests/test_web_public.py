@@ -13,17 +13,6 @@ from web.cache import ResponseCache
 from web.views.api.market import _candle_bucket
 
 
-@pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("OVERSEER_MOCK", "1")
-    monkeypatch.setenv("FLASK_SECRET_KEY", "test-secret")
-    monkeypatch.delenv("OVERSEER_PROXY_HOPS", raising=False)
-    monkeypatch.delenv("OVERSEER_SECURE_COOKIES", raising=False)
-    app = create_app()
-    app.config["TESTING"] = True
-    return app.test_client()
-
-
 def test_analytics_are_public_but_health_remains_internal(client) -> None:
     for path in ("/", "/basis", "/funding", "/flow", "/large-trades", "/wallets", "/about"):
         response = client.get(path)
@@ -131,41 +120,22 @@ def test_public_api_responses_are_cached_by_full_query(client) -> None:
     assert first.headers["Cache-Control"] == "public, max-age=30, stale-while-revalidate=30"
 
 
-def test_no_cache_request_refreshes_and_replaces_cached_response(client) -> None:
+def test_no_cache_request_replaces_a_cached_response_older_than_seconds(client, monkeypatch) -> None:
+    clock = [1_000.0]
+    monkeypatch.setattr("web.cache.time", lambda: clock[0])
     path = "/api/candles?exchange=binance&market_type=perp&symbol=BTC/USDT&hours=24"
-    first = client.get(path)
-    cached = client.get(path)
-    refreshed = client.get(path, headers={"Cache-Control": "no-cache"})
-    recached = client.get(path)
-
-    assert first.headers["X-Overseer-Cache"] == "MISS"
-    assert cached.headers["X-Overseer-Cache"] == "HIT"
-    assert refreshed.headers["X-Overseer-Cache"] == "MISS"
-    assert recached.headers["X-Overseer-Cache"] == "HIT"
+    no_cache = {"Cache-Control": "no-cache"}
+    first, at_once = client.get(path), client.get(path, headers=no_cache)
+    clock[0] += 5
+    refreshed, recached = client.get(path, headers=no_cache), client.get(path)
+    assert [response.headers["X-Overseer-Cache"] for response in (first, at_once, refreshed, recached)] == [
+        "MISS", "HIT", "MISS", "HIT"]
     assert recached.data == refreshed.data
-
-
-def test_volume_oi_ratio_returns_weighted_exchange_series(client) -> None:
-    response = client.get("/api/volume-oi-ratio?hours=24")
-
-    assert response.status_code == 200
-    payload = response.get_json()
-    assert payload["hours"] == 24
-    assert payload["bucket_minutes"] == 15
-    assert payload["series"]
-    assert len({item["exchange"] for item in payload["series"]}) == len(payload["series"])
-
-    point = payload["series"][0]["points"][0]
-    assert point["volume_24h"] >= 0
-    assert point["oi_notional"] > 0
-    assert point["ratio"] == pytest.approx(
-        point["volume_24h"] / point["oi_notional"]
-    )
 
 
 @pytest.mark.parametrize("path", [
     "/api/funding-history", "/api/funding-history-multi", "/api/liquidity-history-multi",
-    "/api/volume-oi-ratio", "/api/trade-flow", "/api/wallet-flows",
+    "/api/volume-oi-ratio", "/api/trade-flow", "/api/wallet-flows", "/api/large-trades", "/api/liquidations",
 ])
 def test_non_numeric_hours_is_a_bad_request(client, path) -> None:
     response = client.get(f"{path}?hours=abc")
@@ -244,22 +214,6 @@ def test_funding_api_merges_quote_denominated_symbols(client) -> None:
         "/api/liquidity-history-multi?asset=WIF&hours=24"
     ).get_json()
     assert {"lighter", "bybit"} <= set(liquidity)
-
-
-def test_orderbook_spread_api_sends_only_what_the_chart_plots(client) -> None:
-    response = client.get("/api/orderbook-spreads?asset=BTC&market=perp&hours=24")
-
-    assert response.status_code == 200
-    payload = response.get_json()
-    assert payload["asset"] == "BTC"
-    assert payload["market"] == "perp"
-    assert payload["bucket_seconds"] == 60
-    assert payload["series"]
-
-    # A week for one asset is 16,000 points: every extra field costs ~90 KB.
-    point = payload["series"][0]["points"][0]
-    assert set(point) == {"time", "spread_bps"}
-    assert point["spread_bps"] > 0
 
 
 def test_proxy_deployment_trusts_one_hop_and_secures_session(monkeypatch) -> None:

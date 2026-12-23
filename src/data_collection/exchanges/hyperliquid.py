@@ -1,128 +1,61 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timezone
-from typing import ClassVar
+from datetime import datetime, timedelta, timezone
+from typing import Any, ClassVar
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, WalletFill
-from data_collection.base import BaseExchangeScraper, Capability, UnsupportedCapability
-from data_collection.http import HttpClient
-from data_collection.ratelimit import RateLimiter
+from data_collection.base import BaseExchangeScraper, Capability
 
 
 class HyperliquidScraper(BaseExchangeScraper):
     exchange: ClassVar[Exchange] = Exchange.HYPERLIQUID
     base_url: ClassVar[str] = "https://api.hyperliquid.xyz"
-    market_type: ClassVar[MarketType] = MarketType.PERP  
+    market_type: ClassVar[MarketType] = MarketType.PERP
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
+    rate_limit: ClassVar[tuple[int, int]] = (1200, 60)
     # HIP-3 dex whose perps this venue id lists; "" is the native perp dex.
     dex: ClassVar[str] = ""
-    capabilities: ClassVar[frozenset[Capability]] = frozenset(
-        {
-            Capability.OHLCV,
-            Capability.FUNDING,
-            Capability.LIQUIDITY,
-            Capability.VENUE_VOLUME,
-            Capability.BBO,
-            Capability.MARKETS,
-        }
-    )
     # userFillsByTime returns at most 2000 fills a call, and only an account's
     # 10000 most recent are available at all: five pages is everything there is.
     FILL_PAGES: ClassVar[int] = 5
 
-    def _build_http(self) -> HttpClient:
-        return HttpClient(
-            limiter=RateLimiter.per_minute(1200, burst=60), 
-            default_headers={"User-Agent": "overseer/0.1"},
-        )
+    async def _info(self, kind: str, *, dex: str = "", weight: float = 1.0, **params: Any) -> Any:
+        """A public /info request; the native dex goes unnamed."""
+        if dex:
+            params["dex"] = dex
+        return await self.http.post_json(
+            f"{self.base_url}/info", json={"type": kind, **params}, weight=weight)
 
     @staticmethod
     def _dex_for_symbol(symbol: str) -> str:
         return symbol.split(":", 1)[0] if ":" in symbol else ""
 
-    async def _asset_contexts(self, dex: str = "") -> tuple[dict, list[dict]]:
-        request = {"type": "metaAndAssetCtxs"}
-        if dex:
-            request["dex"] = dex
-        meta, contexts = await self.http.post_json(
-            f"{self.base_url}/info", json=request
-        )
-        return meta, contexts
-
-    @staticmethod
-    def _market_for_coin(coin: str) -> MarketType:
-        if "/" in coin or coin.startswith("@"):
-            return MarketType.SPOT
-        return MarketType.PERP
-
-   
-    def to_symbol(self, native: str) -> str:
-        return native
-
-    def to_native(self, symbol: str) -> str:
-        return symbol
-
     @classmethod
     def market_type_for(cls, symbol: str) -> MarketType:
-        return cls._market_for_coin(symbol)
+        return MarketType.SPOT if "/" in symbol or symbol.startswith("@") else MarketType.PERP
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
-        coin = self.to_native(symbol)
-        payload = await self.http.post_json(
-            f"{self.base_url}/info", json={"type": "l2Book", "coin": coin}
-        )
-        bids, asks = payload.get("levels", ([], []))
-        if not bids or not asks:
-            raise RuntimeError(f"hyperliquid returned an empty book for {coin}")
-        bid, ask = bids[0], asks[0]
-        return TopOfBook(
-            exchange=self.exchange,
-            symbol=self.to_symbol(coin),
-            quote_currency=self.quote_currency,
-            ts=datetime.now(timezone.utc),
-            bid_price=self._dec(bid["px"]),
-            bid_size=self._dec(bid["sz"]),
-            ask_price=self._dec(ask["px"]),
-            ask_size=self._dec(ask["sz"]),
-        )
-
+        payload = await self._info("l2Book", coin=symbol)
+        # Best first.
+        bids, asks = ([(level["px"], level["sz"]) for level in (side or [])[:1]]
+                      for side in payload.get("levels", ([], [])))
+        return self._top_of_book(symbol, bids, asks)
 
     async def fetch_ohlcv(
-        self, symbol: str, interval: Timeframe, since: datetime, *, until: datetime | None = None
+        self, symbol: str, interval: Timeframe, since: datetime
     ) -> Sequence[OHLCV]:
-        coin = self.to_native(symbol)
-        end_ms = self._to_ms(until) if until is not None else self._to_ms(datetime.now().astimezone())
-        candles = await self.http.post_json(
-            f"{self.base_url}/info",
-            json={
-                "type": "candleSnapshot",
-                "req": {
-                    "coin": coin,
-                    "interval": interval.value,
-                    "startTime": self._to_ms(since),
-                    "endTime": end_ms,
-                },
-            },
-        )
-        out: list[OHLCV] = []
-        for c in candles:
-            out.append(
-                OHLCV(
-                    exchange=self.exchange,
-                    market_type=self._market_for_coin(c["s"]),
-                    symbol=self.to_symbol(c["s"]),
-                    interval=interval,
-                    ts=self._from_ms(c["t"]),       # bar open time
-                    open=self._dec(c["o"]),
-                    high=self._dec(c["h"]),
-                    low=self._dec(c["l"]),
-                    close=self._dec(c["c"]),
-                    volume=self._dec(c["v"]),
-                )
-            )
-        return out
+        candles = await self._info("candleSnapshot", req={
+            "coin": symbol,
+            "interval": interval.value,
+            "startTime": self._to_ms(since),
+            "endTime": self._to_ms(datetime.now(timezone.utc)),
+        })
+        return [
+            self._bar(c["s"], interval, self._from_ms(c["t"]), c["o"], c["h"], c["l"], c["c"], c["v"])
+            for c in candles
+        ]
 
     @classmethod
     def is_account_ref(cls, ref: object) -> bool:
@@ -140,16 +73,12 @@ class HyperliquidScraper(BaseExchangeScraper):
         for _ in range(self.FILL_PAGES):
             # Hyperliquid weighs this 20, plus 1 per 20 fills returned (120 for
             # a full page); 60 is all the client's bucket admits at once.
-            fills = await self.http.post_json(
-                f"{self.base_url}/info",
-                json={"type": "userFillsByTime", "user": account, "startTime": start},
-                weight=60,
-            )
+            fills = await self._info("userFillsByTime", user=account, startTime=start, weight=60)
             out.extend(
                 WalletFill(
                     exchange=self.exchange,
-                    market_type=self._market_for_coin(f["coin"]),
-                    symbol=self.to_symbol(f["coin"]),
+                    market_type=self.market_type_for(f["coin"]),
+                    symbol=f["coin"],
                     trade_id=str(f["tid"]),
                     wallet=account.lower(),
                     side=Side.BUY if f["side"] == "B" else Side.SELL,
@@ -166,140 +95,59 @@ class HyperliquidScraper(BaseExchangeScraper):
         return out
 
     async def fetch_funding(self, symbol: str, since: datetime) -> Sequence[FundingRate]:
-        rows = await self.http.post_json(
-            f"{self.base_url}/info",
-            json={
-                "type": "fundingHistory",
-                "coin": self.to_native(symbol),
-                "startTime": self._to_ms(since),
-            },
-        )
-        return [
-            FundingRate(
-                exchange=self.exchange,
-                symbol=self.to_symbol(r["coin"]),
-                ts=self._from_ms(r["time"]),
-                rate=self._dec(r["fundingRate"]),
-                interval_hours=1,         
-            )
-            for r in rows
-        ]
-
+        rows = await self._info("fundingHistory", coin=symbol, startTime=self._to_ms(since))
+        return [self._funding(r["coin"], self._from_ms(r["time"]), r["fundingRate"], 1) for r in rows]
 
     async def fetch_liquidity(
         self, symbols: Sequence[str]
     ) -> Sequence[LiquiditySnapshot]:
-        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-
         symbols_by_dex: dict[str, set[str]] = {}
         for symbol in symbols:
-            native = self.to_native(symbol)
-            symbols_by_dex.setdefault(self._dex_for_symbol(native), set()).add(native)
+            symbols_by_dex.setdefault(self._dex_for_symbol(symbol), set()).add(symbol)
 
-        now = _dt.now(_tz.utc)
-        next_funding = now.replace(minute=0, second=0, microsecond=0) + _td(hours=1)
+        now = datetime.now(timezone.utc)
+        next_funding = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
         out: list[LiquiditySnapshot] = []
         for dex, wanted in symbols_by_dex.items():
-            meta, contexts = await self._asset_contexts(dex)
+            meta, contexts = await self._info("metaAndAssetCtxs", dex=dex)
             for asset, ctx in zip(meta["universe"], contexts):
                 if asset["name"] not in wanted:
                     continue
-                mark = ctx.get("markPx") or ctx.get("oraclePx")
-                current_rate = ctx.get("funding")
-                premium = ctx.get("premium")
-                out.append(
-                    LiquiditySnapshot(
-                        exchange=self.exchange,
-                        symbol=self.to_symbol(asset["name"]),
-                        ts=now,
-                        open_interest=self._dec(ctx["openInterest"]),
-                        volume_24h=self._dec(ctx["dayNtlVlm"]),
-                        mark_price=self._dec(mark),
-                        index_price=self._dec(ctx["oraclePx"]),
-                        current_funding_rate=(
-                            self._dec(current_rate)
-                            if current_rate not in (None, "")
-                            else None
-                        ),
-                        funding_interval_hours=1,
-                        next_funding_at=next_funding,
-                        funding_premium=(
-                            self._dec(premium)
-                            if premium not in (None, "")
-                            else None
-                        ),
-                    )
-                )
+                out.append(self._snapshot(
+                    asset["name"], now,
+                    open_interest=ctx["openInterest"], volume=ctx["dayNtlVlm"],
+                    mark=ctx.get("markPx") or ctx.get("oraclePx"), index=self._dec(ctx["oraclePx"]),
+                    rate=ctx.get("funding"), hours=1, next_funding=next_funding,
+                    premium=ctx.get("premium"),
+                ))
         return out
 
-
     async def fetch_venue_volume(self) -> dict:
-        _, contexts = await self._asset_contexts()
-        perp = sum((self._dec(c["dayNtlVlm"]) for c in contexts), self._dec(0))
+        async def volume(kind: str, dex: str = "") -> Any:
+            _, contexts = await self._info(kind, dex=dex)
+            return sum(self._dec(c["dayNtlVlm"]) for c in contexts)
 
-        dexes = await self.http.post_json(
-            f"{self.base_url}/info", json={"type": "perpDexs"}
-        )
-        for dex in dexes:
-            if not isinstance(dex, dict) or not dex.get("name"):
-                continue
-            _, dex_contexts = await self._asset_contexts(dex["name"])
-            perp += sum(
-                (self._dec(c["dayNtlVlm"]) for c in dex_contexts),
-                self._dec(0),
-            )
-
-        _, spot_contexts = await self.http.post_json(
-            f"{self.base_url}/info", json={"type": "spotMetaAndAssetCtxs"}
-        )
-        spot = sum(
-            (self._dec(c["dayNtlVlm"]) for c in spot_contexts),
-            self._dec(0),
-        )
+        perp = await volume("metaAndAssetCtxs")
+        for dex in await self._info("perpDexs"):
+            if isinstance(dex, dict) and dex.get("name"):
+                perp += await volume("metaAndAssetCtxs", dex["name"])
+        spot = await volume("spotMetaAndAssetCtxs")
         return {"spot": spot or None, "perp": perp or None}
 
-    async def fetch_markets(self) -> Sequence[Listing]:
+    async def listed(self, dex: str, *, weight: float = 1.0) -> list[str]:
+        """The names of a dex's listed perps."""
         # `meta` (weight 20) carries the universe without the per-asset
         # contexts; delisted assets stay in it flagged `isDelisted`.
-        request = {"type": "meta"}
-        if self.dex:
-            request["dex"] = self.dex
-        meta = await self.http.post_json(f"{self.base_url}/info", json=request)
-        return [
-            Listing(
-                symbol=self.to_symbol(asset["name"]),
-                base=asset["name"].split(":", 1)[-1].upper(),
-            )
-            for asset in meta["universe"]
-            if not asset.get("isDelisted")
-        ]
-
-
-class HyperliquidDeployerScraper(HyperliquidScraper):
-    """HIP-3 market adapter; deployer volume is included by the parent venue.
-    Generic over dexes for prices (the dex is in each symbol); listing a dex's
-    markets needs a subclass naming that dex."""
-
-    capabilities: ClassVar[frozenset[Capability]] = (
-        HyperliquidScraper.capabilities
-        - frozenset({Capability.VENUE_VOLUME, Capability.MARKETS})
-    )
+        meta = await self._info("meta", dex=dex, weight=weight)
+        return [asset["name"] for asset in meta["universe"] if not asset.get("isDelisted")]
 
     async def fetch_markets(self) -> Sequence[Listing]:
-        if not self.dex:
-            raise UnsupportedCapability(self.exchange, "fetch_markets")
-        return await super().fetch_markets()
+        return [Listing(symbol=name, base=name.split(":", 1)[-1].upper())
+                for name in await self.listed(self.dex)]
 
 
-class HyperliquidXyzScraper(HyperliquidDeployerScraper):
+class HyperliquidXyzScraper(HyperliquidScraper):
+    """HIP-3 market adapter; deployer volume is included by the parent venue."""
+
     dex: ClassVar[str] = "xyz"
-    capabilities: ClassVar[frozenset[Capability]] = (
-        HyperliquidDeployerScraper.capabilities | {Capability.MARKETS}
-    )
-
-
-class HyperliquidIoScraper(HyperliquidDeployerScraper):
-    dex: ClassVar[str] = "io"
-    capabilities: ClassVar[frozenset[Capability]] = (
-        HyperliquidDeployerScraper.capabilities | {Capability.MARKETS}
-    )
+    capabilities: ClassVar[frozenset[Capability]] = frozenset(Capability) - {Capability.VENUE_VOLUME}

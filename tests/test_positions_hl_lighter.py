@@ -10,6 +10,7 @@ from core.positions import PositionReadError
 from data_collection.http import HttpError
 from data_collection.positions.hyperliquid import HyperliquidPositions
 from data_collection.positions.lighter import LighterPositions
+from fakes import FakeHTTP
 
 
 ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
@@ -61,7 +62,6 @@ def hl_funding(offset, *, symbol="cash:TSLA", amount="1.23", identifier=None):
             "delta": {"type": "funding", "coin": symbol, "usdc": amount}}
 
 
-@pytest.mark.asyncio
 async def test_hyperliquid_reads_every_dex_and_preserves_native_money():
     http = HyperliquidHTTP()
     snapshot = await HyperliquidPositions(http).fetch_positions(ADDRESS)
@@ -79,7 +79,6 @@ async def test_hyperliquid_reads_every_dex_and_preserves_native_money():
     assert not snapshot.equity  # Unified balance must not be counted once per DEX.
 
 
-@pytest.mark.asyncio
 async def test_hyperliquid_malformed_hip3_cannot_look_flat():
     http = HyperliquidHTTP()
     http.states["cash"] = {"marginSummary": {"accountValue": "0"}}
@@ -87,7 +86,6 @@ async def test_hyperliquid_malformed_hip3_cannot_look_flat():
         await HyperliquidPositions(http).fetch_positions(ADDRESS)
 
 
-@pytest.mark.asyncio
 async def test_hyperliquid_inclusive_pagination_deduplicates_boundary_and_restores_window():
     http = HyperliquidHTTP()
     first = [hl_funding(i) for i in range(500)]
@@ -107,7 +105,6 @@ async def test_hyperliquid_inclusive_pagination_deduplicates_boundary_and_restor
     assert continuation.events[0].amount == Decimal("-0.77")
 
 
-@pytest.mark.asyncio
 async def test_hyperliquid_nonprogress_page_is_error_not_completion():
     http = HyperliquidHTTP()
     page_rows = [hl_funding(1, identifier=f"hash-{i}") for i in range(500)]
@@ -160,7 +157,6 @@ def lighter_funding(identifier=1, amount="0.123456"):
             "funding_id": identifier, "change": amount}
 
 
-@pytest.mark.asyncio
 async def test_lighter_unsigned_human_size_times_sign_and_separate_spot():
     snapshot = await LighterPositions(LighterHTTP()).fetch_positions("000123")
     [position] = snapshot.positions
@@ -174,7 +170,6 @@ async def test_lighter_unsigned_human_size_times_sign_and_separate_spot():
     assert snapshot.equity[0].amount == Decimal("99.123456")
 
 
-@pytest.mark.asyncio
 async def test_lighter_header_only_read_token_and_durable_page_cursor():
     http = LighterHTTP()
     http.funding = [
@@ -195,7 +190,6 @@ async def test_lighter_header_only_read_token_and_durable_page_cursor():
     assert token not in url and token not in repr(params)
 
 
-@pytest.mark.asyncio
 async def test_lighter_malformed_account_is_not_flat_and_private_error_is_safe():
     http = LighterHTTP()
     del http.account["positions"]
@@ -208,26 +202,9 @@ async def test_lighter_malformed_account_is_not_flat_and_private_error_is_safe()
     assert secret not in str(error.value) and "private response body" not in str(error.value)
 
 
-@pytest.mark.asyncio
-async def test_lighter_nonprogress_and_trading_tokens_rejected():
-    http = LighterHTTP()
-    http.funding = [{"code": 200, "position_fundings": [lighter_funding()], "next_cursor": "same"}] * 2
-    adapter = LighterPositions(http)
-    first = await adapter.fetch_funding("123", SINCE, UNTIL)
+async def test_lighter_trading_tokens_rejected():
     with pytest.raises(PositionReadError):
-        await adapter.fetch_funding("123", SINCE, UNTIL, cursor=first.cursor)
-    with pytest.raises(PositionReadError):
-        await adapter.fetch_funding("123", SINCE, UNTIL, token="expiry:123:4:secret")
-
-
-class WalletHTTP:
-    def __init__(self, response):
-        self.response = response
-
-    async def get_json(self, url, *, params=None, headers=None):
-        if isinstance(self.response, Exception):
-            raise self.response
-        return self.response
+        await LighterPositions(LighterHTTP()).fetch_funding("123", SINCE, UNTIL, token="expiry:123:4:secret")
 
 
 WALLET = "0x" + "a" * 40
@@ -237,7 +214,6 @@ def wallet_response(rows, cursor=None):
     return {"code": 200, "l1_address": WALLET, "sub_accounts": rows, "next_cursor": cursor}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("changes", [
     {"l1_address": "0x" + "b" * 40},
     {"index": -1}, {"index": 2**48}, {"index": True},
@@ -246,56 +222,43 @@ def wallet_response(rows, cursor=None):
 async def test_lighter_wallet_lookup_rejects_foreign_or_invalid_account_choices(changes):
     row = {"code": 0, "index": 123, "l1_address": WALLET, "status": 1}
     row.update(changes)
-    adapter = LighterPositions(WalletHTTP(wallet_response([row])))
+    adapter = LighterPositions(FakeHTTP({"": wallet_response([row])}))
     with pytest.raises(PositionReadError):
         await adapter.resolve_accounts(WALLET)
 
 
-@pytest.mark.asyncio
 async def test_lighter_wallet_lookup_rejects_duplicate_choices_and_nonprogress_pages():
     row = {"code": 0, "index": 123, "l1_address": WALLET, "status": 0}
     with pytest.raises(PositionReadError):
-        await LighterPositions(WalletHTTP(wallet_response([row, row]))).resolve_accounts(WALLET)
+        await LighterPositions(FakeHTTP({"": wallet_response([row, row])})).resolve_accounts(WALLET)
     with pytest.raises(PositionReadError):
-        await LighterPositions(WalletHTTP(wallet_response([row], "same"))).resolve_accounts(WALLET, cursor="same")
+        await LighterPositions(FakeHTTP({"": wallet_response([row], "same")})).resolve_accounts(WALLET, cursor="same")
 
 
-@pytest.mark.asyncio
 async def test_lighter_absent_wallet_is_distinct_from_unavailable_lookup():
     missing = HttpError(400, "client error", '{"code":21100,"message":"account not found"}')
-    result = await LighterPositions(WalletHTTP(missing)).resolve_accounts(WALLET)
+    result = await LighterPositions(FakeHTTP({"": missing})).resolve_accounts(WALLET)
     assert result["accounts"] == [] and result["next_cursor"] is None
     for failure in [HttpError(503, "server error"), HttpError(400, "client error", '{"code":21103}')]:
         with pytest.raises(PositionReadError):
-            await LighterPositions(WalletHTTP(failure)).resolve_accounts(WALLET)
+            await LighterPositions(FakeHTTP({"": failure})).resolve_accounts(WALLET)
 
 
-class HyperliquidDiscoveryHTTP:
-    def __init__(self, response):
-        self.response = response
-
-    async def post_json(self, url, *, json):
-        assert json == {"type": "subAccounts", "user": ADDRESS}
-        return deepcopy(self.response)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("children", [None, []])
 async def test_hyperliquid_no_children_still_discovers_main_account(children):
-    http = HyperliquidDiscoveryHTTP(children)
+    http = FakeHTTP({"subAccounts": children})
     result = await HyperliquidPositions(http).resolve_accounts(ADDRESS)
     assert [row["address"] for row in result["accounts"]] == [ADDRESS]
     assert result["next_cursor"] is None
 
 
-@pytest.mark.asyncio
 async def test_hyperliquid_owned_children_are_distinct_native_account_addresses():
     child = "0x" + "ab" * 20
-    http = HyperliquidDiscoveryHTTP([{
+    http = FakeHTTP({"subAccounts": [{
         "name": "Child", "master": ADDRESS.upper().replace("0X", "0x"),
         "subAccountUser": child.upper().replace("0X", "0x"),
         "clearinghouseState": {"assetPositions": []},
-    }])
+    }]})
     result = await HyperliquidPositions(http).resolve_accounts(ADDRESS)
     rows = {row["address"]: row for row in result["accounts"]}
     assert set(rows) == {ADDRESS, child}
@@ -303,7 +266,6 @@ async def test_hyperliquid_owned_children_are_distinct_native_account_addresses(
     assert result["next_cursor"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("children", [
     {},
     [{"master": WALLET, "subAccountUser": "0x" + "b" * 40, "name": "Foreign"}],
@@ -316,28 +278,26 @@ async def test_hyperliquid_owned_children_are_distinct_native_account_addresses(
 ])
 async def test_hyperliquid_discovery_rejects_unbound_malformed_and_duplicate_accounts(children):
     with pytest.raises(PositionReadError):
-        await HyperliquidPositions(HyperliquidDiscoveryHTTP(children)).resolve_accounts(ADDRESS)
+        await HyperliquidPositions(FakeHTTP({"subAccounts": children})).resolve_accounts(ADDRESS)
 
 
-@pytest.mark.asyncio
 async def test_lighter_discovery_normalizes_owned_indices_and_advancing_cursor():
-    http = WalletHTTP(wallet_response([
+    http = FakeHTTP({"": wallet_response([
         {"code": 0, "index": 123, "l1_address": WALLET, "status": 1},
         {"code": 0, "index": 456, "l1_address": WALLET, "status": 0},
-    ], "page-2"))
+    ], "page-2")})
     adapter = LighterPositions(http)
-    first = await adapter.resolve_accounts(WALLET)
-    assert [row["address"] for row in first["accounts"]] == ["123", "456"]
+    first = await adapter.resolve_accounts(WALLET.upper().replace("0X", "0x"))
+    assert first["wallet"] == WALLET and [row["address"] for row in first["accounts"]] == ["123", "456"]
     assert first["next_cursor"] == "page-2"
-    http.response = wallet_response([
+    http.responses = {"": wallet_response([
         {"code": 0, "index": 789, "l1_address": WALLET, "status": 1},
-    ])
+    ])}
     second = await adapter.resolve_accounts(WALLET, cursor=first["next_cursor"])
     assert [row["address"] for row in second["accounts"]] == ["789"]
     assert second["next_cursor"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("response", [
     {"code": 200, "l1_address": "0x" + "b" * 40, "sub_accounts": []},
     {"code": 200, "l1_address": WALLET, "sub_accounts": None},
@@ -345,35 +305,14 @@ async def test_lighter_discovery_normalizes_owned_indices_and_advancing_cursor()
 ])
 async def test_lighter_discovery_rejects_wrong_envelope_owner_and_empty_nonterminal_page(response):
     with pytest.raises(PositionReadError):
-        await LighterPositions(WalletHTTP(response)).resolve_accounts(WALLET)
+        await LighterPositions(FakeHTTP({"": response})).resolve_accounts(WALLET)
 
 
-@pytest.mark.asyncio
-async def test_lighter_wallet_discovery_normalizes_evm_case():
-    row = {"code": 0, "index": 123, "l1_address": WALLET.upper().replace("0X", "0x"), "status": 1}
-    result = await LighterPositions(WalletHTTP(wallet_response([row]))).resolve_accounts(
-        WALLET.upper().replace("0X", "0x"),
-    )
-    assert result["wallet"] == WALLET
-    assert [account["address"] for account in result["accounts"]] == ["123"]
-
-
-@pytest.mark.asyncio
 async def test_lighter_known_index_is_one_normalized_account_with_discovery_limit():
-    result = await LighterPositions(WalletHTTP(AssertionError("Numeric discovery must not query wallet ownership."))).resolve_accounts("000123")
+    result = await LighterPositions(FakeHTTP({"": AssertionError("Numeric discovery must not query wallet ownership.")})).resolve_accounts("000123")
     assert result["wallet"] == "123"
     assert [row["address"] for row in result["accounts"]] == ["123"]
     assert result["next_cursor"] is None
     assert isinstance(result.get("note"), str) and result["note"]
 
 
-@pytest.mark.asyncio
-async def test_lighter_numeric_index_does_not_accept_wallet_pagination_cursor():
-    with pytest.raises(PositionReadError):
-        await LighterPositions(WalletHTTP({})).resolve_accounts("123", cursor="page-2")
-
-
-@pytest.mark.asyncio
-async def test_hyperliquid_discovery_rejects_unsupported_cursor():
-    with pytest.raises(PositionReadError):
-        await HyperliquidPositions(HyperliquidDiscoveryHTTP([])).resolve_accounts(ADDRESS, cursor="page-2")

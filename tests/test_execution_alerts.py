@@ -4,8 +4,6 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-import pytest
-
 from core.enums import Exchange, MarketType, QuoteCurrency
 from core.models import TopOfBook
 from core.symbols import SymbolRegistry
@@ -22,30 +20,13 @@ from scheduler.jobs import (
     UsdcUsdtQuoteCache,
     check_dislocations,
 )
+from fakes import FakeHTTP, FakeNotifier
 from scheduler.notify import Channel
 
 
-class RoutingHTTP:
-    def __init__(self, responses: dict[str, Any]) -> None:
-        self.responses = responses
-
-    def _response(self, url: str) -> Any:
-        for marker, response in self.responses.items():
-            if marker in url:
-                return response
-        raise AssertionError(f"unexpected request: {url}")
-
-    async def get_json(self, url: str, **_: Any) -> Any:
-        return self._response(url)
-
-    async def post_json(self, url: str, **_: Any) -> Any:
-        return self._response(url)
-
-
-@pytest.mark.asyncio
 async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
     binance = BinanceFuturesScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/bookTicker": {
                     "bidPrice": "100.1",
@@ -57,7 +38,7 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
         )
     )
     bybit = BybitPerpScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/tickers": {
                     "retCode": 0,
@@ -76,7 +57,7 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
         )
     )
     hyperliquid = HyperliquidScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/info": {
                     "levels": [
@@ -88,7 +69,7 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
         )
     )
     lighter = LighterScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/orderBookDetails": {
                     "order_book_details": [{"symbol": "BTC", "market_id": 1}],
@@ -102,7 +83,7 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
         )
     )
     extended = ExtendedScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/orderbook": {
                     "status": "OK",
@@ -115,7 +96,7 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
         )
     )
     rise = RiseScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/v1/markets": {
                     "data": {
@@ -138,7 +119,7 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
         )
     )
     bullet = BulletScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/depth": {
                     "bids": [["100.1", "2.1"]],
@@ -185,231 +166,117 @@ class FakeBookScraper:
         return self.book
 
 
-class AlertStorage:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = rows
+def bbo(exchange: Exchange, symbol: str, quote: QuoteCurrency, *levels: str) -> TopOfBook:
+    return TopOfBook(exchange, symbol, quote, datetime.now(timezone.utc), *map(Decimal, levels))
+
+
+class Spread:
+    """BTC funding 142% APR apart on Binance and Hyperliquid, checked as the scheduler does."""
+
+    def __init__(self) -> None:
+        self.now = datetime.now(timezone.utc)
+        self.settlement = self.now + timedelta(hours=1)
+        market = {"next_funding_at": self.settlement, "oi_notional": Decimal("5000000")}
+        self.rows = [
+            {"exchange": "binance", "symbol": "BTC/USDT", "rate": Decimal("0.0005"), "interval_hours": 8, **market},
+            {"exchange": "hyperliquid", "symbol": "BTC", "rate": Decimal("-0.0001"), "interval_hours": 1, **market},
+        ]
+        self.notifier = FakeNotifier()
+        self.state: dict[str, str] = {}
+        self.registry = SymbolRegistry.from_config(
+            {"assets": {"BTC": {"binance_perp": "BTC/USDT", "hyperliquid": "BTC"}}})
+        self.venues = {
+            "binance_perp": FakeBookScraper(Exchange.BINANCE, QuoteCurrency.USDT, bbo(
+                Exchange.BINANCE, "BTC/USDT", QuoteCurrency.USDT, "100", "2", "101", "3")),
+            "hyperliquid": FakeBookScraper(Exchange.HYPERLIQUID, QuoteCurrency.USDC, bbo(
+                Exchange.HYPERLIQUID, "BTC", QuoteCurrency.USDC, "99", "4", "99.5", "5")),
+        }
+        self.confirmation = DislocationConfirmation(timedelta(minutes=10))
 
     async def latest_current_funding_rows(self, since: datetime) -> list[dict[str, Any]]:
         return [row for row in self.rows if row["ts"] >= since]
 
-
-class AlertNotifier:
-    def __init__(self) -> None:
-        self.messages: list[str] = []
-        self.channels: list[Channel | None] = []
-
-    async def digest(self, text: str, channel: Channel | None = None) -> None:
-        self.messages.append(text)
-        self.channels.append(channel)
-
-
-class FixedFxCache:
-    def __init__(self, book: TopOfBook) -> None:
-        self.book = book
-
     async def get(self) -> tuple[TopOfBook, bool]:
-        return self.book, False
+        """The USDC/USDT quote."""
+        return bbo(Exchange.BINANCE, "USDC/USDT", QuoteCurrency.USDT, "1.001", "1000000", "1.002", "1000000"), False
+
+    def rates(self, *rates: str) -> None:
+        for row, rate in zip(self.rows, rates):
+            row["rate"] = Decimal(rate)
+
+    async def at(self, *minutes: int) -> None:
+        """One fresh snapshot of both rates, and a check, at each minute."""
+        for minute in minutes:
+            for row in self.rows:
+                row["ts"] = self.now + timedelta(minutes=minute)
+            await check_dislocations(
+                self, self.notifier, self.state, self.registry, 25, 1_000_000,  # type: ignore[arg-type]
+                self.venues, self, self.confirmation,  # type: ignore[arg-type]
+            )
+
+    @property
+    def books_read(self) -> list[int]:
+        return [venue.calls for venue in self.venues.values()]
 
 
-@pytest.mark.asyncio
 async def test_dislocation_requires_sustained_rates_before_fetching_books() -> None:
-    now = datetime.now(timezone.utc)
-    binance_book = TopOfBook(
-        Exchange.BINANCE,
-        "BTC/USDT",
-        QuoteCurrency.USDT,
-        now,
-        Decimal("100"),
-        Decimal("2"),
-        Decimal("101"),
-        Decimal("3"),
-    )
-    hyperliquid_book = TopOfBook(
-        Exchange.HYPERLIQUID,
-        "BTC",
-        QuoteCurrency.USDC,
-        now,
-        Decimal("99"),
-        Decimal("4"),
-        Decimal("99.5"),
-        Decimal("5"),
-    )
-    fx_book = TopOfBook(
-        Exchange.BINANCE,
-        "USDC/USDT",
-        QuoteCurrency.USDT,
-        now,
-        Decimal("1.001"),
-        Decimal("1000000"),
-        Decimal("1.002"),
-        Decimal("1000000"),
-    )
-    settlement = now + timedelta(hours=1)
-    rows = [
-        {
-            "exchange": "binance",
-            "symbol": "BTC/USDT",
-            "ts": now,
-            "rate": Decimal("0.0005"),
-            "interval_hours": 8,
-            "next_funding_at": settlement,
-            "oi_notional": Decimal("5000000"),
-        },
-        {
-            "exchange": "hyperliquid",
-            "symbol": "BTC",
-            "ts": now,
-            "rate": Decimal("-0.0001"),
-            "interval_hours": 1,
-            "next_funding_at": settlement,
-            "oi_notional": Decimal("5000000"),
-        },
-    ]
-    storage = AlertStorage(rows)
-    notifier = AlertNotifier()
-    state: dict[str, str] = {}
-    registry = SymbolRegistry.from_config(
-        {
-            "assets": {
-                "BTC": {
-                    "binance_perp": "BTC/USDT",
-                    "hyperliquid": "BTC",
-                }
-            }
-        }
-    )
-    binance = FakeBookScraper(
-        Exchange.BINANCE, QuoteCurrency.USDT, binance_book
-    )
-    hyperliquid = FakeBookScraper(
-        Exchange.HYPERLIQUID, QuoteCurrency.USDC, hyperliquid_book
-    )
-    scrapers = {
-        "binance_perp": binance,
-        "hyperliquid": hyperliquid,
-    }
-    confirmation = DislocationConfirmation(timedelta(minutes=10))
-
-    async def run_check() -> None:
-        await check_dislocations(
-            storage,
-            notifier,
-            state,
-            registry,
-            25,
-            1_000_000,
-            scrapers,  # type: ignore[arg-type]
-            FixedFxCache(fx_book),  # type: ignore[arg-type]
-            confirmation,
-        )
-
+    spread = Spread()
     # A one-snapshot spike does not alert or spend BBO requests.
-    await run_check()
-    await run_check()
-    assert notifier.messages == []
-    assert binance.calls == hyperliquid.calls == 0
+    await spread.at(0, 0)
+    assert spread.notifier.messages == [] and spread.books_read == [0, 0]
 
     # Dropping below the threshold resets the candidate.
-    for row in storage.rows:
-        row["ts"] = now + timedelta(minutes=5)
-    storage.rows[0]["rate"] = Decimal("0.00001")
-    storage.rows[1]["rate"] = Decimal("0.000001")
-    await run_check()
+    spread.rates("0.00001", "0.000001")
+    await spread.at(5)
 
     # A wide spread with different next settlements is not a candidate.
-    storage.rows[0]["rate"] = Decimal("0.0005")
-    storage.rows[1]["rate"] = Decimal("-0.0001")
-    storage.rows[1]["next_funding_at"] = settlement + timedelta(hours=1)
-    for row in storage.rows:
-        row["ts"] = now + timedelta(minutes=10)
-    await run_check()
-    assert notifier.messages == []
-    assert binance.calls == hyperliquid.calls == 0
+    spread.rates("0.0005", "-0.0001")
+    spread.rows[1]["next_funding_at"] = spread.settlement + timedelta(hours=1)
+    await spread.at(10)
+    assert spread.notifier.messages == [] and spread.books_read == [0, 0]
 
     # Three aligned fresh snapshots spanning ten minutes confirm the opportunity.
-    storage.rows[1]["next_funding_at"] = settlement
-    for minutes in (15, 20, 25):
-        for row in storage.rows:
-            row["ts"] = now + timedelta(minutes=minutes)
-        await run_check()
-
-    assert binance.calls == hyperliquid.calls == 1
-    assert len(notifier.messages) == 1
-    alert = notifier.messages[0]
+    spread.rows[1]["next_funding_at"] = spread.settlement
+    await spread.at(15, 20, 25)
+    assert spread.books_read == [1, 1]
+    [alert] = spread.notifier.messages
     assert "current funding spread 142.3% APR confirmed for 10m" in alert
-    assert f"settles {settlement:%d %b %H:%M UTC}" in alert
+    assert f"settles {spread.settlement:%d %b %H:%M UTC}" in alert
     assert "**SHORT**" in alert and "**LONG**" in alert
     assert "bid 100.000 × 2.000 | ask 101.000 × 3.000 USDT" in alert
     assert "bid 99.099 × 4.000 | ask 99.699 × 5.000 USDT" in alert
     assert "USDC/USDT 1.001000 / 1.002000" in alert
     assert "Gross entry edge: +30.1 bps" in alert
     assert "Fees and slippage beyond displayed size excluded" in alert
-    assert state == {"dislocation:BTC": "wide"}
+    assert spread.state == {"dislocation:BTC": "wide"}
 
-    for row in storage.rows:
-        row["ts"] = now + timedelta(minutes=30)
-    storage.rows[0]["rate"] = Decimal("0.00001")
-    storage.rows[1]["rate"] = Decimal("0.000001")
-    await run_check()
-    assert len(notifier.messages) == 2
-    assert "current funding spread narrowed" in notifier.messages[1]
-    assert notifier.channels == [Channel.FUNDING, Channel.FUNDING]
-    assert state == {"dislocation:BTC": "ok"}
+    spread.rates("0.00001", "0.000001")
+    await spread.at(30)
+    assert len(spread.notifier.messages) == 2
+    assert "current funding spread narrowed" in spread.notifier.messages[1]
+    assert spread.notifier.channels == [Channel.FUNDING, Channel.FUNDING]
+    assert spread.state == {"dislocation:BTC": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_spread_alerts_ignore_markets_below_the_open_interest_floor() -> None:
-    now = datetime.now(timezone.utc)
-    settlement = now + timedelta(hours=1)
-
-    def book(exchange: Exchange, symbol: str, quote: QuoteCurrency, bid: str, ask: str) -> TopOfBook:
-        return TopOfBook(exchange, symbol, quote, now, Decimal(bid), Decimal("1"), Decimal(ask), Decimal("1"))
-
-    rows = [
-        {"exchange": "binance", "symbol": "BTC/USDT", "ts": now, "rate": Decimal("0.0005"),
-         "interval_hours": 8, "next_funding_at": settlement, "oi_notional": Decimal("5000000")},
-        {"exchange": "hyperliquid", "symbol": "BTC", "ts": now, "rate": Decimal("-0.0001"),
-         "interval_hours": 1, "next_funding_at": settlement, "oi_notional": Decimal("400000")},
-    ]
-    notifier = AlertNotifier()
-    state: dict[str, str] = {}
-    registry = SymbolRegistry.from_config(
-        {"assets": {"BTC": {"binance_perp": "BTC/USDT", "hyperliquid": "BTC"}}}
-    )
-    binance = FakeBookScraper(Exchange.BINANCE, QuoteCurrency.USDT,
-                              book(Exchange.BINANCE, "BTC/USDT", QuoteCurrency.USDT, "100", "101"))
-    hyperliquid = FakeBookScraper(Exchange.HYPERLIQUID, QuoteCurrency.USDC,
-                                  book(Exchange.HYPERLIQUID, "BTC", QuoteCurrency.USDC, "99", "99.5"))
-    fx = FixedFxCache(book(Exchange.BINANCE, "USDC/USDT", QuoteCurrency.USDT, "1.001", "1.002"))
-    confirmation = DislocationConfirmation(timedelta(minutes=10))
-
-    async def snapshots(*minutes: int) -> None:
-        for offset in minutes:
-            for row in rows:
-                row["ts"] = now + timedelta(minutes=offset)
-            await check_dislocations(
-                AlertStorage(rows), notifier, state, registry, 25, 1_000_000,  # type: ignore[arg-type]
-                {"binance_perp": binance, "hyperliquid": hyperliquid},  # type: ignore[arg-type]
-                fx, confirmation,  # type: ignore[arg-type]
-            )
-
+    spread = Spread()
     # A sustained 142% APR spread against a $400k market never alerts or fetches books.
-    await snapshots(0, 5, 10, 15)
-    assert notifier.messages == []
-    assert binance.calls == hyperliquid.calls == 0
+    spread.rows[1]["oi_notional"] = Decimal("400000")
+    await spread.at(0, 5, 10, 15)
+    assert spread.notifier.messages == [] and spread.books_read == [0, 0]
 
     # The same spread confirms once both markets clear the floor...
-    rows[1]["oi_notional"] = Decimal("2000000")
-    await snapshots(40, 45, 50)
-    assert len(notifier.messages) == 1
-    assert "current funding spread 142.3% APR confirmed for 10m" in notifier.messages[0]
+    spread.rows[1]["oi_notional"] = Decimal("2000000")
+    await spread.at(40, 45, 50)
+    assert len(spread.notifier.messages) == 1
+    assert "current funding spread 142.3% APR confirmed for 10m" in spread.notifier.messages[0]
 
     # ...and ends, saying why, when one falls back below it.
-    rows[1]["oi_notional"] = Decimal("600000")
-    await snapshots(55)
-    assert len(notifier.messages) == 2
-    assert "open interest fell below $1M" in notifier.messages[1]
-    assert state == {"dislocation:BTC": "ok"}
+    spread.rows[1]["oi_notional"] = Decimal("600000")
+    await spread.at(55)
+    assert len(spread.notifier.messages) == 2
+    assert "open interest fell below $1M" in spread.notifier.messages[1]
+    assert spread.state == {"dislocation:BTC": "ok"}
 
 
 class FlakySpotScraper:
@@ -426,7 +293,6 @@ class FlakySpotScraper:
         return self.book
 
 
-@pytest.mark.asyncio
 async def test_fx_cache_uses_recent_quote_when_refresh_fails() -> None:
     now = datetime.now(timezone.utc)
     book = TopOfBook(

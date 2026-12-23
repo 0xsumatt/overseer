@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
-import asyncpg
 import pytest
 
 from scheduler.notify import Channel, DiscordNotifier, alert_group
@@ -35,7 +32,6 @@ def _notifier(group_seconds: float) -> tuple[DiscordNotifier, Webhook]:
     return notifier, webhook
 
 
-@pytest.mark.asyncio
 async def test_each_kind_of_post_goes_to_its_own_webhook_or_else_the_default() -> None:
     webhook = Webhook()
     notifier = DiscordNotifier("https://default", webhook, group_seconds=0,  # type: ignore[arg-type]
@@ -54,7 +50,7 @@ async def test_each_kind_of_post_goes_to_its_own_webhook_or_else_the_default() -
     notifier = DiscordNotifier(None, webhook, channels={Channel.LISTINGS: "https://listings"})  # type: ignore[arg-type]
     await notifier.digest("spread", Channel.FUNDING)
     await notifier.digest("listings", Channel.LISTINGS)
-    assert (webhook.urls, notifier.enabled) == (["https://listings"], True)
+    assert webhook.urls == ["https://listings"]
 
 
 def test_jobs_group_by_their_venue_or_else_their_kind() -> None:
@@ -71,7 +67,6 @@ def test_jobs_group_by_their_venue_or_else_their_kind() -> None:
     }
 
 
-@pytest.mark.asyncio
 async def test_a_venue_outage_is_held_then_posted_once_with_counts_and_errors() -> None:
     notifier, webhook = _notifier(group_seconds=90)
     for symbol in ("BTC", "ETH", "SOL", "XRP"):
@@ -93,7 +88,6 @@ async def test_a_venue_outage_is_held_then_posted_once_with_counts_and_errors() 
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_failure_that_recovers_before_its_post_is_never_posted() -> None:
     notifier, webhook = _notifier(group_seconds=0)
     job = "ohlcv:bulk:BTC:1m"
@@ -117,7 +111,6 @@ async def test_a_failure_that_recovers_before_its_post_is_never_posted() -> None
     ]
 
 
-@pytest.mark.asyncio
 async def test_heartbeats_held_while_the_database_is_down_are_written_later() -> None:
     class Pool:
         def __init__(self) -> None:
@@ -146,41 +139,25 @@ async def test_heartbeats_held_while_the_database_is_down_are_written_later() ->
     )]
 
 
-@pytest.mark.asyncio
-async def test_one_heartbeat_upsert_keeps_each_jobs_latest_outcome_and_last_success() -> None:
-    dsn = os.environ.get("TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("TEST_DATABASE_URL is required for the PostgreSQL heartbeat regression")
-    schema = f"job_runs_{uuid4().hex}"
-    connection = await asyncpg.connect(dsn)
-    try:
-        await connection.execute(f"CREATE SCHEMA {schema}")
-        await connection.execute(f"SET search_path TO {schema}")
-        migrations = Path(__file__).resolve().parents[1] / "migrations"
-        await connection.execute((migrations / "002_job_runs.sql").read_text())
-        storage = Storage(dsn)
-        storage._pool = connection  # type: ignore[assignment]
+async def test_one_heartbeat_upsert_keeps_each_jobs_latest_outcome_and_last_success(database, storage) -> None:
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    await database.execute((migrations / "002_job_runs.sql").read_text())
+    storage.record_job_run("ohlcv:bulk:BTC:1m", "ok", 5, 1, None, T0)
+    await storage.flush_job_runs()
+    # A success then a failure between flushes; another job never succeeds.
+    storage.record_job_run("ohlcv:bulk:BTC:1m", "ok", 6, 2, None, T0 + timedelta(minutes=1))
+    storage.record_job_run("ohlcv:bulk:BTC:1m", "fail", 0, 0, "HTTP 503", T0 + timedelta(minutes=2))
+    storage.record_job_run("funding:bulk:BTC", "fail", 0, 0, "HTTP 503", T0 + timedelta(minutes=2))
+    assert await storage.flush_job_runs() == 2
+    # A later failure alone keeps the last success.
+    storage.record_job_run("ohlcv:bulk:BTC:1m", "fail", 0, 0, "timeout", T0 + timedelta(minutes=3))
+    await storage.flush_job_runs()
 
-        storage.record_job_run("ohlcv:bulk:BTC:1m", "ok", 5, 1, None, T0)
-        await storage.flush_job_runs()
-        # A success then a failure between flushes; another job never succeeds.
-        storage.record_job_run("ohlcv:bulk:BTC:1m", "ok", 6, 2, None, T0 + timedelta(minutes=1))
-        storage.record_job_run("ohlcv:bulk:BTC:1m", "fail", 0, 0, "HTTP 503", T0 + timedelta(minutes=2))
-        storage.record_job_run("funding:bulk:BTC", "fail", 0, 0, "HTTP 503", T0 + timedelta(minutes=2))
-        assert await storage.flush_job_runs() == 2
-        # A later failure alone keeps the last success.
-        storage.record_job_run("ohlcv:bulk:BTC:1m", "fail", 0, 0, "timeout", T0 + timedelta(minutes=3))
-        await storage.flush_job_runs()
-
-        rows = await connection.fetch(
-            "SELECT job_id, last_status, last_run_at, last_success_at, last_error "
-            "FROM job_runs ORDER BY job_id"
-        )
-        assert [tuple(row) for row in rows] == [
-            ("funding:bulk:BTC", "fail", T0 + timedelta(minutes=2), None, "HTTP 503"),
-            ("ohlcv:bulk:BTC:1m", "fail", T0 + timedelta(minutes=3), T0 + timedelta(minutes=1), "timeout"),
-        ]
-    finally:
-        await connection.execute("RESET search_path")
-        await connection.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        await connection.close()
+    rows = await database.fetch(
+        "SELECT job_id, last_status, last_run_at, last_success_at, last_error "
+        "FROM job_runs ORDER BY job_id"
+    )
+    assert [tuple(row) for row in rows] == [
+        ("funding:bulk:BTC", "fail", T0 + timedelta(minutes=2), None, "HTTP 503"),
+        ("ohlcv:bulk:BTC:1m", "fail", T0 + timedelta(minutes=3), T0 + timedelta(minutes=1), "timeout"),
+    ]

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import json
 import re
 from uuid import UUID
@@ -60,7 +60,7 @@ def _date(value, now, nullable=False):
         _invalid()
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
+        if parsed.tzinfo is None:
             _invalid()
         parsed = parsed.astimezone(timezone.utc)
         if not datetime(2000, 1, 1, tzinfo=timezone.utc) <= parsed <= now + timedelta(minutes=5):
@@ -73,11 +73,8 @@ def _date(value, now, nullable=False):
 def _number(value, positive=False):
     if not isinstance(value, str) or len(value) > 96 or not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,3})?", value):
         _invalid()
-    try:
-        number = Decimal(value)
-        if not number.is_finite() or abs(number.as_tuple().exponent) > 60 or abs(number.adjusted()) > 60 or len(number.as_tuple().digits) > 80 or (positive and number <= 0):
-            _invalid()
-    except InvalidOperation:
+    number = Decimal(value)
+    if abs(number.as_tuple().exponent) > 60 or abs(number.adjusted()) > 60 or len(number.as_tuple().digits) > 80 or (positive and number <= 0):
         _invalid()
     return value
 
@@ -161,15 +158,13 @@ def _snapshot(value):
     if value is None:
         return None
     result = _object(value, {"positions", "balances", "equity", "notes"}, {"positions", "balances", "equity", "notes"})
-    rows = []
     identities = set()
-    for raw in _list(result["positions"], 1000):
-        row = _object(raw, {"symbol", "quantity", "quote_currency", "settlement_currency", "collateral_currencies", "mark_price", "entry_price", "unrealized_pnl", "scope", "pnl_currency"}, {"symbol", "quantity", "quote_currency", "settlement_currency", "collateral_currencies"})
+    for row in _list(result["positions"], 1000):
+        _object(row, {"symbol", "quantity", "quote_currency", "settlement_currency", "collateral_currencies", "mark_price", "entry_price", "unrealized_pnl", "scope", "pnl_currency"}, {"symbol", "quantity", "quote_currency", "settlement_currency", "collateral_currencies"})
         for key in ("symbol", "quote_currency", "settlement_currency"):
             _text(row[key])
-        for key in ("scope", "pnl_currency"):
-            if row.get(key) is not None:
-                _text(row[key])
+        if row.get("pnl_currency") is not None:
+            _text(row["pnl_currency"])
         _text(row.get("scope", "main"))
         identity = (row["symbol"], row.get("scope", "main"))
         if identity in identities:
@@ -181,8 +176,6 @@ def _snapshot(value):
                 _number(row[key])
         for currency in _list(row["collateral_currencies"], 32):
             _text(currency)
-        rows.append(row)
-    result["positions"] = rows
     for key in ("balances", "equity"):
         for amount in _list(result[key], 128):
             _object(amount, {"currency", "amount"}, {"currency", "amount"})
@@ -203,7 +196,7 @@ def no_store(response):
 
 @bp.errorhandler(PositionReadError)
 def invalid_request(error):
-    return jsonify(error=str(error)), 503 if isinstance(error, ReaderBusy) else 400
+    return jsonify(error=str(error)), 400
 
 
 @bp.errorhandler(413)
@@ -214,10 +207,8 @@ def oversized_request(_error):
 def _reader_call(method, *args):
     try:
         return getattr(current_app.extensions["position_reader"], method)(*args)
-    except ReaderBusy:
-        return jsonify(error="Position reader is busy. Try again shortly."), 503
     except PositionReadError as exc:
-        return jsonify(error=str(exc)), 502
+        return jsonify(error=str(exc)), 503 if isinstance(exc, ReaderBusy) else 502
     except Exception:
         return jsonify(error="Position data is unavailable. Try again shortly."), 502
 

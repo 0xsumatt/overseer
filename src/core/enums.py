@@ -29,8 +29,6 @@ class Side(StrEnum):
 class MarketType(StrEnum):
     SPOT = "spot"
     PERP = "perp"          # perpetual swap
-    FUTURE = "future"
-    OPTION = "option"
 
 
 class Timeframe(StrEnum):

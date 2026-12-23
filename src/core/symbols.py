@@ -87,8 +87,10 @@ class SymbolRegistry:
         if not isinstance(metadata_cfg, dict):
             errors.append("[asset_metadata] must contain asset tables")
         else:
-            allowed_families = {"crypto", "traditional"}
-            allowed_classes = {"crypto", "commodity", "index", "equity"}
+            allowed = {
+                "family": {"crypto", "traditional"},
+                "asset_class": {"crypto", "commodity", "index", "equity"},
+            }
             for asset, entry in metadata_cfg.items():
                 if asset not in by_asset:
                     errors.append(f"[asset_metadata.{asset}] has no matching [assets.{asset}]")
@@ -96,35 +98,11 @@ class SymbolRegistry:
                 if not isinstance(entry, dict):
                     errors.append(f"[asset_metadata.{asset}] must be a table")
                     continue
-                family = entry.get("family")
-                asset_class = entry.get("asset_class")
-                group = entry.get("group")
-                label = entry.get("label")
-                if family not in allowed_families:
-                    errors.append(
-                        f"[asset_metadata.{asset}] invalid family {family!r}"
-                    )
-                if asset_class not in allowed_classes:
-                    errors.append(
-                        f"[asset_metadata.{asset}] invalid asset_class {asset_class!r}"
-                    )
-                for name, value in (("group", group), ("label", label)):
-                    if not isinstance(value, str) or not value:
-                        errors.append(
-                            f"[asset_metadata.{asset}] invalid {name} {value!r}"
-                        )
-                if (
-                    family in allowed_families
-                    and asset_class in allowed_classes
-                    and isinstance(group, str) and group
-                    and isinstance(label, str) and label
-                ):
-                    metadata[asset] = AssetMetadata(
-                        family=family,
-                        asset_class=asset_class,
-                        group=group,
-                        label=label,
-                    )
+                fields = {name: entry.get(name) for name in ("family", "asset_class", "group", "label")}
+                for name, value in fields.items():
+                    if value not in allowed[name] if name in allowed else not (isinstance(value, str) and value):
+                        errors.append(f"[asset_metadata.{asset}] invalid {name} {value!r}")
+                metadata[asset] = AssetMetadata(**fields)     # an invalid one raises below
 
         deployers_cfg = data.get("hyperliquid_deployers", {})
         if not isinstance(deployers_cfg, dict):
@@ -153,10 +131,6 @@ class SymbolRegistry:
     def listings(self, asset: str) -> dict[str, str]:
         """venue -> native symbol for one asset."""
         return dict(self._by_asset.get(asset, {}))
-
-    def symbol(self, asset: str, venue: str) -> str | None:
-        """The venue-native symbol for an asset, or None if not listed there."""
-        return self._by_asset.get(asset, {}).get(venue)
 
     def asset_for(self, symbol: str) -> str | None:
         """Reverse: venue-native symbol -> asset id (None if unmapped)."""

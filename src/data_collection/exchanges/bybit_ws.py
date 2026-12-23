@@ -8,8 +8,7 @@ from typing import ClassVar
 
 from core.enums import Exchange, MarketType, Side
 from core.models import Trade
-from data_collection.base import Capability
-from data_collection.exchanges.bybit import to_canonical
+from data_collection.exchanges.binance import to_canonical
 from data_collection.streams import BaseExchangeStream
 from data_collection.ws import json_frame
 
@@ -17,9 +16,6 @@ from data_collection.ws import json_frame
 class BybitPerpTradesStream(BaseExchangeStream):
     exchange: ClassVar[Exchange] = Exchange.BYBIT
     ws_url: ClassVar[str] = "wss://stream.bybit.com/v5/public/linear"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "trades"
-
     keepalive_seconds: ClassVar[float | None] = 15.0
 
     def keepalive_frames(self) -> Sequence[bytes]:

@@ -11,8 +11,7 @@ from core.margin import (
     BulkRisk, MarginSchedule, MarginTier, Position, bulk_rate, liquidation_price, same_safety,
 )
 from core.margin_tables import BINANCE_BRACKETS
-from data_collection.execution import ExecutionDepth
-from web import create_app
+from fakes import FakeHTTP, depth_provider
 
 D = Decimal
 
@@ -199,27 +198,6 @@ def test_a_pair_with_an_isolated_only_market_posts_each_positions_own_capital():
 
 # ---- each venue's published rules, as parsed --------------------------------------
 
-class HTTP:
-    def __init__(self, responses):
-        self.responses = responses
-
-    async def get_json(self, url, **kwargs):
-        for marker, payload in self.responses.items():
-            if marker in url:
-                return payload
-        raise AssertionError(f"Unexpected public request: {url}")
-
-    async def post_json(self, url, **kwargs):
-        return self.responses[kwargs["json"]["type"]]
-
-
-def provider(responses):
-    http = HTTP(responses)
-    return ExecutionDepth({venue: http for venue in (
-        "binance_perp", "bybit_perp", "hyperliquid", "lighter", "extended", "rise", "bullet", "bulk",
-        "phoenix", "qfex")})
-
-
 PHOENIX_MARKETS = {"/v1/view/exchange/markets": [{
     "symbol": "BTC", "baseLotsDecimals": 4, "isolatedOnly": False, "riskFactors": {"maintenanceBps": 5000},
     "leverageTiers": [{"maxLeverage": D("1.0"), "maxSizeBaseLots": 7350673},
@@ -234,7 +212,6 @@ HYPERLIQUID_META = {"metaAndAssetCtxs": [{
 }, [{}, {}]]}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("venue, symbol, responses, notional, max_leverage, maintenance", [
     # Fractions are in 1/10,000ths of notional.
     ("lighter", "BTC", {"/orderBookDetails": {"order_book_details": [{
@@ -282,7 +259,7 @@ HYPERLIQUID_META = {"metaAndAssetCtxs": [{
 ])
 async def test_public_margin_rules_parse_into_leverage_caps_and_maintenance(
         venue, symbol, responses, notional, max_leverage, maintenance):
-    rules = await provider(responses).margin(venue, symbol)
+    rules = await depth_provider(FakeHTTP(responses)).margin(venue, symbol)
     safety = same_safety([Position(rules, True, D(notional) / 100, D(100))], D("0.1"))
     if max_leverage is None:
         assert safety is None
@@ -291,7 +268,6 @@ async def test_public_margin_rules_parse_into_leverage_caps_and_maintenance(
     assert close(safety.legs[0].maintenance, maintenance, "1e-6")
 
 
-@pytest.mark.asyncio
 async def test_bulk_rules_use_the_tickers_regime_aged_rates_and_negative_correlations():
     def cell(origin, end, p):
         return {"mmrO": origin, "mmrE": end, "p": p}
@@ -307,7 +283,7 @@ async def test_bulk_rules_use_the_tickers_regime_aged_rates_and_negative_correla
     }
 
     async def rate():
-        rules = await provider(responses).margin("bulk", "BTC-USD")
+        rules = await depth_provider(FakeHTTP(responses)).margin("bulk", "BTC-USD")
         return rules, same_safety([Position(rules, True, D(1_000), D(100))], D("0.1")).legs[0].maintenance_rate
 
     rules, current = await rate()
@@ -346,24 +322,17 @@ class MarginReader:
                     "bybit_perp": schedule("bybit_perp", MarginTier(None, D(100), D("0.005"))),
                     "bulk": bulk(base),
                 }[venue]
-        return {"books": books, "errors": {}, "margins": margins,
+        return {"books": books, "errors": {}, "margins": margins, "completed_at": now,
                 "margin_errors": {venue: "Public margin data is unavailable from this provider." for venue in self.missing},
                 "fx": {"rates": {"USD": "1"}, "ts": now.isoformat(), "source": "Controlled FX",
                        "source_url": "https://example.invalid/fx", "error": None}}
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("OVERSEER_MOCK", "1")
-    monkeypatch.setenv("FLASK_SECRET_KEY", "margin-test")
-    monkeypatch.delenv("OVERSEER_PROXY_HOPS", raising=False)
-    monkeypatch.delenv("OVERSEER_SECURE_COOKIES", raising=False)
+def client(app, monkeypatch):
     monkeypatch.setattr(execution_fees, "FEE_SCHEDULES", {
         "binance_perp": fee_schedule("Binance", "2"), "bybit_perp": fee_schedule("Bybit", "5"),
         "bulk": fee_schedule("BULK", "3")})
-    app = create_app()
-    app.config["TESTING"] = True
-    real_reader = app.extensions["execution_reader"]
     app.extensions["execution_reader"] = MarginReader()
     # Funding is flat, so holds cost only capital.
     store = app.extensions["read_storage"]
@@ -374,9 +343,7 @@ def client(monkeypatch):
     monkeypatch.setattr(store, "settled_funding_rates", lambda exchanges, symbols, since: [
         {"exchange": exchange, "symbol": symbol, "ts": now - timedelta(hours=1 + 8 * step), "rate": D(0), "interval_hours": 8}
         for exchange in exchanges for symbol in symbols for step in range(3)])
-    yield app.test_client()
-    real_reader.close()
-    app.extensions["position_reader"].close()
+    return app.test_client()
 
 
 def venues(payload):

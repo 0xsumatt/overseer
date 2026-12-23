@@ -1,5 +1,5 @@
 // Large trades page: trades and liquidations of every account at or above each
-// venue's threshold, and the accounts behind them. colorFor / labelFor /
+// venue's threshold, and the accounts behind them. venueCell / marketCell /
 // fixedFormatter / priceText come from venues.js.
 (() => {
 document.querySelectorAll('[data-large-scroll], [data-liq-scroll], [data-accounts-scroll]')
@@ -26,13 +26,18 @@ function party(p) {
     : `<span title="${title}">${text}</span>`;
 }
 
-const marketCell = row => (row.asset && row.asset !== row.symbol
-  ? `${escapeHtml(row.symbol)} <span class="text-faint">${escapeHtml(row.asset)}</span>`
-  : escapeHtml(row.symbol));
-
-const venueCell = row => `<span class="legend-swatch align-middle" data-shape="dot"
-    style="--swatch:${colorFor(row.venue)}"></span>
-  <span class="ml-2 align-middle text-body">${escapeHtml(row.venue_label || labelFor(row.venue))}</span>`;
+// One trade or liquidation, then the accounts named for it.
+const tradeRow = (t, ...parties) => `
+  <tr>
+    <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(t.time)}">${Fmt.time(t.time)}</td>
+    <td class="whitespace-nowrap">${venueCell(t.venue)}</td>
+    <td class="whitespace-nowrap text-body">${marketCell(t)}</td>
+    <td class="${['buy', 'long'].includes(t.side) ? 'text-long' : 'text-short'}">${escapeHtml(t.side)}</td>
+    <td class="num text-body">${Fmt.usdCompact(t.notional)}</td>
+    <td class="num text-dim">${fixedFormatter([t.amount])(t.amount)}</td>
+    <td class="num text-dim">${priceText(t.price)}</td>
+    ${parties.map(p => `<td class="whitespace-nowrap">${party(p)}</td>`).join('')}
+  </tr>`;
 
 // ---- skew: each side's share of the window's notional ----------------------
 // From the API's `sides`, the whole window rather than the rows listed. Names
@@ -55,26 +60,13 @@ function renderSkew(id, [long, short], [longName, shortName], scope) {
 }
 
 // ---- large trades: any account, at or above the venue's threshold ----------
-const largeRow = t => `
-  <tr>
-    <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(t.time)}">${Fmt.time(t.time)}</td>
-    <td class="whitespace-nowrap">${venueCell(t)}</td>
-    <td class="whitespace-nowrap text-body">${marketCell(t)}</td>
-    <td class="${t.side === 'buy' ? 'text-long' : 'text-short'}">${escapeHtml(t.side)}</td>
-    <td class="num text-body">${Fmt.usdCompact(t.notional)}</td>
-    <td class="num text-dim">${fixedFormatter([t.amount])(t.amount)}</td>
-    <td class="num text-dim">${priceText(t.price)}</td>
-    <td class="whitespace-nowrap">${party(t.buyer)}</td>
-    <td class="whitespace-nowrap">${party(t.seller)}</td>
-  </tr>`;
-
 async function loadLarge({ refresh = null } = {}) {
   try {
     const data = await Overseer.requestJSON('/api/large-trades?hours=24&limit=100', { refresh });
     document.getElementById('large-scope').textContent =
       `Last ${data.hours}h · newest ${data.trades.length === data.limit ? data.limit : 'first'}`;
     document.getElementById('large-body').innerHTML = data.trades.length
-      ? data.trades.map(largeRow).join('')
+      ? data.trades.map(t => tradeRow(t, t.buyer, t.seller)).join('')
       : `<tr><td colspan="9" class="empty-cell">No large trades in the last ${data.hours}h.
            Trades of at least each venue's threshold appear here as they happen.</td></tr>`;
     renderSkew('large-skew', [data.sides.buy, data.sides.sell], ['large buys', 'large sells'],
@@ -87,18 +79,6 @@ async function loadLarge({ refresh = null } = {}) {
 Overseer.poll(loadLarge, 60);
 
 // ---- large liquidations: every venue that publishes them -------------------
-const liquidationRow = l => `
-  <tr>
-    <td class="whitespace-nowrap tabular-nums text-faint" title="${Fmt.dateTime(l.time)}">${Fmt.time(l.time)}</td>
-    <td class="whitespace-nowrap">${venueCell(l)}</td>
-    <td class="whitespace-nowrap text-body">${marketCell(l)}</td>
-    <td class="${l.side === 'long' ? 'text-long' : 'text-short'}">${escapeHtml(l.side)}</td>
-    <td class="num text-body">${Fmt.usdCompact(l.notional)}</td>
-    <td class="num text-dim">${fixedFormatter([l.amount])(l.amount)}</td>
-    <td class="num text-dim">${priceText(l.price)}</td>
-    <td class="whitespace-nowrap">${party(l.account)}</td>
-  </tr>`;
-
 let liquidationRequest = 0;
 async function loadLiquidations({ refresh = null } = {}) {
   const request = ++liquidationRequest;
@@ -108,7 +88,7 @@ async function loadLiquidations({ refresh = null } = {}) {
       `/api/liquidations?${new URLSearchParams({ hours: 24, min_usd: minUsd, limit: 100 })}`, { refresh });
     if (request !== liquidationRequest) return;
     document.getElementById('liq-body').innerHTML = data.liquidations.length
-      ? data.liquidations.map(liquidationRow).join('')
+      ? data.liquidations.map(l => tradeRow(l, l.account)).join('')
       : `<tr><td colspan="8" class="empty-cell">No liquidations of at least ${Fmt.usdCompact(data.min_usd)}
            in the last ${data.hours}h. Choose a smaller minimum size.</td></tr>`;
     renderSkew('liq-skew', [data.sides.long, data.sides.short], ['longs liquidated', 'shorts liquidated'],
@@ -118,11 +98,7 @@ async function loadLiquidations({ refresh = null } = {}) {
     if (request === liquidationRequest) pageState.error('Large liquidations', loadLiquidations, 'liquidations');
   }
 }
-filters.restoreSelect(document.getElementById('liq-min'));
-document.getElementById('liq-min').addEventListener('change', event => {
-  filters.set('liq-min', event.target.value);
-  loadLiquidations();
-});
+filters.bindSelect(document.getElementById('liq-min'), loadLiquidations);
 Overseer.poll(loadLiquidations, 60);
 
 // ---- top accounts: ranked by large-trade volume, tracked or not ------------
@@ -134,9 +110,7 @@ function accountRow(a) {
     <tr>
       <td class="num text-faint">${a.rank}</td>
       <td class="whitespace-nowrap">${party(a)}</td>
-      <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
-            style="--swatch:${colorFor(a.exchange)}"></span>
-        <span class="ml-2 align-middle text-body">${escapeHtml(labelFor(a.exchange))}</span></td>
+      <td class="whitespace-nowrap">${venueCell(a.exchange)}</td>
       <td class="num text-body">${Fmt.usdCompact(a.notional)}</td>
       <td class="num text-dim">${Fmt.number(a.trades, 0)}</td>
       <td class="num ${net > 0 ? 'text-long' : net < 0 ? 'text-short' : 'text-dim'}">${Fmt.usdCompact(net, { sign: true })}</td>
@@ -165,10 +139,6 @@ async function loadAccounts({ refresh = null } = {}) {
     if (request === accountsRequest) pageState.error('Top accounts', loadAccounts, 'accounts');
   }
 }
-filters.restoreSelect(document.getElementById('accounts-hours'));
-document.getElementById('accounts-hours').addEventListener('change', event => {
-  filters.set('accounts-hours', event.target.value);
-  loadAccounts();
-});
+filters.bindSelect(document.getElementById('accounts-hours'), loadAccounts);
 Overseer.poll(loadAccounts, 600);
 })();

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -17,14 +16,14 @@ from core.models import (
     WalletFill,
 )
 from data_collection.http import HttpClient
+from data_collection.ratelimit import RateLimiter
 
 
 class Capability(StrEnum):
     OHLCV = "ohlcv"
-    FUNDING = "funding"    
-    LIQUIDITY = "liquidity"  
-    VENUE_VOLUME = "venue_volume"  
-    TRADES = "trades"
+    FUNDING = "funding"
+    LIQUIDITY = "liquidity"
+    VENUE_VOLUME = "venue_volume"
     BBO = "bbo"
     MARKETS = "markets"
 
@@ -32,38 +31,31 @@ class Capability(StrEnum):
 class UnsupportedCapability(NotImplementedError):
     def __init__(self, exchange: Exchange, method: str) -> None:
         super().__init__(f"{exchange} does not support {method} over REST")
-        self.exchange = exchange
-        self.method = method
 
 
-class BaseExchangeScraper(ABC):
+class BaseExchangeScraper:
     exchange: ClassVar[Exchange]
     base_url: ClassVar[str]
-    market_type: ClassVar[MarketType]         
-    capabilities: ClassVar[frozenset[Capability]] = frozenset()
+    market_type: ClassVar[MarketType]
+    # What the adapter reads over REST: everything, unless it says otherwise.
+    capabilities: ClassVar[frozenset[Capability]] = frozenset(Capability)
     quote_currency: ClassVar[QuoteCurrency]
+    # Requests a minute, and how many may go at once.
+    rate_limit: ClassVar[tuple[int, int]]
     # How long after a settlement the venue's funding history is final; the
     # hourly funding job waits this long past the hour (QFEX: 5 minutes).
     SETTLED_AFTER: ClassVar[timedelta] = timedelta(0)
 
     def __init__(self, http: HttpClient | None = None) -> None:
-   
-
         self.http = http if http is not None else self._build_http()
 
-    @abstractmethod
     def _build_http(self) -> HttpClient:
-        """Construct the venue's rate-limited HttpClient."""
-
-
-
-    @abstractmethod
-    def to_symbol(self, native: str) -> str:
-        """Native venue symbol -> canonical symbol (e.g. 'BTCUSDT' -> 'BTC/USDT')."""
-
-    @abstractmethod
-    def to_native(self, symbol: str) -> str:
-        """Canonical symbol -> native venue symbol for building requests."""
+        """The venue's own rate-limited HttpClient."""
+        per_minute, burst = self.rate_limit
+        return HttpClient(
+            limiter=RateLimiter.per_minute(per_minute, burst=burst),
+            default_headers={"User-Agent": "overseer/0.1"},
+        )
 
     @classmethod
     def market_type_for(cls, symbol: str) -> MarketType:
@@ -73,8 +65,6 @@ class BaseExchangeScraper(ABC):
         Fixed per adapter by default; venues that mix markets through one
         endpoint (Hyperliquid) override to derive it."""
         return cls.market_type
-
-    
 
     async def fetch_ohlcv(
         self, symbol: str, interval: Timeframe, since: datetime
@@ -95,7 +85,7 @@ class BaseExchangeScraper(ABC):
         raise UnsupportedCapability(self.exchange, "fetch_liquidity")
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
-        """Current best bid/ask. Called on demand for alerting, never polled."""
+        """Current best bid/ask, for the orderbook jobs and for alerts."""
         raise UnsupportedCapability(self.exchange, "fetch_bbo")
 
     async def fetch_markets(self) -> Sequence[Listing]:
@@ -125,7 +115,6 @@ class BaseExchangeScraper(ABC):
         own history limits, so a long outage can still leave a gap."""
         raise UnsupportedCapability(self.exchange, "fetch_wallet_fills")
 
-
     async def aclose(self) -> None:
         await self.http.aclose()
 
@@ -135,13 +124,48 @@ class BaseExchangeScraper(ABC):
     async def __aexit__(self, *exc) -> None:
         await self.aclose()
 
+    # -- records in the venue's name, from its raw numbers --------------------------
+
+    def _bar(self, symbol: str, interval: Timeframe, ts: datetime,
+             open_, high, low, close, volume) -> OHLCV:
+        return OHLCV(
+            self.exchange, self.market_type_for(symbol), symbol, interval, ts,
+            self._dec(open_), self._dec(high), self._dec(low), self._dec(close), self._dec(volume),
+        )
+
+    def _funding(self, symbol: str, ts: datetime, rate, hours: int) -> FundingRate:
+        return FundingRate(self.exchange, symbol, ts, self._dec(rate), hours)
+
+    def _top_of_book(self, symbol: str, bids: Sequence, asks: Sequence,
+                     ts: datetime | None = None) -> TopOfBook:
+        """The best of each side's (price, size) levels, given in any order."""
+        if not bids or not asks:
+            raise RuntimeError(f"{self.exchange} returned an empty book for {symbol}")
+        bid = max((self._dec(price), self._dec(size)) for price, size in bids)
+        ask = min((self._dec(price), self._dec(size)) for price, size in asks)
+        return TopOfBook(self.exchange, symbol, self.quote_currency,
+                         ts or datetime.now(timezone.utc), *bid, *ask)
+
+    def _snapshot(self, symbol: str, ts: datetime, *, open_interest, volume, mark,
+                  index: Decimal | None, rate, hours: int | None,
+                  next_funding: datetime | None = None, premium=None) -> LiquiditySnapshot:
+        """`rate` and `premium` may be missing (None or empty)."""
+        def optional(value) -> Decimal | None:
+            return self._dec(value) if value not in (None, "") else None
+
+        return LiquiditySnapshot(
+            self.exchange, symbol, ts,
+            open_interest=self._dec(open_interest), volume_24h=self._dec(volume),
+            mark_price=self._dec(mark), index_price=index,
+            current_funding_rate=optional(rate), funding_interval_hours=hours,
+            next_funding_at=next_funding, funding_premium=optional(premium),
+        )
+
     # -- shared normalization helpers ---------------------------------------------
 
     @staticmethod
     def _to_ms(dt: datetime) -> int:
         """tz-aware datetime -> epoch milliseconds (what both venues expect)."""
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
         return int(dt.timestamp() * 1000)
 
     @staticmethod
@@ -150,7 +174,12 @@ class BaseExchangeScraper(ABC):
         return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
 
     @staticmethod
-    def _dec(value: str | int | float) -> Decimal:
+    def _from_epoch(ts: int | float) -> datetime:
+        """epoch seconds or milliseconds, whichever its size says -> UTC datetime."""
+        return datetime.fromtimestamp(ts / 1000 if ts > 1e11 else ts, tz=timezone.utc)
+
+    @staticmethod
+    def _dec(value: str | int | float | Decimal) -> Decimal:
         """Parse a venue number to Decimal. Always go via str so float noise
         ('0.1' + '0.2' style) never enters price/size data."""
         return Decimal(str(value))
@@ -160,7 +189,5 @@ class BaseExchangeScraper(ABC):
         """Bars from `since` through the current one, plus one for clock skew,
         at most `cap`: asking for a venue's maximum on every poll downloads
         hundreds of bars to keep two."""
-        if since.tzinfo is None:
-            since = since.replace(tzinfo=timezone.utc)
         elapsed = (datetime.now(timezone.utc) - since).total_seconds()
         return max(1, min(cap, int(elapsed // interval.seconds) + 2))

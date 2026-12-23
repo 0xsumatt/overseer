@@ -2,12 +2,12 @@
 (() => {
   'use strict';
 
-  class RequestError extends Error {
-    constructor(message, status = null) {
-      super(message);
-      this.name = 'RequestError';
-      this.status = status;
-    }
+  // An element with optional text (never read as markup) and class.
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (text !== undefined && text !== null) element.textContent = String(text);
+    if (className) element.className = className;
+    return element;
   }
 
   // `refresh` says how new an answer must be. By default the browser's own copy
@@ -17,6 +17,8 @@
   // 'database' skips that cache too: [retry], the feed age and the live fills.
   const FETCH_CACHE = { server: 'no-cache', database: 'reload' };
 
+  // Rejects when the answer is late, a failure or not JSON. Pages say which
+  // data is missing, so no caller reads why.
   async function requestJSON(url, { timeoutMs = 12_000, refresh = null } = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -28,22 +30,8 @@
         headers,
         signal: controller.signal,
       });
-      if (!response.ok) {
-        throw new RequestError('The server could not complete this request.', response.status);
-      }
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new RequestError('The server returned an unexpected response.', response.status);
-      }
+      if (!response.ok) throw new Error(`${url} answered ${response.status}`);
       return await response.json();
-    } catch (error) {
-      if (error.name === 'AbortError') {
-        throw new RequestError('The request timed out.');
-      }
-      if (error instanceof RequestError) throw error;
-      throw new RequestError(navigator.onLine
-        ? 'The server could not be reached.'
-        : 'This device is offline.');
     } finally {
       clearTimeout(timeout);
     }
@@ -52,55 +40,42 @@
   // One slot per page (rendered by the page_status() macro under the header).
   // Loading and empty are neutral; only failures are tinted, and only
   // failures offer a retry: retrying cannot conjure data that does not exist.
-  const PAGE_STATE_TONE = { loading: 'info', empty: 'info', error: 'error' };
-
-  function pageState(root = document.getElementById('page-status')) {
+  function pageState() {
+    const root = document.getElementById('page-status');
+    const message = root.querySelector('[data-status-message]');
+    const retry = root.querySelector('[data-status-retry]');
+    const cursor = node('span', null, 'cursor');
+    cursor.setAttribute('aria-hidden', 'true');
     const successes = new Map();
     const failures = new Map();
     const empties = new Map();
-    const message = root?.querySelector('[data-status-message]');
-    const retry = root?.querySelector('[data-status-retry]');
-    const cursor = document.createElement('span');
-    cursor.className = 'cursor';
-    cursor.setAttribute('aria-hidden', 'true');
-
-    function hide() {
-      if (!root) return;
-      root.classList.add('hidden');
-      retry.onclick = null;
-    }
 
     function show(kind, text, retryAction = null) {
-      if (!root || !message || !retry) return;
       root.className = 'notice mb-4';
-      root.dataset.tone = PAGE_STATE_TONE[kind];
+      root.dataset.tone = kind === 'error' ? 'error' : 'info';
       root.dataset.state = kind;
       root.setAttribute('role', kind === 'error' ? 'alert' : 'status');
       message.textContent = text;
       if (kind === 'loading') message.append(cursor);
-      const canRetry = kind === 'error' && Boolean(retryAction);
-      retry.classList.toggle('hidden', !canRetry);
-      retry.onclick = canRetry ? () => {
+      retry.classList.toggle('hidden', !retryAction);
+      retry.disabled = false;
+      retry.onclick = () => {
         retry.disabled = true;
         retryAction({ refresh: 'database' });
-      } : null;
-      retry.disabled = false;
+      };
     }
 
+    // The latest failure, else the latest gap, else nothing.
     function renderState() {
       const failure = [...failures.values()].at(-1);
-      if (failure) {
-        show('error', failure.text, failure.retryAction);
-        return;
-      }
       const empty = [...empties.values()].at(-1);
-      if (empty) show('empty', empty.text);
-      else hide();
+      if (failure) show('error', failure.text, failure.retryAction);
+      else if (empty) show('empty', empty);
+      else root.classList.add('hidden');
     }
 
     return {
-      get hasLoaded() { return successes.has('page'); },
-      loading(text = 'Loading latest data') {
+      loading(text) {
         if (!successes.has('page') && !failures.size) show('loading', text);
       },
       ready(key = 'page') {
@@ -114,7 +89,7 @@
       empty(text, key = 'page') {
         successes.set(key, new Date());
         failures.delete(key);
-        empties.set(key, { text });
+        empties.set(key, text);
         renderState();
       },
       error(resource, retryAction, key = 'page') {
@@ -131,28 +106,22 @@
     };
   }
 
-  const screenPollers = new Set();
+  const pollers = new Set();
 
-  // A countdown reads like an age: "48s", "4m 05s".
-  const formatCheckDelay = milliseconds => Fmt.age(Math.ceil(Math.max(0, milliseconds) / 1000));
-
+  // The status bar's countdown to the next refresh of what is on screen.
   function renderScreenCheck() {
-    const indicators = [...document.querySelectorAll('[data-freshness]')];
-    if (!indicators.length) return;
-    const pollers = [...screenPollers];
-    const checking = pollers.some(poller => poller.checking);
-    const nextAt = pollers.reduce(
-      (soonest, poller) => Math.min(soonest, poller.nextAt ?? Infinity),
-      Infinity,
-    );
+    const indicator = document.querySelector('[data-freshness]');
+    if (!indicator) return;
+    const listed = [...pollers].filter(poller => poller.listed);
+    const nextAt = Math.min(...listed.map(poller => poller.nextAt ?? Infinity));
 
     let checkLabel;
     let checkTitle;
-    if (checking) {
+    if (listed.some(poller => poller.checking)) {
       checkLabel = 'Screen refreshing';
       checkTitle = 'Screen refresh in progress';
     } else if (Number.isFinite(nextAt)) {
-      const delay = formatCheckDelay(nextAt - Date.now());
+      const delay = Fmt.age(Math.ceil((nextAt - Date.now()) / 1000));
       checkLabel = `Screen refresh in ${delay}`;
       checkTitle = `Next screen refresh in ${delay}`;
     } else {
@@ -160,87 +129,61 @@
       checkTitle = 'This screen refreshes on load or when its controls change';
     }
 
-    for (const indicator of indicators) {
-      const healthTitle = indicator.dataset.healthTitle || 'Data freshness is being checked';
-      indicator.querySelector('[data-freshness-check]').textContent = checkLabel;
-      const ageLabel = indicator.querySelector('[data-freshness-label]').textContent;
-      const stateLabel = indicator.querySelector('[data-freshness-state]').textContent;
-      const description = `Market feed: ${ageLabel}. ${stateLabel}. ${healthTitle}. ${checkTitle}. `
-        + 'This measures the newest bar across all markets, not every displayed series.';
-      indicator.title = description;
-      indicator.setAttribute('aria-label', description);
-    }
+    indicator.querySelector('[data-freshness-check]').textContent = checkLabel;
+    const ageLabel = indicator.querySelector('[data-freshness-label]').textContent;
+    const stateLabel = indicator.querySelector('[data-freshness-state]').textContent;
+    const description = `Market feed: ${ageLabel}. ${stateLabel}. ${indicator.dataset.healthTitle}. ${checkTitle}. `
+      + 'This measures the newest bar across all markets, not every displayed series.';
+    indicator.title = description;
+    indicator.setAttribute('aria-label', description);
   }
 
   // Runs `callback` now and every `seconds`, telling it how far to reach
-  // (requestJSON's `refresh`).
-  function poll(callback, seconds, { refresh = 'server' } = {}) {
-    if (typeof callback !== 'function' || !Number.isFinite(seconds) || seconds <= 0) {
-      throw new TypeError('poll requires a callback and a positive interval in seconds');
-    }
-    const poller = {
-      checking: false,
-      nextAt: null,
-      timer: null,
-      cancelled: false,
-      due: false,
-      resume: null,
-    };
-    screenPollers.add(poller);
+  // (requestJSON's `refresh`). A run that falls due while the page is hidden
+  // waits until it shows. The status bar counts down to the next run unless
+  // `listed` is false. Returns a function that brings the next run forward.
+  function poll(callback, seconds, { refresh = 'server', listed = true } = {}) {
+    const poller = { listed, checking: false, nextAt: null, due: false, resume };
+    let timer = null;
+    pollers.add(poller);
 
     async function run() {
-      clearTimeout(poller.timer);
-      poller.timer = null;
-      if (poller.cancelled) return;
-      if (document.hidden) {
-        poller.checking = false;
-        poller.nextAt = null;
-        poller.due = true;
-        renderScreenCheck();
-        return;
-      }
-
-      poller.checking = true;
+      clearTimeout(timer);
       poller.nextAt = null;
-      poller.due = false;
+      poller.due = document.hidden;
+      poller.checking = !poller.due;
       renderScreenCheck();
+      if (poller.due) return;
       try {
         await callback({ refresh });
       } catch (error) {
         console.error('Scheduled screen check failed', error);
-      } finally {
-        if (poller.cancelled) return;
-        poller.checking = false;
-        poller.nextAt = Date.now() + seconds * 1000;
-        renderScreenCheck();
-        poller.timer = setTimeout(() => void run(), seconds * 1000);
       }
+      poller.checking = false;
+      poller.nextAt = Date.now() + seconds * 1000;
+      renderScreenCheck();
+      timer = setTimeout(run, seconds * 1000);
     }
 
-    poller.resume = () => {
-      if (document.hidden || poller.cancelled || poller.checking) return;
-      if (!poller.due && (poller.nextAt === null || poller.nextAt > Date.now())) return;
-      void run();
-    };
+    function resume() {
+      if (document.hidden || poller.checking) return;
+      if (poller.due || (poller.nextAt !== null && poller.nextAt <= Date.now())) void run();
+    }
 
     void run();
     return () => {
-      poller.cancelled = true;
-      clearTimeout(poller.timer);
-      screenPollers.delete(poller);
-      renderScreenCheck();
+      poller.due = true;
+      resume();
     };
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
-    for (const poller of screenPollers) poller.resume();
+    for (const poller of pollers) poller.resume();
   });
 
+  // A page's saved filters, all strings. The later methods go through `this`,
+  // so funding.js can put the address bar in front of get and set.
   function filterState(page) {
-    if (typeof page !== 'string' || !page) {
-      throw new TypeError('filterState requires a page name');
-    }
     const storageKey = `overseer.filters.${page}`;
     const values = Object.create(null);
     try {
@@ -254,43 +197,41 @@
       console.warn(`Could not restore ${page} filters`, error);
     }
 
-    function get(name) {
-      return typeof values[name] === 'string' ? values[name] : null;
-    }
-
-    function set(name, value) {
-      if (value == null) delete values[name];
-      else values[name] = String(value);
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(values));
-      } catch (error) {
-        console.warn(`Could not save ${page} filters`, error);
-      }
-    }
-
-    function getList(name) {
-      try {
-        const list = JSON.parse(get(name) || '[]');
-        return Array.isArray(list) ? list.filter(value => typeof value === 'string') : [];
-      } catch (error) {
-        return [];
-      }
-    }
-
-    function setList(name, valuesToSave) {
-      set(name, JSON.stringify([...valuesToSave]));
-    }
-
-    function restoreSelect(select, name = select.id) {
-      const saved = get(name);
-      if (saved === null || ![...select.options].some(option => option.value === saved)) {
-        return false;
-      }
-      select.value = saved;
-      return true;
-    }
-
-    return Object.freeze({ get, set, getList, setList, restoreSelect });
+    return Object.freeze({
+      get: name => values[name] ?? null,
+      set(name, value) {
+        if (value == null) delete values[name];
+        else values[name] = String(value);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(values));
+        } catch (error) {
+          console.warn(`Could not save ${page} filters`, error);
+        }
+      },
+      getList(name) {
+        try {
+          const list = JSON.parse(this.get(name) || '[]');
+          return Array.isArray(list) ? list.filter(value => typeof value === 'string') : [];
+        } catch (error) {
+          return [];
+        }
+      },
+      setList(name, list) {
+        this.set(name, JSON.stringify([...list]));
+      },
+      restoreSelect(select, name = select.id) {
+        const saved = this.get(name);
+        if ([...select.options].some(option => option.value === saved)) select.value = saved;
+      },
+      // Restores a select, then saves each change to it and calls onChange.
+      bindSelect(select, onChange, name = select.id) {
+        this.restoreSelect(select, name);
+        select.addEventListener('change', () => {
+          this.set(name, select.value);
+          onChange();
+        });
+      },
+    });
   }
 
   // ---- go-to prompt arguments (command.js) ---------------------------------
@@ -298,24 +239,16 @@
   // naming a venue (its key or label in any case: rise, RISEx) becomes that
   // venue's identity key (VENUE_LABELS); any other word is an asset,
   // upper-cased. Each page decides what the two mean for it.
-  const squash = text => String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
-  let venueNames = null;
-  function venueFor(word) {
-    if (!venueNames) {
-      venueNames = new Map();
-      for (const [key, label] of Object.entries(VENUE_LABELS)) {
-        for (const name of [key, label, label.replace(/^hip3:/, '')]) venueNames.set(squash(name), key);
-      }
-    }
-    return venueNames.get(squash(word)) || null;
-  }
+  const squash = text => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const venueNames = new Map(Object.entries(VENUE_LABELS).flatMap(([key, label]) =>
+    [key, label, label.replace(/^hip3:/, '')].map(name => [squash(name), key])));
 
   function parseArgs(text) {
     const assets = [];
     const venues = [];
-    for (const word of String(text).split(/\s+/)) {
+    for (const word of text.split(/\s+/)) {
       if (!squash(word)) continue;
-      const venue = venueFor(word);
+      const venue = venueNames.get(squash(word));
       const [list, value] = venue ? [venues, venue] : [assets, word.toUpperCase()];
       if (!list.includes(value)) list.push(value);
     }
@@ -332,19 +265,13 @@
     if (text === null) return null;
     url.searchParams.delete('args');
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
-    let notice = null;
+    const notice = node('div', null, 'notice mb-4');
+    notice.dataset.tone = 'warning';
+    notice.setAttribute('role', 'status');
     return Object.freeze({
       ...parseArgs(text),
       skip(sentence) {
-        if (!notice) {
-          notice = document.createElement('div');
-          notice.className = 'notice mb-4';
-          notice.dataset.tone = 'warning';
-          notice.setAttribute('role', 'status');
-          const status = document.getElementById('page-status');
-          if (status) status.before(notice);
-          else document.querySelector('main')?.prepend(notice);
-        }
+        if (!notice.isConnected) document.getElementById('page-status').before(notice);
         notice.textContent = notice.textContent ? `${notice.textContent} ${sentence}` : sentence;
       },
     });
@@ -355,7 +282,6 @@
   // in half with no sign there is more. Follows scrolling, resizing and
   // re-rendered content.
   function scrollFade(box) {
-    if (!box) return () => {};
     const update = () => {
       const more = box.scrollTop + box.clientHeight < box.scrollHeight - 2;
       box.dataset.more = String(more);
@@ -373,7 +299,6 @@
   // summary line ("BTC · buy · 24h"); call the returned function whenever a
   // filter changes.
   function filtersFold(details, describe) {
-    if (!details) return () => {};
     const summary = details.querySelector(':scope > summary');
     const body = details.querySelector(':scope > .filters-body');
     const selection = details.querySelector('[data-filters-selection]');
@@ -396,9 +321,7 @@
       if (!desktop.matches) openOnPhone = details.open;
     });
     desktop.addEventListener('change', sync);
-    const update = () => {
-      if (selection) selection.textContent = describe();
-    };
+    const update = () => { selection.textContent = describe(); };
     sync();
     update();
     return update;
@@ -409,174 +332,104 @@
   const FRESHNESS_TONE = {
     checking: ['bg-faint', 'text-dim', 'border-line-soft'],
     fresh: ['bg-gain', 'text-gain', 'border-line-soft'],
-    delayed: ['bg-phosphor', 'text-phosphor', 'border-phosphor/40'],
+    delayed: ['bg-warn', 'text-warn', 'border-warn/40'],
     stale: ['bg-loss', 'text-loss', 'border-loss/40'],
     error: ['bg-loss', 'text-loss', 'border-loss/40'],
   };
-  const ALL_DOT_TONES = Object.values(FRESHNESS_TONE).map(v => v[0]);
-  const ALL_TEXT_TONES = Object.values(FRESHNESS_TONE).map(v => v[1]);
-  const ALL_BORDER_TONES = Object.values(FRESHNESS_TONE).map(v => v[2]);
 
+  // Pages with a status bar of their own have no feed indicator to run.
   function startFreshness() {
-    const indicators = [...document.querySelectorAll('[data-freshness]')];
+    const indicator = document.querySelector('[data-freshness]');
+    if (!indicator) return;
     const banner = document.getElementById('stale-banner');
-    if (!indicators.length) return;
+    const toned = [
+      indicator.querySelector('[data-freshness-dot]'),
+      indicator.querySelector('[data-freshness-status]'),
+      indicator,
+    ];
 
-    let sample = null;
-    let sampleClock = 0;
+    let sample = null;   // the last answer: the bar's time, its age and when that was
     let checkFailed = false;
     let emptyData = false;
-    let freshnessTimer = null;
-    let nextFreshnessAt = null;
-    let freshnessDue = false;
-    let refreshing = false;
-
-    function ageNow() {
-      return sample == null ? null : sample.age + (performance.now() - sampleClock) / 1000;
-    }
-
-    // A problem tints the status bar itself, so the frame never grows a
-    // second strip; #stale-banner is a visually hidden live region that
-    // announces the same message to screen readers.
-    function setBanner(kind, text) {
-      const alert = !text ? null : kind === 'error' || kind === 'stale' ? 'error' : 'warning';
-      for (const indicator of indicators) {
-        if (alert) indicator.dataset.alert = alert;
-        else delete indicator.dataset.alert;
-      }
-      if (!banner) return;
-      banner.setAttribute('role', alert === 'error' ? 'alert' : 'status');
-      const message = text || '';
-      if (banner.textContent !== message) banner.textContent = message;
-    }
 
     function render() {
-      const age = ageNow();
+      const age = sample && sample.age + (performance.now() - sample.at) / 1000;
+      const bar = sample && Fmt.dateTime(sample.lastTs);
       let state = 'checking';
       let title = 'Data freshness is being checked';
+      let problem = '';
 
       if (!navigator.onLine) {
         state = 'error';
         title = 'This device is offline';
-        setBanner('error', 'Freshness unavailable — this device is offline.');
+        problem = 'Freshness unavailable — this device is offline.';
+      } else if (sample && checkFailed) {
+        state = 'error';
+        title = `Freshness check failed; last confirmed bar: ${bar}`;
+        problem = `Freshness check failed — newest confirmed bar: ${bar}.`;
       } else if (sample) {
-        state = checkFailed ? 'error' : age <= 120 ? 'fresh' : age <= 300 ? 'delayed' : 'stale';
-        const timestamp = Fmt.dateTime(sample.lastTs);
-        const description = checkFailed ? 'Freshness check failed; last confirmed'
-          : state === 'fresh' ? 'Fresh data; newest'
-          : state === 'delayed' ? 'Data delayed; newest'
-          : 'Stale data; newest';
-        title = `${description} bar: ${timestamp}`;
-        if (checkFailed) {
-          setBanner('error', `Freshness check failed — newest confirmed bar: ${timestamp}.`);
-        } else if (age > 300) {
-          setBanner('stale', `Data stale — newest bar: ${timestamp} (${Fmt.age(age)} old).`);
-        } else {
-          setBanner(null, null);
-        }
+        state = age <= 120 ? 'fresh' : age <= 300 ? 'delayed' : 'stale';
+        const description = { fresh: 'Fresh data', delayed: 'Data delayed', stale: 'Stale data' }[state];
+        title = `${description}; newest bar: ${bar}`;
+        if (state === 'stale') problem = `Data stale — newest bar: ${bar} (${Fmt.age(age)} old).`;
       } else if (checkFailed) {
         state = 'error';
         title = 'Freshness check failed';
-        setBanner('error', 'Freshness unavailable — the newest bar could not be checked.');
+        problem = 'Freshness unavailable — the newest bar could not be checked.';
       } else if (emptyData) {
         state = 'delayed';
         title = 'No market-data bars have been ingested';
-        setBanner('delayed', 'No data yet — ingest has not written a bar.');
+        problem = 'No data yet — ingest has not written a bar.';
       }
-      const ageLabel = age === null
+
+      // A problem tints the status bar itself, so the frame never grows a
+      // second strip; #stale-banner is a visually hidden live region that
+      // announces the same message to screen readers.
+      const urgent = problem && state !== 'delayed';
+      if (problem) indicator.dataset.alert = urgent ? 'error' : 'warning';
+      else delete indicator.dataset.alert;
+      banner.setAttribute('role', urgent ? 'alert' : 'status');
+      if (banner.textContent !== problem) banner.textContent = problem;
+
+      indicator.dataset.state = state;
+      indicator.dataset.healthTitle = title;
+      indicator.querySelector('[data-freshness-label]').textContent = age === null
         ? emptyData && state !== 'error' ? 'No data yet' : 'Age unknown'
         : `${Fmt.age(age)} old`;
-      const stateLabel = state === 'error'
+      indicator.querySelector('[data-freshness-state]').textContent = state === 'error'
         ? navigator.onLine ? 'Check failed' : 'Offline'
         : emptyData ? 'No bars'
         : { checking: 'Checking', fresh: 'Fresh', delayed: 'Delayed', stale: 'Stale' }[state];
-      for (const indicator of indicators) {
-        const dot = indicator.querySelector('[data-freshness-dot]');
-        const status = indicator.querySelector('[data-freshness-status]');
-        const tone = FRESHNESS_TONE[state];
-        indicator.classList.remove(...ALL_BORDER_TONES);
-        indicator.classList.add(tone[2]);
-        indicator.dataset.state = state;
-        indicator.dataset.healthTitle = title;
-        indicator.querySelector('[data-freshness-label]').textContent = ageLabel;
-        indicator.querySelector('[data-freshness-state]').textContent = stateLabel;
-        dot.classList.remove(...ALL_DOT_TONES);
-        dot.classList.add(tone[0]);
-        status.classList.remove(...ALL_TEXT_TONES);
-        status.classList.add(tone[1]);
-      }
+      toned.forEach((element, part) => {
+        element.classList.remove(...Object.values(FRESHNESS_TONE).map(tone => tone[part]));
+        element.classList.add(FRESHNESS_TONE[state][part]);
+      });
       renderScreenCheck();
     }
 
-    async function refresh() {
-      if (!navigator.onLine) {
-        checkFailed = true;
-        render();
-        return;
-      }
+    async function check({ refresh }) {
       try {
-        const result = await requestJSON(
-          '/api/freshness',
-          { timeoutMs: 8_000, refresh: 'database' },
-        );
+        if (!navigator.onLine) throw new Error('This device is offline');
+        const result = await requestJSON('/api/freshness', { timeoutMs: 8_000, refresh });
+        emptyData = result.age_seconds === null;
+        sample = emptyData ? null
+          : { age: result.age_seconds, at: performance.now(), lastTs: result.last_ts };
         checkFailed = false;
-        if (result.age_seconds == null) {
-          sample = null;
-          emptyData = true;
-          sampleClock = performance.now();
-          render();
-          return;
-        }
-        emptyData = false;
-        sample = { age: result.age_seconds, lastTs: result.last_ts };
-        sampleClock = performance.now();
-        render();
       } catch (error) {
         checkFailed = true;
-        render();
       }
-    }
-
-    async function runRefresh() {
-      clearTimeout(freshnessTimer);
-      freshnessTimer = null;
-      if (refreshing) return;
-      if (document.hidden) {
-        freshnessDue = true;
-        nextFreshnessAt = null;
-        return;
-      }
-
-      refreshing = true;
-      freshnessDue = false;
-      nextFreshnessAt = null;
-      try {
-        await refresh();
-      } finally {
-        refreshing = false;
-        nextFreshnessAt = Date.now() + 60_000;
-        freshnessTimer = setTimeout(() => void runRefresh(), 60_000);
-      }
-    }
-
-    function resumeFreshness() {
-      if (document.hidden || refreshing) return;
-      if (!freshnessDue && (nextFreshnessAt === null || nextFreshnessAt > Date.now())) return;
-      void runRefresh();
+      render();
     }
 
     render();
-    void runRefresh();
+    const checkSoon = poll(check, 60, { refresh: 'database', listed: false });
     setInterval(render, 1_000);
-    document.addEventListener('visibilitychange', resumeFreshness);
-    window.addEventListener('online', () => {
-      freshnessDue = true;
-      resumeFreshness();
-    });
+    window.addEventListener('online', checkSoon);
     window.addEventListener('offline', render);
   }
 
   window.Overseer = Object.freeze({
+    node,
     requestJSON,
     pageState,
     poll,

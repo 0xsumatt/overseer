@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from itertools import combinations
@@ -12,7 +13,7 @@ from core.enums import Exchange, MarketType, QuoteCurrency
 from core.execution_fees import execution_listings
 from core.execution_history import history_samples
 from core.funding_units import resting_rates
-from core.models import OrderBookSnapshot, TopOfBook, VenueTvl, WalletAccount, WalletPosition
+from core.models import OrderBookSnapshot, TopOfBook, VenueTvl, VenueVolume, WalletAccount, WalletPosition
 from core.symbols import VENUE_NAMES, SymbolRegistry
 from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
@@ -38,62 +39,7 @@ class JobOutcome:
     ran_at: datetime
 
 
-# -- scrape functions (return an outcome; never raise into the scheduler) -----
-
-async def scrape_ohlcv(
-    scraper: BaseExchangeScraper, storage: Storage, target: ScrapeTarget
-) -> JobOutcome:
-    ran_at = datetime.now(timezone.utc)
-    try:
-        market_type = scraper.market_type_for(target.symbol)
-        latest = await storage.latest_ohlcv_ts(
-            scraper.exchange, market_type, target.symbol, target.interval
-        )
-        since = latest or (ran_at - timedelta(days=target.backfill_days))
-        records = await scraper.fetch_ohlcv(target.symbol, target.interval, since)
-        new_rows = await storage.write_ohlcv(records)
-    except Exception as exc:
-        log.exception("scrape failed: %s", target.job_id)
-        return JobOutcome(target.job_id, "fail", 0, 0, repr(exc), ran_at)
-    return JobOutcome(target.job_id, "ok", len(records), new_rows, None, ran_at)
-
-
-async def scrape_orderbook(
-    scraper: BaseExchangeScraper, storage: Storage, target: OrderBookTarget
-) -> JobOutcome:
-    ran_at = datetime.now(timezone.utc)
-    try:
-        book = await scraper.fetch_bbo(target.symbol)
-        snapshot = OrderBookSnapshot(
-            exchange=book.exchange,
-            market_type=scraper.market_type_for(target.symbol),
-            symbol=book.symbol,
-            quote_currency=book.quote_currency,
-            ts=book.ts,
-            bid_price=book.bid_price,
-            bid_size=book.bid_size,
-            ask_price=book.ask_price,
-            ask_size=book.ask_size,
-        )
-        new_rows = await storage.write_orderbook_snapshots([snapshot])
-    except Exception as exc:
-        log.exception("orderbook scrape failed: %s", target.job_id)
-        return JobOutcome(target.job_id, "fail", 0, 0, repr(exc), ran_at)
-    return JobOutcome(target.job_id, "ok", 1, new_rows, None, ran_at)
-
-
 # -- monitoring: heartbeat + edge-triggered alerts ----------------------------
-
-def _handle_transition(
-    outcome: JobOutcome, state: dict[str, str], notifier: DiscordNotifier
-) -> None:
-    prev = state.get(outcome.job_id)
-    state[outcome.job_id] = outcome.status
-    if outcome.status == "fail" and prev != "fail":
-        notifier.failure(outcome.job_id, outcome.error)
-    elif outcome.status == "ok" and prev == "fail":
-        notifier.recovery(outcome.job_id, outcome.fetched, outcome.new_rows)
-
 
 def _record_and_alert(
     outcome: JobOutcome, storage: Storage, notifier: DiscordNotifier, state: dict[str, str]
@@ -104,61 +50,74 @@ def _record_and_alert(
         outcome.job_id, outcome.status, outcome.fetched,
         outcome.new_rows, outcome.error, outcome.ran_at,
     )
-    _handle_transition(outcome, state, notifier)
-    if outcome.status == "ok":
-        log.debug("%s  fetched=%d new=%d", outcome.job_id, outcome.fetched, outcome.new_rows)
+    prev = state.get(outcome.job_id)
+    state[outcome.job_id] = outcome.status
+    if outcome.status == "fail" and prev != "fail":
+        notifier.failure(outcome.job_id, outcome.error)
+    elif outcome.status == "ok" and prev == "fail":
+        notifier.recovery(outcome.job_id, outcome.fetched, outcome.new_rows)
 
 
-# -- registered jobs (thin wrappers; explicit so no function is passed as a job arg)
+# -- polls: read one target, store it, return (fetched, new rows) --------------
 
-async def run_ohlcv(scraper, storage, notifier, state, target: ScrapeTarget) -> None:
-    outcome = await scrape_ohlcv(scraper, storage, target)
-    _record_and_alert(outcome, storage, notifier, state)
+async def scrape_ohlcv(
+    scraper: BaseExchangeScraper, storage: Storage, target: ScrapeTarget
+) -> tuple[int, int]:
+    latest = await storage.latest_ohlcv_ts(
+        scraper.exchange, scraper.market_type_for(target.symbol), target.symbol, target.interval
+    )
+    since = latest or (datetime.now(timezone.utc) - timedelta(days=target.backfill_days))
+    records = await scraper.fetch_ohlcv(target.symbol, target.interval, since)
+    return len(records), await storage.write_ohlcv(records)
 
 
-async def run_orderbook(
-    scraper, storage, notifier, state, target: OrderBookTarget
-) -> None:
-    outcome = await scrape_orderbook(scraper, storage, target)
-    _record_and_alert(outcome, storage, notifier, state)
+async def scrape_orderbook(
+    scraper: BaseExchangeScraper, storage: Storage, target: OrderBookTarget
+) -> tuple[int, int]:
+    book = await scraper.fetch_bbo(target.symbol)
+    snapshot = OrderBookSnapshot(**asdict(book), market_type=scraper.market_type_for(target.symbol))
+    return 1, await storage.write_orderbook_snapshots([snapshot])
 
 
 async def scrape_funding(
     scraper: BaseExchangeScraper, storage: Storage, target: FundingTarget
-) -> JobOutcome:
-    ran_at = datetime.now(timezone.utc)
-    try:
-        latest = await storage.latest_funding_ts(scraper.exchange, target.symbol)
-        since = latest or (ran_at - timedelta(days=target.backfill_days))
-        records = await scraper.fetch_funding(target.symbol, since)
-        new_rows = await storage.write_funding(records)
-    except Exception as exc:
-        log.exception("funding scrape failed: %s", target.job_id)
-        return JobOutcome(target.job_id, "fail", 0, 0, repr(exc), ran_at)
-    return JobOutcome(target.job_id, "ok", len(records), new_rows, None, ran_at)
+) -> tuple[int, int]:
+    latest = await storage.latest_funding_ts(scraper.exchange, target.symbol)
+    since = latest or (datetime.now(timezone.utc) - timedelta(days=target.backfill_days))
+    records = await scraper.fetch_funding(target.symbol, since)
+    return len(records), await storage.write_funding(records)
 
 
 async def scrape_liquidity(
     scraper: BaseExchangeScraper, storage: Storage, target: LiquidityTarget
-) -> JobOutcome:
+) -> tuple[int, int]:
+    records = await scraper.fetch_liquidity(target.symbols)
+    return len(records), await storage.write_liquidity(records)
+
+
+async def run_poll(poll, scraper, storage, notifier, state, target) -> None:
+    """One poll as a scheduled job; it never raises into the scheduler."""
     ran_at = datetime.now(timezone.utc)
     try:
-        records = await scraper.fetch_liquidity(list(target.symbols))
-        new_rows = await storage.write_liquidity(records)
+        fetched, new_rows = await poll(scraper, storage, target)
+        outcome = JobOutcome(target.job_id, "ok", fetched, new_rows, None, ran_at)
     except Exception as exc:
-        log.exception("liquidity scrape failed: %s", target.job_id)
-        return JobOutcome(target.job_id, "fail", 0, 0, repr(exc), ran_at)
-    return JobOutcome(target.job_id, "ok", len(records), new_rows, None, ran_at)
-
-
-async def run_funding(scraper, storage, notifier, state, target: FundingTarget) -> None:
-    outcome = await scrape_funding(scraper, storage, target)
+        log.exception("scrape failed: %s", target.job_id)
+        outcome = JobOutcome(target.job_id, "fail", 0, 0, repr(exc), ran_at)
     _record_and_alert(outcome, storage, notifier, state)
 
 
-async def run_liquidity(scraper, storage, notifier, state, target: LiquidityTarget) -> None:
-    outcome = await scrape_liquidity(scraper, storage, target)
-    _record_and_alert(outcome, storage, notifier, state)
+# -- sweeps: one job over many venues or accounts ------------------------------
+
+def _sweep_outcome(
+    job_id: str, got: Collection, fetched: int, new_rows: int, errors: Collection[str], ran_at: datetime
+) -> JobOutcome:
+    """A sweep fails only when it `got` nothing: some venues beat none. What
+    failed is a note on the health page; _alert_venue_errors does the alerting."""
+    detail = "; ".join(errors)
+    if errors and not got:
+        return JobOutcome(job_id, "fail", 0, 0, detail, ran_at)
+    return JobOutcome(job_id, "ok", fetched, new_rows, f"partial: {detail}" if errors else None, ran_at)
 
 
 def _alert_venue_errors(
@@ -188,33 +147,23 @@ async def scrape_venue_volume(
     """Daily venue-wide volume sweep — ONE job, sequential across venues (each
     call rides its venue's own limiter, so it can't collide with the polling
     herd), legs merged per exchange (binance spot+perp venues -> one row)."""
-    from core.models import VenueVolume
-
     ran_at = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     legs: dict = {}          # exchange -> {"spot": x|None, "perp": y|None}
     errors: dict[str, str] = {}     # venue-id -> error, for per-venue alerting
-    fetched = 0
-    for venue, scraper in sorted(scrapers.items()):
-        if Capability.VENUE_VOLUME not in scraper.capabilities:
-            continue
+    venues = [v for v in sorted(scrapers) if Capability.VENUE_VOLUME in scrapers[v].capabilities]
+    for venue in venues:
         try:
-            vol = await scraper.fetch_venue_volume()
-            fetched += 1
+            volume = await scrapers[venue].fetch_venue_volume()
         except Exception as exc:
             errors[venue] = repr(exc)
             continue
-        agg = legs.setdefault(scraper.exchange, {"spot": None, "perp": None})
-        for side in ("spot", "perp"):
-            v = vol.get(side)
-            if v is not None:
-                agg[side] = (agg[side] or 0) + v
+        agg = legs.setdefault(scrapers[venue].exchange, {"spot": None, "perp": None})
+        for side, value in volume.items():
+            if value is not None:
+                agg[side] = (agg[side] or 0) + value
+    _alert_venue_errors("venue_volume", venues, errors, notifier, state)
 
-    _alert_venue_errors(
-        "venue_volume",
-        [v for v, s in scrapers.items() if Capability.VENUE_VOLUME in s.capabilities],
-        errors, notifier, state,
-    )
-
+    fetched = len(venues) - len(errors)
     records = [
         VenueVolume(
             exchange=ex, ts=ran_at,
@@ -224,17 +173,11 @@ async def scrape_venue_volume(
         for ex, v in legs.items()
     ]
     try:
-        new_rows = await storage.write_venue_volume(records) if records else 0
+        new_rows = await storage.write_venue_volume(records)
     except Exception as exc:
         return JobOutcome("venue_volume:daily", "fail", fetched, 0, repr(exc), ran_at)
-    if errors and not records:
-        return JobOutcome("venue_volume:daily", "fail", fetched, 0,
-                          "; ".join(f"{v}: {e}" for v, e in errors.items()), ran_at)
-    # partial failures record as ok-with-error-note: some venues > no venues.
-    # The per-venue alert above is what actually notifies; this note is just
-    # the job_runs/health-page detail.
-    err = ("partial: " + "; ".join(f"{v}: {e}" for v, e in errors.items())) if errors else None
-    return JobOutcome("venue_volume:daily", "ok", fetched, new_rows, err, ran_at)
+    return _sweep_outcome("venue_volume:daily", records, fetched, new_rows,
+                          [f"{venue}: {error}" for venue, error in errors.items()], ran_at)
 
 
 async def run_venue_volume(scrapers: dict, storage, notifier, state) -> None:
@@ -265,14 +208,11 @@ async def scrape_tvl(
     if records:
         _alert_venue_errors("tvl", [e.value for e in exchanges], errors, notifier, state)
     try:
-        new_rows = await storage.write_venue_tvl(records) if records else 0
+        new_rows = await storage.write_venue_tvl(records)
     except Exception as exc:
         return JobOutcome("tvl:defillama", "fail", len(records), 0, repr(exc), ran_at)
-    detail = "; ".join(f"{venue}: {error}" for venue, error in errors.items())
-    if errors and not records:
-        return JobOutcome("tvl:defillama", "fail", 0, 0, detail, ran_at)
-    return JobOutcome("tvl:defillama", "ok", len(records), new_rows,
-                      f"partial: {detail}" if detail else None, ran_at)
+    return _sweep_outcome("tvl:defillama", records, len(records), new_rows,
+                          [f"{venue}: {error}" for venue, error in errors.items()], ran_at)
 
 
 async def check_tvl_drops(
@@ -348,10 +288,7 @@ async def resolve_lighter_accounts(scraper, storage: Storage) -> JobOutcome:
     except Exception as exc:
         log.exception("lighter account lookup failed")
         return JobOutcome(job_id, "fail", len(resolved), 0, repr(exc), ran_at)
-    if errors and not resolved:
-        return JobOutcome(job_id, "fail", 0, 0, "; ".join(errors[:3]), ran_at)
-    return JobOutcome(job_id, "ok", len(pending), len(resolved),
-                      f"partial: {'; '.join(errors[:3])}" if errors else None, ran_at)
+    return _sweep_outcome(job_id, resolved, len(pending), len(resolved), errors[:3], ran_at)
 
 
 async def run_lighter_accounts(scraper, storage, notifier, state) -> None:
@@ -388,16 +325,13 @@ async def snapshot_positions(
         positions.extend(held)
         equity = sum((e.amount for e in snapshot.equity), Decimal(0)) if snapshot.equity else None
         accounts.append(WalletAccount(exchange, wallet, ran_at, equity, len(held)))
-    if errors and not accounts:
-        return JobOutcome(job_id, "fail", 0, 0, "; ".join(errors[:3]), ran_at)
     try:
         new_rows = await storage.write_wallet_positions(positions)
         await storage.write_wallet_accounts(accounts)
     except Exception as exc:
         log.exception("position snapshot write failed: %s", job_id)
         return JobOutcome(job_id, "fail", len(accounts), 0, repr(exc), ran_at)
-    return JobOutcome(job_id, "ok", len(accounts), new_rows,
-                      f"partial: {'; '.join(errors[:3])}" if errors else None, ran_at)
+    return _sweep_outcome(job_id, accounts, len(accounts), new_rows, errors[:3], ran_at)
 
 
 async def run_positions(venue, exchange, reader, wallets, storage, notifier, state) -> None:
@@ -450,11 +384,7 @@ def _fmt_px(value: Decimal) -> str:
 
 
 def _fmt_size(value: Decimal) -> str:
-    if value >= 1000:
-        return f"{value:,.0f}"
-    if value >= 1:
-        return f"{value:,.3f}"
-    return f"{value:.6f}"
+    return f"{value:,.0f}" if value >= 1000 else _fmt_px(value)
 
 
 def _fmt_usd(value: float) -> str:
@@ -477,34 +407,24 @@ class FundingLeg:
     oi_notional: float
 
 
-@dataclass(frozen=True)
+@dataclass
 class _PendingDislocation:
     pair: tuple[str, str, str, str, datetime | None, datetime | None]
     first_seen: datetime
     last_seen: datetime
-    observations: int
+    observations: int = 1
 
 
 class DislocationConfirmation:
     """Require a spread to survive distinct fresh snapshots before alerting."""
 
-    def __init__(
-        self,
-        confirm_for: timedelta,
-        *,
-        min_observations: int = 3,
-    ) -> None:
+    MIN_OBSERVATIONS = 3
+
+    def __init__(self, confirm_for: timedelta) -> None:
         if confirm_for <= timedelta(0):
             raise ValueError("spread confirmation duration must be positive")
-        if min_observations < 2:
-            raise ValueError("spread confirmation needs at least two observations")
         self.confirm_for = confirm_for
-        self.min_observations = min_observations
         self._pending: dict[str, _PendingDislocation] = {}
-
-    @property
-    def minutes(self) -> float:
-        return self.confirm_for.total_seconds() / 60
 
     def observe(self, asset: str, hi: FundingLeg, lo: FundingLeg) -> bool:
         pair = (
@@ -518,33 +438,22 @@ class DislocationConfirmation:
         observed_at = min(hi.ts, lo.ts)
         pending = self._pending.get(asset)
         if pending is None or pending.pair != pair:
-            self._pending[asset] = _PendingDislocation(
-                pair, observed_at, observed_at, 1
-            )
+            self._pending[asset] = _PendingDislocation(pair, observed_at, observed_at)
             return False
         if observed_at <= pending.last_seen:
             return False
-        pending = _PendingDislocation(
-            pair,
-            pending.first_seen,
-            observed_at,
-            pending.observations + 1,
-        )
-        self._pending[asset] = pending
-        confirmed = (
-            pending.observations >= self.min_observations
-            and observed_at - pending.first_seen >= self.confirm_for
-        )
-        if confirmed:
-            self._pending.pop(asset, None)
-        return confirmed
-
-    def reset(self, asset: str) -> None:
-        self._pending.pop(asset, None)
+        pending.last_seen = observed_at
+        pending.observations += 1
+        if (pending.observations < self.MIN_OBSERVATIONS
+                or observed_at - pending.first_seen < self.confirm_for):
+            return False
+        del self._pending[asset]
+        return True
 
     def retain(self, assets: set[str]) -> None:
+        """Forget every other asset: its spread closed, so it starts again."""
         for asset in self._pending.keys() - assets:
-            self._pending.pop(asset, None)
+            del self._pending[asset]
 
 
 class UsdcUsdtQuoteCache:
@@ -621,9 +530,8 @@ async def _safe_bbo(
         log.warning("BBO fetch failed for %s %s", leg.exchange, leg.symbol, exc_info=True)
         return None
 
-async def _safe_fx(
-    cache: UsdcUsdtQuoteCache,
-) -> tuple[TopOfBook | None, bool]:
+
+async def _safe_fx(cache: UsdcUsdtQuoteCache) -> tuple[TopOfBook | None, bool]:
     try:
         return await cache.get()
     except Exception:
@@ -631,18 +539,13 @@ async def _safe_fx(
         return None, False
 
 
-def _usdt_prices(
-    book: TopOfBook, fx: TopOfBook | None
-) -> tuple[Decimal, Decimal, str] | None:
+def _usdt_prices(book: TopOfBook, fx: TopOfBook | None) -> tuple[Decimal, Decimal] | None:
+    """Bid and ask in USDT, or None without a rate to convert them at."""
     if book.quote_currency is QuoteCurrency.USDT:
-        return book.bid_price, book.ask_price, QuoteCurrency.USDT.value
+        return book.bid_price, book.ask_price
     if fx is None:
         return None
-    return (
-        book.bid_price * fx.bid_price,
-        book.ask_price * fx.ask_price,
-        QuoteCurrency.USDT.value,
-    )
+    return book.bid_price * fx.bid_price, book.ask_price * fx.ask_price
 
 
 def _book_line(
@@ -651,15 +554,12 @@ def _book_line(
     book: TopOfBook | None,
     fx: TopOfBook | None,
 ) -> str:
-    link = trade_link(leg.exchange, leg.symbol)
-    header = f"**{side}** {link} {leg.apr:+.1f}% APR"
+    header = f"**{side}** {trade_link(leg.exchange, leg.symbol)} {leg.apr:+.1f}% APR"
     if book is None:
         return header + "\nbook unavailable"
     converted = _usdt_prices(book, fx)
-    if converted is None:
-        bid, ask, quote = book.bid_price, book.ask_price, book.quote_currency.value
-    else:
-        bid, ask, quote = converted
+    bid, ask = converted or (book.bid_price, book.ask_price)
+    quote = QuoteCurrency.USDT if converted else book.quote_currency
     return (
         f"{header}\n"
         f"bid {_fmt_px(bid)} × {_fmt_size(book.bid_size)} | "
@@ -673,24 +573,14 @@ async def _execution_details(
     scrapers: dict[str, BaseExchangeScraper],
     fx_cache: UsdcUsdtQuoteCache,
 ) -> str:
-    hi_task = asyncio.create_task(_safe_bbo(hi, scrapers))
-    lo_task = asyncio.create_task(_safe_bbo(lo, scrapers))
     needs_fx = any(
-        (
-            scraper := scrapers.get(leg.venue or "")
-        ) is not None and getattr(
-            scraper, "quote_currency", None
-        ) is QuoteCurrency.USDC
+        getattr(scrapers.get(leg.venue or ""), "quote_currency", None) is QuoteCurrency.USDC
         for leg in (hi, lo)
     )
-    if needs_fx:
-        hi_book, lo_book, fx_result = await asyncio.gather(
-            hi_task, lo_task, asyncio.create_task(_safe_fx(fx_cache))
-        )
-        fx, fx_cached = fx_result
-    else:
-        hi_book, lo_book = await asyncio.gather(hi_task, lo_task)
-        fx, fx_cached = None, False
+    hi_book, lo_book, *rate = await asyncio.gather(
+        _safe_bbo(hi, scrapers), _safe_bbo(lo, scrapers), *([_safe_fx(fx_cache)] if needs_fx else [])
+    )
+    fx, fx_cached = rate[0] if rate else (None, False)
 
     lines = [
         _book_line("SHORT", hi, hi_book, fx),
@@ -705,11 +595,9 @@ async def _execution_details(
         )
     if hi_usdt is not None and lo_usdt is not None:
         short_bid, long_ask = hi_usdt[0], lo_usdt[1]
-        mid = (short_bid + long_ask) / 2
-        if mid > 0:
-            edge_bps = (short_bid - long_ask) / mid * Decimal(10_000)
-            label = "entry edge" if edge_bps >= 0 else "entry cost"
-            lines.append(f"Gross {label}: {edge_bps:+.1f} bps")
+        edge_bps = (short_bid - long_ask) / ((short_bid + long_ask) / 2) * Decimal(10_000)
+        label = "entry edge" if edge_bps >= 0 else "entry cost"
+        lines.append(f"Gross {label}: {edge_bps:+.1f} bps")
     books = [book for book in (hi_book, lo_book) if book is not None]
     if books:
         captured = max(book.ts for book in books)
@@ -719,29 +607,18 @@ async def _execution_details(
 
 
 def _best_aligned_dislocation(
-    venues: list[FundingLeg],
-    now: datetime,
-    *,
-    tolerance: timedelta = timedelta(minutes=1),
+    venues: list[FundingLeg], now: datetime
 ) -> tuple[FundingLeg, FundingLeg, float] | None:
     """Highest funding spread whose two next payments occur together."""
-    candidates: list[tuple[FundingLeg, FundingLeg, float]] = []
-    for first, second in combinations(venues, 2):
-        first_settlement = first.next_funding_at
-        second_settlement = second.next_funding_at
-        if (
-            first_settlement is None
-            or second_settlement is None
-            or first_settlement <= now
-            or second_settlement <= now
-            or abs(first_settlement - second_settlement) > tolerance
-        ):
+    upcoming = [leg for leg in venues if leg.next_funding_at is not None and leg.next_funding_at > now]
+    best = None
+    for first, second in combinations(upcoming, 2):
+        if abs(first.next_funding_at - second.next_funding_at) > timedelta(minutes=1):
             continue
-        hi, lo = (
-            (first, second) if first.apr >= second.apr else (second, first)
-        )
-        candidates.append((hi, lo, hi.apr - lo.apr))
-    return max(candidates, key=lambda candidate: candidate[2], default=None)
+        hi, lo = (first, second) if first.apr >= second.apr else (second, first)
+        if best is None or hi.apr - lo.apr > best[2]:
+            best = hi, lo, hi.apr - lo.apr
+    return best
 
 
 async def check_dislocations(
@@ -791,7 +668,6 @@ async def check_dislocations(
         liquid = [leg for leg in venues if leg.oi_notional >= min_oi_usd]
         aligned = _best_aligned_dislocation(liquid, now)
         if aligned is None:
-            confirmation.reset(asset)
             if state.get(key) == "wide":
                 state[key] = "ok"
                 reason = (
@@ -811,25 +687,21 @@ async def check_dislocations(
                 continue
             state[key] = "wide"
             execution = await _execution_details(hi, lo, scrapers, fx_cache)
-            assert hi.next_funding_at is not None
-            assert lo.next_funding_at is not None
             settlement = max(hi.next_funding_at, lo.next_funding_at)
             await notifier.digest(
                 f"📈 **{asset}** current funding spread {spread:.1f}% APR "
-                f"confirmed for {confirmation.minutes:g}m · "
+                f"confirmed for {confirmation.confirm_for / timedelta(minutes=1):g}m · "
                 f"settles {settlement:%d %b %H:%M UTC}"
                 + execution,
                 Channel.FUNDING,
             )
-        else:
-            confirmation.reset(asset)
-            if spread < threshold_apr * 0.8 and prev == "wide":
-                state[key] = "ok"
-                await notifier.digest(
-                    f"↩️ **{asset}** current funding spread narrowed to "
-                    f"{spread:.1f}% APR",
-                    Channel.FUNDING,
-                )
+        elif spread < threshold_apr * 0.8 and prev == "wide":
+            state[key] = "ok"
+            await notifier.digest(
+                f"↩️ **{asset}** current funding spread narrowed to "
+                f"{spread:.1f}% APR",
+                Channel.FUNDING,
+            )
     confirmation.retain(pending_assets)
 
 

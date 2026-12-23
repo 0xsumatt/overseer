@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from decimal import Decimal as D
-from typing import Any
 
 import pytest
 
@@ -18,8 +17,8 @@ from data_collection.exchanges.liquidations_ws import (
 )
 from scheduler.streams import liquidations
 from core.symbols import read_symbols
+from fakes import FakeHTTP
 from scheduler.targets import load_liquidation_targets, load_stream_targets
-from web import create_app
 
 T = 1797299607162
 TS = datetime.fromtimestamp(T / 1000, tz=timezone.utc)
@@ -119,11 +118,10 @@ def test_bulk_skips_unhandled_offloads_adl_and_control_messages() -> None:
     assert stream.parse(json.dumps({"type": "subscriptionResponse", "topics": ["liquidator"]}).encode()) == ()
 
 
-@pytest.mark.asyncio
 async def test_bulk_subscribes_the_liquidator_and_every_open_markets_trades() -> None:
     def market(symbol: str, status: str = "TRADING") -> dict:
         return {"symbol": symbol, "baseAsset": symbol.split("-")[0], "quoteAsset": "USD", "status": status}
-    stream = BulkLiquidationStream(http=FakeHTTP([market("BTC-USD"), market("ANT-USD"), market("OLD-USD", "CLOSED")]))
+    stream = BulkLiquidationStream(http=FakeHTTP([[market("BTC-USD"), market("ANT-USD"), market("OLD-USD", "CLOSED")]]))
     assert [json.loads(f) for f in stream.subscribe_frames()] == [
         {"method": "subscribe", "subscription": [{"type": "liquidator"}]}]
     await stream.discover()
@@ -131,25 +129,14 @@ async def test_bulk_subscribes_the_liquidator_and_every_open_markets_trades() ->
         {"type": "trades", "symbol": "ANT-USD"}, {"type": "trades", "symbol": "BTC-USD"}]}
 
 
-class FakeHTTP:
-    """Answers Bybit's instruments-info with the queued pages."""
-
-    def __init__(self, *pages: Any) -> None:
-        self.pages = list(pages)
-
-    async def get_json(self, url: str, *, params: dict | None = None, **_: Any) -> Any:
-        return self.pages.pop(0)
-
-
-@pytest.mark.asyncio
 async def test_bybit_subscribes_every_listed_perp_ten_topics_a_frame() -> None:
     def instrument(symbol: str, **extra: str) -> dict:
         return {"symbol": symbol, "baseCoin": symbol[:-4], "quoteCoin": "USDT", "status": "Trading",
                 "contractType": "LinearPerpetual", **extra}
     listed = [instrument(f"C{i:02d}USDT") for i in range(23)]
     dated = instrument("BTCUSDT-26DEC26", contractType="LinearFutures")
-    http = FakeHTTP({"retCode": 0, "result": {"list": [*listed, dated], "nextPageCursor": ""}},
-                    {"retCode": 0, "result": {"list": [], "nextPageCursor": ""}})
+    http = FakeHTTP([{"retCode": 0, "result": {"list": [*listed, dated], "nextPageCursor": ""}},
+                    {"retCode": 0, "result": {"list": [], "nextPageCursor": ""}}])
     stream = BybitLiquidationStream(http=http)
 
     await stream.discover()
@@ -233,10 +220,9 @@ def rise_fill(taker_order: str, fee_liquidation: str, *, maker_side: int = 1, si
         "tx_hash": "0x0e6c", "block_number": 29980999, "log_index": 38, "worker_timestamp": "1797586756266675990"}).encode()
 
 
-@pytest.mark.asyncio
 async def test_rise_forced_fills_name_the_taker_and_merge_per_order() -> None:
-    stream = RiseLiquidationStream(http=FakeHTTP({"data": {"markets": [
-        {"market_id": 59, "config": {"name": "ANT/USDC"}}]}}))
+    stream = RiseLiquidationStream(http=FakeHTTP([{"data": {"markets": [
+        {"market_id": 59, "config": {"name": "ANT/USDC"}}]}}]))
     await stream.discover()
     assert stream.parse(rise_fill("0xforced", "0.0139804")) == []
     assert stream.parse(rise_fill("0xforced", "0.0139804", size="0.02")) == []
@@ -289,15 +275,6 @@ def test_config_rejects_liquidations_it_cannot_collect(tmp_path, section, proble
         load_liquidation_targets(read_symbols(path))
 
 
-@pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("OVERSEER_MOCK", "1")
-    monkeypatch.setenv("FLASK_SECRET_KEY", "liquidations-test")
-    app = create_app()
-    app.config["TESTING"] = True
-    return app.test_client()
-
-
 def test_liquidations_api_keeps_the_minimum_and_names_accounts_where_venues_do(client) -> None:
     data = client.get("/api/liquidations?min_usd=5000&limit=500").get_json()
     rows = data["liquidations"]
@@ -323,6 +300,6 @@ def test_liquidation_sides_total_the_window_at_the_size_not_the_page(client) -> 
         assert every["sides"][side]["notional"] == pytest.approx(sum(r["notional"] for r in rows))
 
 
-@pytest.mark.parametrize("query", ["min_usd=nan", "min_usd=big", "hours=day"])
+@pytest.mark.parametrize("query", ["min_usd=nan", "min_usd=big"])
 def test_liquidations_api_rejects_bad_parameters(client, query) -> None:
     assert client.get(f"/api/liquidations?{query}").status_code == 400

@@ -23,7 +23,7 @@ module.exports = {
     extend: {
       colors: Object.fromEntries([
         "ink", "panel", "panel2", "line-soft", "line", "line-strong",
-        "phosphor", "gain", "loss", "long", "short", "body", "dim", "faint",
+        "phosphor", "warn", "gain", "loss", "long", "short", "body", "dim", "faint",
       ].map(name => [name, token(name)])),
       // Mono carries the terminal voice: data, labels, controls, navigation
       // and system status messages. Sans is reserved for page titles and prose.

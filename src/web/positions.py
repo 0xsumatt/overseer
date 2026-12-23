@@ -55,10 +55,7 @@ def position_payload(accounts, events, fx, registry, now: datetime, hours: int) 
     fx_fresh = fx_checked is not None and now - fx_checked <= timedelta(minutes=5)
     rates = {"USD": Decimal(1)}
     if fx_fresh:
-        for currency, raw in (fx.get("rates") or {}).items():
-            rate = number(raw)
-            if rate > ZERO:
-                rates[currency] = rate
+        rates.update((currency, number(rate)) for currency, rate in fx["rates"].items())
 
     def usd(amounts):
         if any(currency not in rates for currency in amounts):
@@ -204,10 +201,8 @@ def position_payload(accounts, events, fx, registry, now: datetime, hours: int) 
             delta_available = False
         else:
             unmatched_delta += abs(delta)
-        asset_legs = []
         for leg in group["legs"]:
             leg["funding"] = _amounts(leg.pop("funding_amounts"))
-            asset_legs.append(leg)
         funding_usd = usd(group["funding"]) if funding_complete else None
         assets.append({
             "asset": asset, "label": group["label"],
@@ -219,7 +214,7 @@ def position_payload(accounts, events, fx, registry, now: datetime, hours: int) 
             "unrealized_pnl": _amounts(group["pnl"]), "funding": _amounts(group["funding"]),
             "funding_usd": str(funding_usd) if funding_usd is not None else None,
             "partial": not positions_complete or not funding_complete,
-            "legs": sorted(asset_legs, key=lambda leg: (leg["account_label"], leg["symbol"], leg["scope"])),
+            "legs": sorted(group["legs"], key=lambda leg: (leg["account_label"], leg["symbol"], leg["scope"])),
         })
         _sum_amounts(total_funding, group["funding"])
         _sum_amounts(total_pnl, group["pnl"])

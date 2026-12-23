@@ -1,4 +1,4 @@
-// Trade flow page. VENUE_ORDER / colorFor / labelFor / chartOptions /
+// Trade flow page. VENUE_ORDER / colorFor / labelFor / venueCell / createChart /
 // legendReadout / rowAt come from venues.js.
 (() => {
 const FLOW_CHART_OPTS = {
@@ -9,8 +9,8 @@ const FLOW_CHART_OPTS = {
 const IMB_FORMAT = chartPercentFormat(0, true);
 const COUNT_FORMAT = { type: 'custom', minMove: 1, formatter: v => v.toFixed(0) };
 
-const imbChart = LightweightCharts.createChart(document.getElementById('chart-imb'), chartOptions(FLOW_CHART_OPTS));
-const lrgChart = LightweightCharts.createChart(document.getElementById('chart-lrg'), chartOptions(FLOW_CHART_OPTS));
+const imbChart = createChart(document.getElementById('chart-imb'), FLOW_CHART_OPTS);
+const lrgChart = createChart(document.getElementById('chart-lrg'), FLOW_CHART_OPTS);
 const zeroLine = imbChart.addLineSeries({ color: CHART_THEME.zero, lineWidth: 1, priceFormat: IMB_FORMAT,
   priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
 const imbReadout = legendReadout(imbChart, document.getElementById('legend'));
@@ -38,7 +38,7 @@ if (flowArgs) {
     flowFilters.setList('venues', VENUE_ORDER.filter(v => !v.includes(':') && !shown.includes(v)));
   }
 }
-const imbSeries = {}, lrgSeries = {};
+let plotted = [];   // [chart, series] of every venue line drawn
 let data = { series: {}, settlements: {} };
 const hidden = new Set(flowFilters.getList('venues'));
 const flowState = Overseer.pageState();
@@ -48,8 +48,7 @@ const windowLabel = () => document.getElementById('hours').selectedOptions[0].te
 const sideTone = (v) => v == null || v === 0 ? 'text-body' : v > 0 ? 'text-long' : 'text-short';
 const imbText = (v) => Fmt.signedPercent(v, 1);
 
-const presentVenues = () =>
-  VENUE_ORDER.filter(v => data.series[v] && data.series[v].length);
+const presentVenues = () => VENUE_ORDER.filter(v => data.series[v]);
 const activeVenues = () => presentVenues().filter(v => !hidden.has(v));
 
 const syncFilters = Overseer.filtersFold(document.getElementById('flow-filters'),
@@ -67,7 +66,6 @@ async function load({ refresh = null } = {}) {
     );
     if (request !== flowRequest) return;
     data = next;
-    data.series = data.series || {};
     renderFilters();
     render();
     if (presentVenues().length) flowState.ready();
@@ -87,37 +85,23 @@ function renderFilters() {
     <button type="button" class="chip" data-venue="${Fmt.escape(v)}" aria-pressed="${!hidden.has(v)}"
             style="--swatch:${colorFor(v)}"><span class="chip-swatch"></span>${Fmt.escape(labelFor(v))}</button>`
   ).join('') || '<span class="font-mono text-data text-faint">No venues reporting</span>';
-  filterHost.querySelectorAll('.chip').forEach(button => button.onclick = () => {
+  filterHost.querySelectorAll('.chip').forEach(button => {
     const v = button.dataset.venue;
-    hidden.has(v) ? hidden.delete(v) : hidden.add(v);
-    button.setAttribute('aria-pressed', String(!hidden.has(v)));
-    flowFilters.setList('venues', hidden);
-    render();
+    button.onclick = () => {
+      hidden.has(v) ? hidden.delete(v) : hidden.add(v);
+      button.setAttribute('aria-pressed', String(!hidden.has(v)));
+      flowFilters.setList('venues', hidden);
+      render();
+    };
+    if (v === focusedVenue) button.focus({ preventScroll: true });
   });
-  if (focusedVenue) {
-    Array.from(filterHost.querySelectorAll('.chip'))
-      .find(button => button.dataset.venue === focusedVenue)?.focus({ preventScroll: true });
-  }
-}
-
-function clearSeries() {
-  Object.values(imbSeries).forEach(s => imbChart.removeSeries(s));
-  Object.values(lrgSeries).forEach(s => lrgChart.removeSeries(s));
-  for (const key of Object.keys(imbSeries)) delete imbSeries[key];
-  for (const key of Object.keys(lrgSeries)) delete lrgSeries[key];
 }
 
 function renderEmpty(venues) {
-  let title = '', hint = '';
-  if (!venues.length) {
-    if (presentVenues().length) {
-      title = 'All venues hidden.';
-      hint = 'Select a venue to show its flow.';
-    } else {
-      title = `No trades for ${document.getElementById('asset').value} in ${windowLabel()}.`;
-      hint = 'Choose another asset or a longer window.';
-    }
-  }
+  const [title, hint] = venues.length ? ['', '']
+    : presentVenues().length ? ['All venues hidden.', 'Select a venue to show its flow.']
+    : [`No trades for ${document.getElementById('asset').value} in ${windowLabel()}.`,
+       'Choose another asset or a longer window.'];
   for (const id of ['empty-imb', 'empty-lrg']) {
     const box = document.getElementById(id);
     box.classList.toggle('hidden', !title);
@@ -127,27 +111,22 @@ function renderEmpty(venues) {
 }
 
 function render() {
-  clearSeries();
+  plotted.forEach(([chart, series]) => chart.removeSeries(series));
+  plotted = [];
   const venues = activeVenues();
   renderEmpty(venues);
 
   for (const venue of venues) {
     const rows = data.series[venue], color = colorFor(venue);
-    imbSeries[venue] = imbChart.addLineSeries({
-      color, lineWidth: 2, priceLineVisible: false,
-      lastValueVisible: false, crosshairMarkerRadius: 4, priceFormat: IMB_FORMAT,
-    });
-    imbSeries[venue].setData(rows.filter(d => d.imbalance_pct != null)
+    const imbalance = imbChart.addLineSeries({ ...LINE_OPTIONS, color, priceFormat: IMB_FORMAT });
+    imbalance.setData(rows.filter(d => d.imbalance_pct != null)
       .map(d => ({ time: d.time, value: d.imbalance_pct })));
+    const large = lrgChart.addLineSeries({ ...LINE_OPTIONS, color, priceFormat: COUNT_FORMAT });
+    large.setData(rows.map(d => ({ time: d.time, value: d.large_trades })));
+    plotted.push([imbChart, imbalance], [lrgChart, large]);
 
-    lrgSeries[venue] = lrgChart.addLineSeries({
-      color, lineWidth: 2, priceLineVisible: false,
-      lastValueVisible: false, crosshairMarkerRadius: 4, priceFormat: COUNT_FORMAT,
-    });
-    lrgSeries[venue].setData(rows.map(d => ({ time: d.time, value: d.large_trades ?? 0 })));
-
-    const marks = (data.settlements || {})[venue] || [];
-    if (marks.length) imbSeries[venue].setMarkers(marks.map(t => ({
+    const marks = data.settlements[venue] || [];
+    if (marks.length) imbalance.setMarkers(marks.map(t => ({
       time: t, position: 'inBar', color, shape: 'arrowDown', size: 0, text: '⋮' })));
   }
   // keep the zero baseline spanning whatever is visible
@@ -155,7 +134,8 @@ function render() {
   zeroLine.setData(anyRows.map(d => ({ time: d.time, value: 0 })));
 
   renderTiles(venues);
-  renderLegends(venues);
+  imbReadout.set(readoutEntries(venues, d => imbText(d?.imbalance_pct)));
+  lrgReadout.set(readoutEntries(venues, d => Fmt.number(d?.large_trades, 0)));
   renderTable(venues);
   syncFilters();
   imbChart.timeScale().fitContent();
@@ -166,7 +146,7 @@ function renderTiles(venues) {
   let rows = 0, vol = 0, large = 0, buy = 0, sell = 0, maxTrade = null, maxVenue = null;
   for (const v of venues) for (const d of data.series[v]) {
     rows += 1;
-    vol += d.volume || 0; large += d.large_trades || 0;
+    vol += d.volume || 0; large += d.large_trades;
     buy += d.buy_volume || 0; sell += d.sell_volume || 0;
     if (d.max_trade_notional != null && (maxTrade == null || d.max_trade_notional > maxTrade)) {
       maxTrade = d.max_trade_notional; maxVenue = v;
@@ -190,34 +170,22 @@ function renderTiles(venues) {
 }
 
 // Direct-labelled with values that follow the crosshair, so the reading never
-// depends on telling two hues apart.
-function readoutEntries(venues, valueOf, format) {
-  return venues.map(v => ({
-    label: labelFor(v), color: colorFor(v), shape: 'line',
-    text: (time) => {
-      const rows = data.series[v];
-      const d = time === null ? rows[rows.length - 1] : rowAt(rows, time);
-      return format(d ? valueOf(d) : null);
-    },
-  }));
-}
-
-function renderLegends(venues) {
-  imbReadout.set(readoutEntries(venues, d => d.imbalance_pct, imbText));
-  lrgReadout.set(readoutEntries(venues, d => d.large_trades, v => Fmt.number(v, 0)));
-}
+// depends on telling two hues apart. Each entry keeps its own rows: the chart
+// reports crosshair moves while its lines are being swapped, when `data` is
+// already the next asset's.
+const readoutEntries = (venues, text) => venues.map(v => {
+  const rows = data.series[v];
+  return { label: labelFor(v), color: colorFor(v), shape: 'line', text: time => text(rowAt(rows, time)) };
+});
 
 function matchingRows(venues) {
   const minImb = +document.getElementById('f-imb').value;
   const minLrg = +document.getElementById('f-lrg').value;
   const out = [];
   for (const v of venues) for (const d of data.series[v]) {
-    if (Math.abs(d.imbalance_pct ?? 0) < minImb) continue;
-    if ((d.large_trades || 0) < minLrg) continue;
-    out.push([v, d]);
+    if (Math.abs(d.imbalance_pct ?? 0) >= minImb && d.large_trades >= minLrg) out.push([v, d]);
   }
-  out.sort((a, b) => b[1].time - a[1].time);
-  return out;
+  return out.sort((a, b) => b[1].time - a[1].time);
 }
 
 function renderTable(venues) {
@@ -232,9 +200,7 @@ function renderTable(venues) {
   document.getElementById('table-body').innerHTML = displayedRows.map(([v, d]) => `
     <tr>
       <td class="whitespace-nowrap tabular-nums text-faint">${Fmt.time(d.time, { seconds: false })}</td>
-      <td class="whitespace-nowrap"><span class="legend-swatch align-middle" data-shape="dot"
-            style="--swatch:${colorFor(v)}"></span>
-        <span class="ml-2 align-middle text-body">${Fmt.escape(labelFor(v))}</span></td>
+      <td class="whitespace-nowrap">${venueCell(v)}</td>
       <td class="num">${Fmt.number(d.trades, 0)}</td>
       <td class="num">${Fmt.compact(d.volume)}</td>
       <td class="num ${d.imbalance_pct == null ? '' : sideTone(d.imbalance_pct)}">${imbText(d.imbalance_pct)}</td>
@@ -254,28 +220,15 @@ function sync(from, to) {
 }
 sync(imbChart, lrgChart); sync(lrgChart, imbChart);
 
-for (const id of ['asset', 'hours', 'f-imb', 'f-lrg']) {
-  flowFilters.restoreSelect(document.getElementById(id));
+const reload = () => {
+  syncFilters();
+  load();
+};
+const refilter = () => renderTable(activeVenues());
+for (const [id, onChange] of [['asset', reload], ['hours', reload], ['f-imb', refilter], ['f-lrg', refilter]]) {
+  flowFilters.bindSelect(document.getElementById(id), onChange);
 }
 syncFilters();
-document.getElementById('asset').onchange = event => {
-  flowFilters.set('asset', event.target.value);
-  syncFilters();
-  load();
-};
-document.getElementById('hours').onchange = event => {
-  flowFilters.set('hours', event.target.value);
-  syncFilters();
-  load();
-};
-document.getElementById('f-imb').onchange = event => {
-  flowFilters.set('f-imb', event.target.value);
-  renderTable(activeVenues());
-};
-document.getElementById('f-lrg').onchange = event => {
-  flowFilters.set('f-lrg', event.target.value);
-  renderTable(activeVenues());
-};
 document.getElementById('table-toggle').onclick = (e) => {
   const wrap = document.getElementById('table-wrap');
   wrap.classList.toggle('hidden');

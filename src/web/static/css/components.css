@@ -2,9 +2,10 @@
  * hold layout that genuinely belongs to one screen.
  *
  * Voice: mono for data, labels, controls, navigation and system messages;
- * sans for page titles and prose. Amber marks the brand, focus, the current
- * location, the page's main view switch, the one primary action and
- * warnings — never neutral values, filters or routine information.
+ * sans for page titles and prose. The accent (phosphor) marks the brand,
+ * focus, the current location, the page's main view switch and the one
+ * primary action. Amber (warn) marks only what needs attention. Neither
+ * colours neutral values, filters or routine information.
  *
  * Surfaces are separated by fill, not outline: the page is ink, cards are
  * opaque panel with a soft edge, and raised or selected things are panel2.
@@ -69,7 +70,7 @@
   .status-bar-state { @apply inline-flex items-center gap-1.5 text-label text-dim; }
   .status-bar-state > .status-dot { @apply h-1.5 w-1.5; }
   .status-bar-state[data-tone="fresh"] { @apply text-gain; }
-  .status-bar-state[data-tone="warning"] { @apply text-phosphor; }
+  .status-bar-state[data-tone="warning"] { @apply text-warn; }
   .status-bar-state[data-tone="error"] { @apply text-loss; }
   .status-bar-meta {
     @apply hidden min-w-0 flex-wrap items-center gap-x-4 gap-y-1 font-mono text-label tabular-nums text-dim sm:flex;
@@ -79,7 +80,7 @@
   .status-bar .bracket-btn { @apply -my-2; }
   /* A feed problem tints the bar itself rather than adding a second strip
      (reliability.js sets data-alert). */
-  .status-bar[data-alert="warning"] { @apply bg-phosphor/10; }
+  .status-bar[data-alert="warning"] { @apply bg-warn/10; }
   .status-bar[data-alert="error"] { @apply bg-loss/10; }
 
   /* ---- page structure --------------------------------------------------- */
@@ -286,7 +287,7 @@
     box-shadow: inset 0 0 0 1px theme('colors.line-strong');
   }
   /* The page's main view switch, in the page header: inverse video, the one
-     place amber is a fill. One per page at most. */
+     toggle filled with the accent. One per page at most. */
   .segmented-view > :is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"]) {
     @apply bg-phosphor font-semibold text-ink hover:text-ink;
     box-shadow: none;
@@ -460,7 +461,7 @@
   .badge {
     @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded border border-line bg-panel px-2 py-0.5 font-mono text-label text-dim;
   }
-  .badge[data-tone="warning"] { @apply border-phosphor/40 bg-phosphor/10 text-phosphor; }
+  .badge[data-tone="warning"] { @apply border-warn/40 bg-warn/10 text-warn; }
   .badge[data-tone="error"] { @apply border-loss/40 bg-loss/10 text-loss; }
   .badge[data-tone="success"] { @apply border-gain/40 bg-gain/10 text-gain; }
 
@@ -469,7 +470,7 @@
     overflow-wrap: anywhere;
     @apply flex min-h-11 items-center gap-3 rounded-md border border-line-soft bg-panel px-3 py-2 font-mono text-data text-dim sm:px-4;
   }
-  .notice[data-tone="warning"] { @apply border-phosphor/40 bg-phosphor/10 text-phosphor; }
+  .notice[data-tone="warning"] { @apply border-warn/40 bg-warn/10 text-warn; }
   .notice[data-tone="error"] { @apply border-loss/40 bg-loss/10 text-loss; }
   .notice[data-tone="success"] { @apply border-gain/40 bg-gain/10 text-gain; }
 

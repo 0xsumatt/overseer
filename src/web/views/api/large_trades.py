@@ -31,6 +31,15 @@ def _owner(address: str | None) -> str | None:
     return address if address and address != _ZERO_ADDRESS else None
 
 
+def _party(exchange: str, account: str | None, address: str | None) -> dict | None:
+    """An account behind a trade, with its label where it is a tracked wallet."""
+    if account is None:
+        return None
+    return {"account": account, "address": _owner(address),
+            "label": current_app.extensions["wallet_labels"].get((exchange, account)),
+            "url": _explorer_url(exchange, account)}
+
+
 def _side_totals(rows: list, sides: tuple[str, str]) -> dict:
     """Each side's count and notional over the whole window, from a GROUP BY
     side: the skew bars read these, not the page of rows listed."""
@@ -48,14 +57,7 @@ def large_trades():
     hours = int_arg("hours", 24, 1, LARGE_TRADE_MAX_HOURS)
     limit = int_arg("limit", 100, 1, LARGE_TRADE_MAX_LIMIT)
     registry = current_app.extensions["symbols"]
-    labels = current_app.extensions.get("wallet_labels", {})
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
-
-    def party(exchange: str, account: str | None, address: str | None) -> dict | None:
-        if account is None:
-            return None
-        return {"account": account, "address": _owner(address),
-                "label": labels.get((exchange, account)), "url": _explorer_url(exchange, account)}
 
     trades = []
     for r in _store().large_trades(since, limit):
@@ -67,8 +69,8 @@ def large_trades():
             "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
             "side": r["side"], "price": float(r["price"]), "amount": float(r["amount"]),
             "notional": float(r["notional"]),
-            "buyer": party(r["exchange"], r["buyer"], r["buyer_address"]),
-            "seller": party(r["exchange"], r["seller"], r["seller_address"]),
+            "buyer": _party(r["exchange"], r["buyer"], r["buyer_address"]),
+            "seller": _party(r["exchange"], r["seller"], r["seller_address"]),
         })
     sides = _side_totals(_store().large_trade_sides(since), ("buy", "sell"))
     return jsonify(hours=hours, limit=limit, sides=sides, trades=trades)
@@ -89,21 +91,17 @@ def liquidations():
     min_usd = float_arg(
         "min_usd", current_app.extensions.get("liquidation_floor") or LIQUIDATION_DEFAULT_USD, 0.0, None)
     registry = current_app.extensions["symbols"]
-    labels = current_app.extensions.get("wallet_labels", {})
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     out = []
     for r in _store().liquidations(since, min_usd, limit):
         venue = registry.venue_identity(r["exchange"], r["symbol"])
-        account = r["account"]
         out.append({
             "time": int(r["ts"].timestamp()), "exchange": r["exchange"],
             "venue": venue.key, "venue_label": venue.label,
             "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
             "side": r["side"], "price": float(r["price"]), "amount": float(r["amount"]),
             "notional": float(r["notional"]),
-            "account": None if account is None else {
-                "account": account, "address": _owner(r["address"]),
-                "label": labels.get((r["exchange"], account)), "url": _explorer_url(r["exchange"], account)},
+            "account": _party(r["exchange"], r["account"], r["address"]),
         })
     sides = _side_totals(_store().liquidation_sides(since, min_usd), ("long", "short"))
     return jsonify(hours=hours, limit=limit, min_usd=min_usd, sides=sides, liquidations=out)
@@ -118,16 +116,13 @@ def large_trade_accounts():
     hourly (CACHE_SECONDS); `as_of` says when."""
     hours = int_arg("hours", 24, 1, LARGE_TRADE_MAX_HOURS)
     limit = int_arg("limit", 25, 1, ACCOUNT_RANK_MAX_LIMIT)
-    labels = current_app.extensions.get("wallet_labels", {})
     now = datetime.now(timezone.utc)
     since = now - timedelta(hours=hours)
     accounts = []
     for rank, r in enumerate(_store().large_trade_accounts(since, limit), start=1):
         notional, bought = float(r["notional"]), float(r["bought"])
         accounts.append({
-            "rank": rank, "exchange": r["exchange"], "account": r["account"], "address": _owner(r["address"]),
-            "label": labels.get((r["exchange"], r["account"])),
-            "url": _explorer_url(r["exchange"], r["account"]),
+            "rank": rank, "exchange": r["exchange"], **_party(r["exchange"], r["account"], r["address"]),
             "trades": r["trades"], "notional": notional, "bought": bought, "sold": notional - bought,
             "taker_pct": float(r["taker_notional"]) / notional * 100 if notional else None,
             "markets": list(r["markets"]), "last_time": int(r["last_ts"].timestamp()),

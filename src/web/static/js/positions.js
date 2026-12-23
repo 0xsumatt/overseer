@@ -33,12 +33,7 @@
   let watchlistExpandedHeight = 0;
   let watchlistFrame = null;
   let watchlistNeedsMeasure = false;
-  const node = (tag, text, className) => {
-    const el = document.createElement(tag);
-    if (text !== undefined && text !== null) el.textContent = text;
-    if (className) el.className = className;
-    return el;
-  };
+  const {node} = Overseer;
   const badge = (text, tone = '') => {
     const el = node('span', text, 'badge');
     if (tone) el.dataset.tone = tone;
@@ -96,23 +91,17 @@
   function usd(value) {
     return numberValue(value, 'USD', true);
   }
-  function buckets(values, empty = 'None reported') {
+  function buckets(values, empty, scan = false) {
     if (!values?.length) return node('span', empty, 'positions-muted');
-    const el = node('div', undefined, 'positions-buckets');
-    for (const value of values) el.append(numberValue(value.amount, value.currency || 'Unknown currency', true));
+    const el = node(scan ? 'span' : 'div', undefined, scan ? 'positions-scan-values' : 'positions-buckets');
+    for (const value of values) el.append((scan ? scanValue : numberValue)(value.amount, value.currency || 'Unknown currency', true));
     return el;
   }
+  // A currency without a rate makes the sum NaN, which reads Unavailable.
   function currentEstimate(values) {
-    if (!values?.length) return node('span', 'Unavailable', 'positions-muted');
-    let sum = 0;
-    for (const value of values) {
-      const rate = snapshot?.fx?.rates?.[value.currency];
-      if (rate === null || rate === undefined || !decimalParts(value.amount)) return node('span', 'Unavailable', 'positions-muted');
-      const product = Number(value.amount) * Number(rate);
-      if (!Number.isFinite(product) || (product === 0 && decimalParts(value.amount).nonzero && decimalParts(rate)?.nonzero)) return node('span', 'Unavailable', 'positions-muted');
-      sum += product;
-    }
-    return Number.isFinite(sum) ? numberValue(String(sum), 'USD', true, true) : node('span', 'Unavailable', 'positions-muted');
+    const rates = snapshot?.fx?.rates || {};
+    const sum = values?.length ? values.reduce((total, value) => total + Number(value.amount) * Number(rates[value.currency]), 0) : NaN;
+    return numberValue(String(sum), 'USD', true, true);
   }
   function side(value) {
     const parts = decimalParts(value);
@@ -173,10 +162,9 @@
     else el.textContent = 'never successfully read';
     return el;
   }
-  function status(label, state) {
+  function status(label, data) {
     const line = node('div', undefined, 'positions-account-state');
     line.dataset.positionStatusKind = label === 'Positions' ? 'positions' : 'funding';
-    const data = state || {state: 'pending'};
     const tone = data.state === 'error' ? 'error' : data.state === 'fresh' ? '' : 'warning';
     line.append(badge(`${label}: ${data.state || 'pending'}`, tone), timestamp(data.checked_at));
     if (data.state !== 'fresh') line.append(node('span', data.checked_at ? 'Retained / not current' : 'Unknown, not zero', 'positions-warning'));
@@ -252,12 +240,6 @@
     if (currency) el.append(' ', node('span', currency, 'positions-number-unit'));
     return el;
   }
-  function scanBuckets(values, empty) {
-    if (!values?.length) return node('span', empty, 'positions-muted');
-    const el = node('span', undefined, 'positions-scan-values');
-    for (const value of values) el.append(scanValue(value.amount, value.currency || 'Unknown currency', true));
-    return el;
-  }
   function scanMetric(title, reading, kind) {
     const el = node('span', undefined, 'positions-scan-metric');
     el.dataset.kind = kind;
@@ -283,7 +265,6 @@
     for (const asset of data.assets) {
       const card = node('details', undefined, 'positions-asset');
       card.dataset.asset = asset.asset;
-      card.dataset.state = asset.partial ? 'partial' : 'complete';
       card.open = opened.has(asset.asset);
       let retained = false;
       let stale = false;
@@ -305,8 +286,8 @@
       heading.append(
         identity,
         scanMetric('Net delta, USD', scanValue(asset.net_delta_usd, 'USD', true), 'delta'),
-        scanMetric(`Funding${data.totals?.funding_complete ? '' : ' · partial'}`, scanBuckets(asset.funding, data.totals?.funding_complete ? 'No payments' : 'Unavailable'), 'funding'),
-        scanMetric(`Unrealised P&L${data.totals?.positions_complete ? '' : ' · partial'}`, scanBuckets(asset.unrealized_pnl, 'Unavailable'), 'pnl')
+        scanMetric(`Funding${data.totals?.funding_complete ? '' : ' · partial'}`, buckets(asset.funding, data.totals?.funding_complete ? 'No payments' : 'Unavailable', true), 'funding'),
+        scanMetric(`Unrealised P&L${data.totals?.positions_complete ? '' : ' · partial'}`, buckets(asset.unrealized_pnl, 'Unavailable', true), 'pnl')
       );
       const body = node('div', undefined, 'positions-details');
       const overview = node('div', undefined, 'positions-asset-overview');
@@ -459,14 +440,10 @@
         ...(body === undefined ? {} : {headers: {'Content-Type': 'application/json'}, body: encoded})});
       const result = await response.json().catch(() => null);
       if (!response.ok) {
-        const error = new Error(typeof result?.error === 'string' ? result.error : `Read-only request unavailable (${response.status}).`);
-        error.safe = true;
-        throw error;
+        throw Object.assign(new Error(typeof result?.error === 'string' ? result.error : `Read-only request unavailable (${response.status}).`), {safe: true});
       }
       if (!result || typeof result !== 'object') {
-        const error = new Error('The read-only response is incomplete; last good readings remain in page memory.');
-        error.safe = true;
-        throw error;
+        throw Object.assign(new Error('The read-only response is incomplete; last good readings remain in page memory.'), {safe: true});
       }
       return result;
     } catch (error) {
@@ -503,13 +480,12 @@
     if (!accounts.length) {
       const empty = {accounts: [], assets: [], totals: {}, fx: null};
       renderTotals(empty); renderAssets(empty);
-      $('positions-fx').replaceChildren();
     } else {
       markRetainedScreen();
       $('positions-summary').replaceChildren(emptyState('Totals hidden', text, 'positions-wide positions-placeholder'));
       $('positions-assets').replaceChildren(emptyState('Updating summaries', 'Previous totals stay hidden until exact summaries for this watchlist and period arrive.'));
-      $('positions-fx').replaceChildren();
     }
+    $('positions-fx').replaceChildren();
     renderAccounts(localAccounts(), true);
     notice(text, accounts.length ? 'warning' : '');
   }
@@ -649,12 +625,12 @@
       target.append(titles);
     }
     for (const account of data.accounts) {
+      const current = accounts.find(item => item.id === account.id);
       const card = node('details', undefined, 'positions-account');
       card.dataset.accountId = String(account.id);
       card.id = `positions-account-${account.id}`;
       card.addEventListener('toggle', syncWatchlistExpansion);
       card.open = opened.has(String(account.id));
-      card.dataset.state = account.positions?.state === 'error' || account.funding?.state === 'error' ? 'error' : !account.positions?.complete || !account.funding?.complete ? 'partial' : 'complete';
       const heading = node('summary', undefined, 'positions-account-heading');
       heading.append(accountHeading(account)); card.append(heading);
       const body = node('div', undefined, 'positions-account-body');
@@ -668,7 +644,6 @@
         body.append(disclosure(`Account notes (${account.notes.length})`, notes, 'disclosure positions-warning'));
       }
       const form = node('form', undefined, 'positions-account-actions');
-      form.dataset.accountForm = String(account.id);
       const label = node('label', undefined, 'field');
       const input = node('input', undefined, 'input');
       input.name = 'label'; input.value = account.label; input.required = true; input.maxLength = 80;
@@ -686,8 +661,6 @@
       const save = node('button', 'Save changes', 'btn btn-secondary'); save.type = 'submit'; form.append(save);
       form.addEventListener('submit', event => {
         event.preventDefault();
-        const current = accounts.find(item => item.id === account.id);
-        if (!current) return;
         try {
           const labelValue = validLabel(input.value);
           const replacement = token?.value.trim() ? validToken(token.value, current.address) : null;
@@ -705,8 +678,6 @@
       if (account.venue === 'lighter' && account.has_read_only_token) {
         const clear = node('button', 'Clear token', 'btn btn-ghost'); clear.type = 'button'; clear.dataset.clearToken = String(account.id);
         clear.addEventListener('click', () => {
-          const current = accounts.find(item => item.id === account.id);
-          if (!current) return;
           if (entrySubmission !== null) invalidateEntry('Changing a token cancelled discovery.');
           if (token) token.value = '';
           replaceToken(current, ''); localError = null;
@@ -715,20 +686,15 @@
         form.append(clear);
       }
       const edit = node('button', 'Edit account', 'btn btn-ghost'); edit.type = 'button';
-      edit.addEventListener('click', () => {
-        const current = accounts.find(item => item.id === account.id);
-        if (!current) return;
-        beginAccountEdit(current);
-      });
+      edit.addEventListener('click', () => beginAccountEdit(current));
       form.append(edit);
       const remove = node('button', 'Remove', 'btn btn-danger'); remove.type = 'button'; remove.dataset.deleteAccount = String(account.id);
       remove.addEventListener('click', () => {
-        const index = accounts.findIndex(item => item.id === account.id);
-        if (index < 0 || !window.confirm(`Remove ${accounts[index].label} from this tab? This does not modify the exchange account.`)) return;
+        if (!window.confirm(`Remove ${current.label} from this tab? This does not modify the exchange account.`)) return;
         if (entrySubmission !== null) invalidateEntry('Removing an account cancelled discovery.');
-        const current = accounts[index]; current.generation += 1; current.readOnlyToken = ''; clearFunding(current);
+        current.generation += 1; current.readOnlyToken = ''; clearFunding(current);
         if (activeRead?.account === current) activeRead.controller.abort();
-        accounts.splice(index, 1);
+        accounts.splice(accounts.indexOf(current), 1);
         if (editingId === current.id || !accounts.length) resetAddForm();
         if (token) token.value = '';
         localError = null; persistWatchlist(); maskScreen(accounts.length ? 'Account removed. Previous totals are hidden while current summaries update.' : 'Tab watchlist is empty. Add an account to start fresh read-only requests.');
@@ -820,16 +786,9 @@
     renderWatchlistSummary(localAccounts().accounts);
     const card = document.querySelector(`[data-account-id="${account.id}"]`);
     if (!card) return;
-    card.dataset.state = account.positions.state === 'error' || account.funding.state === 'error' ? 'error' : !account.positions.complete || !account.funding.complete ? 'partial' : 'complete';
     card.querySelector('summary').replaceChildren(accountHeading(account));
     for (const kind of ['positions', 'funding']) card.querySelector(`[data-position-status-kind="${kind}"]`)?.replaceWith(status(kind === 'positions' ? 'Positions' : 'Settled funding', account[kind]));
   }
-  function cursorKey(value) {
-    if (Array.isArray(value)) return `[${value.map(cursorKey).join(',')}]`;
-    if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${cursorKey(value[key])}`).join(',')}}`;
-    return JSON.stringify(value);
-  }
-  function validTime(value) { return typeof value === 'string' && Number.isFinite(Date.parse(value)); }
   async function readAccount(read) {
     const {account, kind, controller} = read;
     const generation = account.generation;
@@ -844,44 +803,30 @@
         ...(kind === 'funding' ? {hours, scan: previousScan, ...(account.readOnlyToken ? {read_only_token: account.readOnlyToken} : {})} : {})};
       const data = await api('/api/positions/read', body, controller);
       if (!current()) return;
-      if (!validTime(data.attempted_at)) throw new Error('Venue response lacks a valid attempt timestamp. Last good readings are retained in memory.');
       if (kind === 'positions') {
-        if (!validTime(data.checked_at) || !data.snapshot || !['positions', 'balances', 'equity', 'notes'].every(key => Array.isArray(data.snapshot[key]))) throw new Error('Position response is incomplete. Last good positions are retained in memory.');
         account.snapshot = data.snapshot; account.positions_checked_at = data.checked_at; account.positions_attempted_at = data.attempted_at;
         account.positions_error = null; account.positionsFailures = 0; account.nextPositionsAt = Date.now() + 60000;
       } else {
         const scan = data.scan;
-        if (!Array.isArray(data.events) || typeof data.complete !== 'boolean' || !scan || !validTime(scan.since) || !validTime(scan.until) || !validTime(scan.coverage_since) || (data.checked_at !== null && !validTime(data.checked_at)) || Date.parse(scan.since) >= Date.parse(scan.until) || Date.parse(scan.until) - Date.parse(scan.since) !== hours * 3600000 || (previousScan && (scan.since !== previousScan.since || scan.until !== previousScan.until))) throw new Error('Funding scan bounds changed or the response is incomplete. Retaining only known history in memory.');
-        const cursor = scan.cursor;
-        const key = cursorKey(cursor);
-        if (!data.complete && (!cursor || typeof cursor !== 'object' || Array.isArray(cursor) || account.cursors.has(key) || previousScan && key === cursorKey(previousScan.cursor))) throw new Error('Funding scan did not advance or repeated a page. Known amounts are incomplete.');
-        if (data.complete && (cursor !== null || !validTime(data.checked_at))) throw new Error('Funding scan completion is inconsistent. Known amounts are incomplete.');
-        const page = new Map();
-        for (const event of data.events) {
-          if (!event || typeof event.event_id !== 'string' || !event.event_id || !validTime(event.ts) || !['symbol', 'currency', 'scope', 'amount'].every(field => typeof event[field] === 'string') || !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(event.amount) || Date.parse(event.ts) < Date.parse(scan.since) || Date.parse(event.ts) > Date.parse(scan.until)) throw new Error('Funding page is incomplete or outside the fixed scan bounds. Last good history is retained in memory.');
-          page.set(event.event_id, {event_id: event.event_id, ts: event.ts, symbol: event.symbol, amount: event.amount, currency: event.currency, scope: event.scope});
+        // The server sorts cursor keys, so equal cursors read the same.
+        const key = JSON.stringify(scan.cursor);
+        if (!data.complete && account.cursors.has(key)) throw new Error('Funding scan did not advance or repeated a page. Known amounts are incomplete.');
+        // The one event field the server passes on as the venue sent it.
+        if (data.events.some(event => typeof event.symbol !== 'string')) throw new Error('Funding page is incomplete or outside the fixed scan bounds. Last good history is retained in memory.');
+        for (const event of data.events) account.events.set(event.event_id, event);
+        account.fundingScan = scan;
+        account.funding_since = scan.coverage_since; account.funding_coverage_note = scan.coverage_note;
+        if (accounts.reduce((total, item) => total + item.events.size, 0) > 50000) {
+          throw Object.assign(new Error('Funding history exceeds the 50,000-event summary limit. All received rows remain in memory, but summaries are unavailable and history is incomplete; select a shorter period or remove accounts.'), {blocked: true});
         }
-        let count = accounts.reduce((total, item) => total + item.events.size, 0);
-        for (const id of page.keys()) if (!account.events.has(id)) count += 1;
-        for (const [id, event] of page) account.events.set(id, event);
-        if (count > 50000) {
-          account.fundingScan = {since: scan.since, until: scan.until, cursor, coverage_since: scan.coverage_since, coverage_note: scan.coverage_note || null};
-          account.funding_since = scan.coverage_since; account.funding_coverage_note = scan.coverage_note || null;
-          const error = new Error('Funding history exceeds the 50,000-event summary limit. All received rows remain in memory, but summaries are unavailable and history is incomplete; select a shorter period or remove accounts.');
-          error.blocked = true;
-          throw error;
-        }
-        if (!data.complete) account.cursors.add(key);
-        account.fundingScan = data.complete ? null : {since: scan.since, until: scan.until, cursor, coverage_since: scan.coverage_since, coverage_note: scan.coverage_note || null};
         account.fundingComplete = data.complete;
-        account.funding_since = scan.coverage_since; account.funding_coverage_note = scan.coverage_note || null;
         account.funding_checked_at = data.checked_at || account.funding_checked_at; account.funding_attempted_at = data.attempted_at;
         account.funding_error = null; account.fundingFailures = 0;
         account.nextFundingAt = Date.now() + (data.complete ? 300000 : 3000);
         if (data.complete) {
-          account.cursors.clear();
+          account.fundingScan = null; account.cursors.clear();
           for (const [id, event] of account.events) if (Date.parse(event.ts) < Date.parse(scan.since)) account.events.delete(id);
-        }
+        } else account.cursors.add(key);
       }
     } catch (error) {
       if (!current()) return;
@@ -916,9 +861,7 @@
     if (fxBusy || !accounts.length || Date.now() < fxNextAt) return;
     fxBusy = true;
     try {
-      const result = await api('/api/positions/fx');
-      if (!validTime(result.ts) || !result.rates || typeof result.rates !== 'object' || typeof result.source !== 'string') throw new Error('Public FX is unavailable; native amounts are unchanged.');
-      fx = {ts: result.ts, rates: result.rates, source: result.source}; fxError = null;
+      fx = await api('/api/positions/fx'); fxError = null;
     } catch (_) { fxError = 'FX read unavailable; retained rates expire after five minutes. USD estimates may be unavailable.'; }
     finally { fxBusy = false; fxNextAt = Date.now() + 300000; changed(); }
   }
@@ -938,7 +881,6 @@
           funding_since: account.funding_since, funding_cursor: account.fundingScan, funding_coverage_note: account.funding_coverage_note})),
         events: accounts.flatMap(account => [...account.events.values()].map(event => ({account_id: account.id, ...event}))), fx}, controller);
       if (visible !== visibilityVersion || version !== dataVersion) return;
-      if (data.hours !== hours || !Array.isArray(data.accounts) || !Array.isArray(data.assets) || !data.totals || data.accounts.length !== accounts.length || data.accounts.some(item => !accounts.some(account => account.id === item.id))) throw new Error('Exact summary response is incomplete. Current watchlist totals remain unknown.');
       snapshot = data; snapshotVersion = visible; screenOffline = false;
       aggregateFailures = 0; aggregateNextAt = 0;
       renderTotals(data); renderAssets(data); renderAccounts(data);
@@ -970,7 +912,6 @@
   function entryMessage(text, state = '') {
     const result = $('positions-entry-result');
     result.textContent = text;
-    result.dataset.state = state;
     result.className = `positions-wide ${state === 'error' ? 'positions-error' : state === 'warning' ? 'positions-warning' : 'positions-muted'}`;
   }
   function renderDiscovery(operation, summary = '') {
@@ -987,8 +928,6 @@
     const list = node('ul', undefined, 'positions-discovery-results');
     for (const report of operation.reports) {
       const item = node('li');
-      item.dataset.discoveryVenue = report.venue;
-      item.dataset.state = report.state;
       item.append(node('strong', `${labels[report.venue]}: `), node('span', report.text));
       item.className = report.state === 'error' ? 'positions-error' : report.state === 'cancelled' ? 'positions-warning' : 'positions-muted';
       for (const note of report.notes) item.append(node('p', note, 'positions-warning'));
@@ -1029,25 +968,16 @@
     let missing = 0;
     let cursor = null;
     while (unchanged()) {
-      const controller = new AbortController();
-      operation.controller = controller;
-      const data = await api('/api/positions/accounts', {venue: report.venue, wallet, ...(cursor === null ? {} : {cursor})}, controller);
+      operation.controller = new AbortController();
+      const data = await api('/api/positions/accounts', {venue: report.venue, wallet, ...(cursor === null ? {} : {cursor})}, operation.controller);
       if (!unchanged()) return [];
-      operation.controller = null;
-      if (data.venue !== report.venue || typeof data.wallet !== 'string' || discoveryWallet(report.venue, data.wallet) !== wallet || !Array.isArray(data.accounts) ||
-          !Object.hasOwn(data, 'next_cursor') || data.next_cursor !== null && (typeof data.next_cursor !== 'string' || !data.next_cursor)) {
-        throw new Error('The account discovery response is incomplete.');
-      }
-      if (data.note !== undefined && typeof data.note !== 'string') throw new Error('The account discovery coverage note is incomplete.');
       if (data.note?.trim()) report.notes.add(data.note.trim());
       report.pages += 1;
       for (const row of data.accounts) {
-        if (!row || typeof row.address !== 'string' || row.name !== undefined && row.name !== null && typeof row.name !== 'string') throw new Error('An account discovery row is incomplete.');
         const address = canonicalAddress(report.venue, row.address);
         if (!found.has(address)) {
           found.set(address, {address, name: row.name || ''});
           if (!existing.has(address)) missing += 1;
-          report.found = found.size;
         }
       }
       report.found = found.size;
@@ -1088,8 +1018,6 @@
       ? 'Changes this one account only. Use Add to discover a wallet’s accounts.'
       : 'Discovers owned subaccounts; up to 32 accounts per tab.';
     $('positions-token-fields').hidden = !lighter;
-    $('positions-address').inputMode = 'text';
-    $('positions-address').removeAttribute('pattern');
     $('positions-add-submit').setAttribute('aria-busy', String(entrySubmission !== null));
     $('positions-add-submit').disabled = entrySubmission !== null;
     $('positions-edit-cancel').hidden = !editingId && entrySubmission === null;
@@ -1103,16 +1031,13 @@
     editingId = null;
     chosenVenues = new Set(['hyperliquid', 'risex']);
     $('positions-add-form').reset();
-    $('positions-token').value = '';
     $('positions-add-title').textContent = 'Add read-only accounts';
     $('positions-add-submit').textContent = 'Discover accounts';
     entryMessage('');
     tokenFields();
     $('positions-add').open = !accounts.length;
   }
-  function beginAccountEdit(account) {
-    const current = accounts.find(item => item.id === account.id);
-    if (!current) return;
+  function beginAccountEdit(current) {
     resetAddForm(); editingId = current.id; chosenVenues = new Set([current.venue]);
     $('positions-address').value = current.address; $('positions-label').value = current.label;
     $('positions-add-title').textContent = 'Edit this tab account';
@@ -1137,9 +1062,7 @@
     else chosenVenues.delete(input.value);
     invalidateEntry();
   });
-  $('positions-address').addEventListener('input', () => invalidateEntry());
-  $('positions-label').addEventListener('input', () => invalidateEntry());
-  $('positions-token').addEventListener('input', () => invalidateEntry());
+  for (const id of ['positions-address', 'positions-label', 'positions-token']) $(id).addEventListener('input', () => invalidateEntry());
   $('positions-edit-cancel').addEventListener('click', () => {
     if (editingId) resetAddForm();
     else {
@@ -1249,7 +1172,6 @@
           if (tokenParts?.[2] === 'single' && rows.length && !rows.some(row => row.address === tokenIndex)) throw new Error(`This single-account token is for Lighter #${tokenIndex}, which was not returned for this wallet or index. No token was assigned.`);
           const missing = rows.filter(row => !accounts.some(account => account.venue === report.venue && account.address === row.address));
           const skipped = rows.length - missing.length;
-          if (accounts.length + missing.length > 32) throw new Error(`This exchange needs ${missing.length} new accounts, but only ${32 - accounts.length} of this tab’s 32 slots are available. Remove accounts or select fewer exchanges; this exchange was not partially added.`);
           const createdAt = new Date().toISOString();
           const additions = missing.map(row => {
             const account = memoryAccount({id: crypto.randomUUID(), venue: report.venue, address: row.address,
@@ -1271,7 +1193,6 @@
           }
         } catch (error) {
           if (!unchanged()) return;
-          operation.controller = null;
           report.state = 'error';
           report.text = `${report.complete ? 'No accounts added for this exchange.' : `Discovery incomplete${report.pages ? ` after ${report.pages} ${report.pages === 1 ? 'page' : 'pages'} (${report.found} distinct accounts found)` : ''}; no accounts added for this exchange.`} ${error.message}`;
         }

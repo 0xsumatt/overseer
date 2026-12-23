@@ -31,9 +31,6 @@ _WIDE_FUNDING = [
     ("lighter",     "WIF",      1,   96.3,  3_300_000),
     ("bybit",       "WIF/USDT", 8,   41.7, 12_800_000),
     ("hyperliquid", "NEWLISTING", 1, 305.8,   410_000),
-]
-
-_WIDE_FUNDING.extend([
     ("binance", "XAU/USDT", 4, 6.2, 82_000_000),
     ("hyperliquid", "xyz:GOLD", 1, 5.7, 41_000_000),
     ("bybit", "XAU/USDT", 4, 6.8, 38_000_000),
@@ -173,7 +170,7 @@ _WIDE_FUNDING.extend([
     ("phoenix", "NFLX", 1, 5.5, 60_000),
     ("phoenix", "NET", 1, 6.0, 40_000),
     ("phoenix", "EWY", 1, 5.5, 50_000),
-])
+]
 
 # Two addresses share a label, so pages must show them as one wallet.
 MOCK_WALLETS = [
@@ -345,8 +342,7 @@ def _px(seed: str, base: float, i: int) -> float:
     wave = (0.018 * math.sin(i / 240) + 0.007 * math.sin(i / 37 + _u(seed, 0) * 3)
             + 0.003 * math.sin(i / 9 + _u(seed, 1) * 3))
     noise = 0.0012 * _u(seed, i)
-    drift = 0.00001 * math.sin(i / 3000)
-    return base * (1 + wave + noise + drift * i % 1_000_000 * 0)  # bounded
+    return base * (1 + wave + noise)
 
 
 # Execution-history venue profiles: half-spread bps, size impact in bps per $1m,
@@ -419,18 +415,13 @@ class MockStorage:
         # History mocks cover the venues each asset is compared on, as configured.
         self._registry = registry
 
-    def close(self) -> None:
-        pass
-
     # -- auth plumbing (web/auth.py goes through _fetch for users) --------------
 
     def _fetch(self, sql: str, params: tuple = ()) -> list[Row]:
-        if "FROM users" in sql:
-            return [{
-                "id": 1, "email": MOCK_EMAIL, "password_hash": self._pwhash,
-                "can_view_internal": True,
-            }]
-        return []
+        return [{
+            "id": 1, "email": MOCK_EMAIL, "password_hash": self._pwhash,
+            "can_view_internal": True,
+        }]
 
     @property
     def _pool(self):
@@ -445,20 +436,16 @@ class MockStorage:
                     continue
                 yield venue, exchange, mt, pat.format(a=asset), asset, base, fh
 
-    def candles(self, exchange, market_type, symbol, interval,
-                since=None, until=None, limit: int = 1000,
-                bucket_seconds: int | None = None) -> list[Row]:
+    def candles(self, exchange, market_type, symbol, interval, *, since, limit: int,
+                until=None, bucket_seconds: int | None = None) -> list[Row]:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         until = min(until or now, now)
-        since = since or (until - timedelta(minutes=limit))
         end_i = int(until.timestamp() // 60)
         # Every minute from the first bar at or after `since`, as the query reads them.
         minutes = max(2, end_i - math.ceil(since.timestamp() / 60) + 1)
         # Merged windows need every minute in them; raw ones only the newest `limit`.
         n = minutes if bucket_seconds else min(limit, minutes)
-        base = next((b for *_x, sym, _a, b, _f in
-                     ((v, e, m, s, a, bb, f) for v, e, m, s, a, bb, f in self._series())
-                     if sym == symbol), 100.0)
+        base = next((b for *_x, sym, _a, b, _f in self._series() if sym == symbol), 100.0)
         seed = f"{exchange}:{market_type}:{symbol}"
         rows: list[Row] = []
         for k in range(n):
@@ -520,9 +507,9 @@ class MockStorage:
         return out
 
     def basis(self, spot_exchange, spot_symbol, perp_exchange, perp_symbol,
-              interval, since=None, limit: int = 1000) -> list[Row]:
-        spot = self.candles(spot_exchange, "spot", spot_symbol, interval, since, None, limit)
-        perp = self.candles(perp_exchange, "perp", perp_symbol, interval, since, None, limit)
+              interval, since, limit: int) -> list[Row]:
+        spot = self.candles(spot_exchange, "spot", spot_symbol, interval, since=since, limit=limit)
+        perp = self.candles(perp_exchange, "perp", perp_symbol, interval, since=since, limit=limit)
         out: list[Row] = []
         for s, p in zip(spot, perp):
             sc, pc = s["close"], p["close"]
@@ -552,72 +539,56 @@ class MockStorage:
 
     def funding_table(self) -> list[Row]:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
-        rows: list[Row] = []
+        # (exchange, symbol, interval_h, apr_pct, liquidity snapshot)
+        markets: list[tuple[str, str, int, float, Row | None]] = []
         for venue, exchange, mt, symbol, asset, base, fh in self._series():
-            if mt != "perp" or fh is None:
+            if mt != "perp":
                 continue
             # per (venue, asset) APR in roughly ±35%, mostly positive
             apr = 8.0 + 18.0 * _u(f"apr:{venue}:{asset}", 1)
             if _u(f"neg:{venue}:{asset}", 2) > 0.55:
                 apr = -abs(apr) * 0.8
-            rate = Decimal(f"{apr / 100 / (8760 / fh):.10f}")
+            if _u(f"liq:{venue}:{asset}", 4) > 0.92:     # a couple of '—' cells
+                markets.append((exchange, symbol, fh, apr, None))
+                continue
             oi_base = {"BTC": 48_000, "ETH": 310_000, "SOL": 2_400_000,
                        "AAVE": 260_000, "HYPE": 4_100_000}.get(
                 asset, 900_000_000 / base            # sensible default: ~$900M notional
             ) * (1 + 0.4 * _u(f"oi:{venue}:{asset}", 3))
+            oi = Decimal(f"{oi_base:.2f}")
             mark = Decimal(f"{_px(f'{exchange}:perp:{symbol}', base, int(now.timestamp() // 60)):.4f}")
-            missing_liq = _u(f"liq:{venue}:{asset}", 4) > 0.92     # a couple of '—' cells
-            # ±30% swing, occasionally beyond ±20% to exercise the squeeze case
-            oi_delta = 30.0 * _u(f"oidelta:{venue}:{asset}", 6)
-            settled_at = self._last_settlement(now, fh)
-            next_funding = settled_at + timedelta(hours=fh)
-            rows.append({
-                "exchange": exchange, "symbol": symbol,
-                "funding_ts": settled_at,
-                "rate": rate, "interval_hours": fh,
-                "apr_pct": Decimal(f"{apr:.4f}"),
-                "rate_kind": "settled" if missing_liq else "current",
-                "rate_ts": settled_at if missing_liq else now,
-                "settled_rate": rate,
-                "settled_interval_hours": fh,
-                "settled_apr_pct": Decimal(f"{apr:.4f}"),
-                "current_funding_rate": None if missing_liq else rate,
-                "current_interval_hours": None if missing_liq else fh,
-                "next_funding_at": None if missing_liq else next_funding,
-                "funding_premium": None,
-                "index_price": None if missing_liq else mark * Decimal("1.0002"),
-                "open_interest": None if missing_liq else Decimal(f"{oi_base:.2f}"),
-                "oi_notional": None if missing_liq else Decimal(f"{oi_base:.2f}") * mark,
-                "volume_24h": None if missing_liq else Decimal(f"{float(mark) * oi_base * 2.4:.0f}"),
-                "mark_price": None if missing_liq else mark,
-                "liq_ts": now,
-                "oi_delta_pct": None if missing_liq else Decimal(f"{oi_delta:.2f}"),
-            })
+            markets.append((exchange, symbol, fh, apr, {
+                "index_price": mark * Decimal("1.0002"), "mark_price": mark,
+                "open_interest": oi, "oi_notional": oi * mark,
+                "volume_24h": Decimal(f"{float(mark) * oi_base * 2.4:.0f}"),
+                # ±30% swing, occasionally beyond ±20% to exercise the squeeze case
+                "oi_delta_pct": Decimal(f"{30.0 * _u(f'oidelta:{venue}:{asset}', 6):.2f}"),
+            }))
         for exchange, symbol, fh, apr, oi_ntl in _WIDE_FUNDING:
-            rate = Decimal(f"{apr / 100 / (8760 / fh):.10f}")
-            settled_at = self._last_settlement(now, fh)
-            rows.append({
-                "exchange": exchange, "symbol": symbol,
-                "funding_ts": self._last_settlement(now, fh),
-                "rate": rate, "interval_hours": fh,
-                "apr_pct": Decimal(f"{apr:.4f}"),
-                "rate_kind": "current",
-                "rate_ts": now,
-                "settled_rate": rate,
-                "settled_interval_hours": fh,
-                "settled_apr_pct": Decimal(f"{apr:.4f}"),
-                "current_funding_rate": rate,
-                "current_interval_hours": fh,
-                "next_funding_at": settled_at + timedelta(hours=fh),
-                "funding_premium": None,
-                "index_price": Decimal("1.0002"),
-                "open_interest": Decimal("1"),
-                "oi_notional": Decimal(str(oi_ntl)),
+            markets.append((exchange, symbol, fh, apr, {
+                "index_price": Decimal("1.0002"), "mark_price": Decimal("1"),
+                "open_interest": Decimal("1"), "oi_notional": Decimal(str(oi_ntl)),
                 "volume_24h": Decimal(str(oi_ntl * 3.1)),
-                "mark_price": Decimal("1"),
-                "liq_ts": now,
                 # fresh listings/memecoins: OI usually still building fast
                 "oi_delta_pct": Decimal(f"{60.0 * abs(_u(f'oidelta:{exchange}:{symbol}', 6)):.2f}"),
+            }))
+        rows: list[Row] = []
+        for exchange, symbol, fh, apr, snapshot in markets:
+            rate = Decimal(f"{apr / 100 / (8760 / fh):.10f}")
+            apr_pct = Decimal(f"{apr:.4f}")
+            settled_at = self._last_settlement(now, fh)
+            rows.append({
+                "exchange": exchange, "symbol": symbol, "funding_ts": settled_at,
+                "rate": rate, "interval_hours": fh, "apr_pct": apr_pct,
+                "rate_kind": "current" if snapshot else "settled",
+                "rate_ts": now if snapshot else settled_at,
+                "settled_rate": rate, "settled_interval_hours": fh, "settled_apr_pct": apr_pct,
+                "current_funding_rate": rate if snapshot else None,
+                "current_interval_hours": fh if snapshot else None,
+                "next_funding_at": settled_at + timedelta(hours=fh) if snapshot else None,
+                "funding_premium": None, "liq_ts": now,
+                **(snapshot or dict.fromkeys((
+                    "index_price", "mark_price", "open_interest", "oi_notional", "volume_24h", "oi_delta_pct"))),
             })
         rows.sort(key=lambda r: (r["symbol"], r["exchange"]))
         return rows
@@ -642,40 +613,33 @@ class MockStorage:
     def job_health(self) -> list[Row]:
         now = datetime.now(UTC)
         rows: list[Row] = []
+        # two representative failures so the red path is visible
+        failures = {
+            "ohlcv:extended:AAVE-USD:1m": (
+                "extended error NOT_FOUND: Market not found", timedelta(hours=3)),
+            "funding:bybit_perp:SOL/USDT": (
+                "bybit error 10006: Too many visits. Exceeded the API Rate Limit.", timedelta(minutes=31)),
+        }
 
-        def job(job_id, status="ok", fetched=2, new=1, err=None, ago_s=40):
+        def job(job_id, fetched, new, ago_s=40):
+            error, since_success = failures.get(job_id, (None, timedelta(seconds=ago_s)))
             rows.append({
                 "job_id": job_id, "last_run_at": now - timedelta(seconds=20),
-                "last_success_at": None if status == "fail" and err == "never" else
-                                   now - timedelta(seconds=ago_s),
-                "last_status": status, "fetched": fetched, "new_rows": new,
-                "last_error": err, "since_success": timedelta(seconds=ago_s),
+                "last_success_at": now - since_success, "since_success": since_success,
+                "last_status": "fail" if error else "ok", "last_error": error,
+                "fetched": 0 if error else fetched, "new_rows": 0 if error else new,
             })
 
-        for venue, _e, mt, symbol, _a, _b, fh in self._series():
+        for venue, _e, mt, symbol, _a, _b, _fh in self._series():
             job(f"ohlcv:{venue}:{symbol}:1m", fetched=3, new=2)
-            if mt == "perp" and fh:
+            if mt == "perp":
                 job(f"funding:{venue}:{symbol}", fetched=1, new=0, ago_s=420)
         for venue in ("binance_perp", "bybit_perp", "hyperliquid", "lighter", "extended"):
             job(f"liquidity:{venue}", fetched=5, new=5, ago_s=110)
-        # two representative failures so the red path is visible
-        for r in rows:
-            if r["job_id"] == "ohlcv:extended:AAVE-USD:1m":
-                r.update(last_status="fail", fetched=0, new_rows=0,
-                         last_error="extended error NOT_FOUND: Market not found",
-                         last_success_at=now - timedelta(hours=3))
-            if r["job_id"] == "funding:bybit_perp:SOL/USDT":
-                r.update(last_status="fail", fetched=0, new_rows=0,
-                         last_error="bybit error 10006: Too many visits. Exceeded the API Rate Limit.",
-                         last_success_at=now - timedelta(minutes=31))
-        for r in rows:
-            if r["last_success_at"] is not None:
-                r["since_success"] = now - r["last_success_at"]
         rows.sort(key=lambda r: (r["last_status"] != "fail", r["job_id"]))
         return rows
 
-
-    def venue_volume(self, days: int = 30) -> dict:
+    def venue_volume(self) -> dict:
         now = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         vols = {"binance": (14.2e9, 21.5e9), "bybit": (4.1e9, 8.9e9),
                 "hyperliquid": (0.4e9, 9.8e9), "lighter": (0.15e9, 6.4e9),
@@ -687,7 +651,7 @@ class MockStorage:
                            "volume_spot": None if sp is None else Decimal(str(sp)),
                            "volume_perp": Decimal(str(pp))})
         series = []
-        for d in range(days, -1, -1):
+        for d in range(30, -1, -1):
             ts = now - timedelta(days=d)
             wob = 4.0 * _u("cexshare", d)
             series.append({"ts": ts,
@@ -695,18 +659,14 @@ class MockStorage:
                            "total": Decimal(str(60e9 * (1 + 0.2 * _u("totvol", d))))})
         return {"latest": latest, "series": series}
 
-
-
     def funding_series(
-        self, exchange: str, symbol: str, hours: int = 48, limit: int = 2000,
-        interval_hours: int | None = None,
+        self, exchange: str, symbol: str, hours: int, interval_hours: int | None = None,
     ) -> list[Row]:
         fh = interval_hours or (8 if exchange in ("binance", "bybit") else 1)
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-        n = min(limit, hours // fh)
         seed = f"fund:{exchange}:{symbol}"
         out: list[Row] = []
-        for k in range(n, 0, -1):
+        for k in range(hours // fh, 0, -1):
             ts = now - timedelta(hours=k * fh)
             i = int(ts.timestamp() // 3600)
             apr = 12.0 + 14.0 * math.sin(i / 40) + 9.0 * _u(seed, i)
@@ -715,23 +675,13 @@ class MockStorage:
                         "apr_pct": Decimal(f"{apr:.4f}")})
         return out
 
-    def funding_series_multi(self, symbols: list[str], hours: int = 48) -> list[Row]:
-        wanted = set(symbols)
+    def funding_series_multi(self, symbols: list[str], hours: int) -> list[Row]:
         out: list[Row] = []
-        seen: set[tuple[str, str]] = set()
         for current in self.funding_table():
-            symbol = current["symbol"]
-            key = (current["exchange"], symbol)
-            if symbol not in wanted or key in seen:
-                continue
-            seen.add(key)
-            for row in self.funding_series(
-                current["exchange"],
-                symbol,
-                hours=hours,
-                interval_hours=current["interval_hours"],
-            ):
-                out.append({"exchange": current["exchange"], "symbol": symbol, **row})
+            exchange, symbol = current["exchange"], current["symbol"]
+            if symbol in symbols:
+                for row in self.funding_series(exchange, symbol, hours, current["interval_hours"]):
+                    out.append({"exchange": exchange, "symbol": symbol, **row})
         return out
 
     def current_funding_rates(self, exchanges: list[str], symbols: list[str]) -> list[Row]:
@@ -770,40 +720,27 @@ class MockStorage:
                                      "rate": row["rate"], "interval_hours": row["interval_hours"]})
         return rows
 
-    def liquidity_series_multi(
-        self, symbols: list[str], hours: int = 48, bucket_minutes: int | None = None,
-    ) -> list[Row]:
-        wanted = set(symbols)
-        bucket_min = bucket_minutes or (5 if hours <= 48 else 30 if hours <= 168 else 120)
+    def liquidity_series_multi(self, symbols: list[str], hours: int, bucket_minutes: int) -> list[Row]:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         out: list[Row] = []
-        seen: set[tuple[str, str]] = set()
         for current in self.funding_table():
-            symbol = current["symbol"]
-            key = (current["exchange"], symbol)
-            base_notional = current["oi_notional"]
-            if symbol not in wanted or key in seen or base_notional is None:
+            exchange, symbol, base_notional = current["exchange"], current["symbol"], current["oi_notional"]
+            if symbol not in symbols or base_notional is None:
                 continue
-            seen.add(key)
-            seed = f"oi:{current['exchange']}:{symbol}"
-            n = (hours * 60) // bucket_min
-            for k in range(n, 0, -1):
-                ts = now - timedelta(minutes=k * bucket_min)
+            seed = f"oi:{exchange}:{symbol}"
+            for k in range((hours * 60) // bucket_minutes, 0, -1):
+                ts = now - timedelta(minutes=k * bucket_minutes)
                 i = int(ts.timestamp() // 60)
                 factor = 1 + 0.08 * math.sin(i / 500) + 0.04 * _u(seed, i)
                 out.append({
-                    "exchange": current["exchange"],
+                    "exchange": exchange,
                     "symbol": symbol,
                     "ts": ts,
                     "oi_notional": base_notional * Decimal(f"{factor:.6f}"),
                 })
         return out
 
-    def volume_oi_ratio(
-        self, hours: int = 48, bucket_minutes: int | None = None,
-        limit: int = 20_000,
-    ) -> list[Row]:
-        bucket_min = bucket_minutes or (15 if hours <= 48 else 60 if hours <= 168 else 240)
+    def volume_oi_ratio(self, hours: int, bucket_minutes: int) -> list[Row]:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         baselines = {
             "binance": (18.4e9, 2.7),
@@ -815,11 +752,12 @@ class MockStorage:
             "bullet": (0.18e9, 1.1),
             "qfex": (0.38e9, 1.2),
         }
-        points_per_venue = min(limit // len(baselines), (hours * 60) // bucket_min)
+        # The query's row limit, shared out so no venue is cut off.
+        points_per_venue = min(20_000 // len(baselines), (hours * 60) // bucket_minutes)
         out: list[Row] = []
         for exchange, (oi_base, ratio_base) in baselines.items():
             for k in range(points_per_venue, 0, -1):
-                ts = now - timedelta(minutes=k * bucket_min)
+                ts = now - timedelta(minutes=k * bucket_minutes)
                 i = int(ts.timestamp() // 60)
                 oi = oi_base * (1 + 0.08 * math.sin(i / 290) + 0.025 * _u(f"ratio-oi:{exchange}", i))
                 ratio = ratio_base * (1 + 0.18 * math.sin(i / 180) + 0.06 * _u(f"ratio:{exchange}", i))
@@ -834,7 +772,6 @@ class MockStorage:
                 })
         return out
 
-
     # Only venues with a websocket adapter produce flow, so the mock mirrors
     # that rather than inventing it for all nine — and it keeps the page to the
     # three-colour venue palette that validates cleanly on the dark surface.
@@ -844,10 +781,7 @@ class MockStorage:
         ("binance_perp", "binance",    "{a}/USDT", 8),
     ]
 
-    def trade_flow_multi(
-        self, symbols: list[str], hours: int = 6,
-        bucket_minutes: int | None = None, limit: int = 20_000,
-    ) -> list[Row]:
+    def trade_flow_multi(self, symbols: list[str], hours: int, bucket_minutes: int) -> list[Row]:
         """Synthetic order flow that actually shows the behaviour the page is
         for: takers flattening ahead of a funding settlement and re-entering
         after it, with size participating more heavily than usual.
@@ -856,8 +790,6 @@ class MockStorage:
         nothing, so the generator models the dodge explicitly — direction is
         deterministic per (venue, asset) so a refresh never changes the story.
         """
-        wanted = set(symbols)
-        bucket_min = bucket_minutes or (1 if hours <= 6 else 5 if hours <= 48 else 60)
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         out: list[Row] = []
 
@@ -865,16 +797,15 @@ class MockStorage:
             period = fh * 60                      # settlement cadence, minutes
             for asset, base in _BASES.items():
                 sym = pattern.format(a=asset)
-                if sym not in wanted:
+                if sym not in symbols:
                     continue
                 seed = f"flow:{exchange}:{sym}"
                 # which way this market dodges: deterministic, not random
                 direction = 1 if _u(seed, 7) > 0 else -1
                 liquidity = 1.0 if asset in ("BTC", "ETH") else 0.35
 
-                n = min(limit, (hours * 60) // bucket_min)
-                for k in range(n, 0, -1):
-                    ts = now - timedelta(minutes=k * bucket_min)
+                for k in range((hours * 60) // bucket_minutes, 0, -1):
+                    ts = now - timedelta(minutes=k * bucket_minutes)
                     i = int(ts.timestamp() // 60)
                     offset = i % period
                     to_next, since_last = period - offset, offset
@@ -939,7 +870,7 @@ class MockStorage:
         end = int(datetime.now(UTC).timestamp() // 300) * 300
         out: list[Row] = []
         for addr in addresses:
-            if symbol not in _MOCK_WALLET_MARKETS.get(_MOCK_VENUE.get(addr), ()):
+            if symbol not in _MOCK_WALLET_MARKETS[_MOCK_VENUE[addr]]:
                 continue
             for i, t in enumerate(range(start, end, 300)):
                 if _u(f"{addr}:{symbol}:gap", i) > 0.6:
@@ -956,20 +887,17 @@ class MockStorage:
         return [{"wallet": a,
                  "notional": Decimal(f"{60_000_000 + 130_000_000 * (_u(f'{a}:volume', 0) + 1) / 2:.0f}"),
                  "fills": 2_000 + int(9_000 * (_u(f"{a}:fills", 0) + 1) / 2)}
-                for a in addresses if a in _MOCK_VENUE]
+                for a in addresses]
 
     def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:
-        # same numbers as venue_volume()'s mock latest, keyed the way the real
-        # query returns them
-        vols = {"binance": 35.7e9, "bybit": 13.0e9,
-                "hyperliquid": 10.2e9, "lighter": 6.55e9, "extended": 1.9e9, "qfex": 0.45e9}
-        return {ex: Decimal(str(vols[ex])) for ex in exchanges if ex in vols}
+        return {r["exchange"]: r["volume_total"] for r in self.venue_volume()["latest"]
+                if r["exchange"] in exchanges}
 
     def wallet_fills(self, addresses: list[str], since: datetime) -> list[Row]:
         out = []
         for address in addresses:
-            venue = _MOCK_VENUE.get(address)
-            for i, sym in enumerate(_MOCK_WALLET_MARKETS.get(venue, ())):
+            venue = _MOCK_VENUE[address]
+            for i, sym in enumerate(_MOCK_WALLET_MARKETS[venue]):
                 for side in ("buy", "sell"):
                     out.append({
                         "wallet": address, "exchange": venue, "symbol": sym, "market_type": "perp",
@@ -1022,7 +950,7 @@ class MockStorage:
         out: list[Row] = []
         for slot in range(int(now.timestamp() // 3), int(since.timestamp() // 3) - 1, -1):
             for address in addresses:
-                fill = _mock_fill(address, slot, shifted_from) if address in _MOCK_LABEL else None
+                fill = _mock_fill(address, slot, shifted_from)
                 if fill and since <= fill["ts"] <= now and fill["notional"] >= Decimal(str(min_notional)):
                     out.append(fill)
             if len(out) >= limit:
@@ -1037,8 +965,6 @@ class MockStorage:
         shifted_from = (int(now) // 900 - 3) * 900
         out: list[Row] = []
         for address in addresses:
-            if address not in _MOCK_LABEL:
-                continue
             fills_per_hour, average, _ = _MOCK_PROFILE[_MOCK_LABEL[address]]
             for start in range(int(since.timestamp()) // 900 * 900, int(now) + 1, 900):
                 i = start // 900
@@ -1060,8 +986,6 @@ class MockStorage:
         hours = max((now - since).total_seconds() / 3_600, 0.0)
         out: list[Row] = []
         for address in addresses:
-            if address not in _MOCK_LABEL:
-                continue
             label = _MOCK_LABEL[address]
             fills_per_hour, average, _ = _MOCK_PROFILE[label]
             taken = fills_per_hour * average * _mock_taker_share(address, now.timestamp(), 0) * hours
@@ -1081,8 +1005,6 @@ class MockStorage:
         markets: dict[tuple, dict] = {}
         for t in self.large_trades(since, 1_000_000):
             for account, bought in ((t["buyer"], True), (t["seller"], False)):
-                if account is None:
-                    continue
                 m = markets.setdefault((t["exchange"], account, t["symbol"]), {
                     "trades": 0, "notional": Decimal(0), "bought": Decimal(0),
                     "taker_notional": Decimal(0), "last_ts": t["ts"]})
@@ -1114,10 +1036,10 @@ class MockStorage:
         return [{"exchange": _MOCK_VENUE[a], "wallet": a, "ts": datetime.fromtimestamp(ts, tz=UTC),
                  "equity": None if _MOCK_EQUITY[a] is None else Decimal(str(_MOCK_EQUITY[a])),
                  "positions": len(_mock_position_rows(a, ts))}
-                for a in addresses if a in _MOCK_POSITIONS]
+                for a in addresses]
 
     def wallet_positions_at(self, snapshots: list[tuple[str, str, datetime]]) -> list[Row]:
-        return [row for _, wallet, ts in snapshots if wallet in _MOCK_POSITIONS
+        return [row for _, wallet, ts in snapshots
                 for row in _mock_position_rows(wallet, int(ts.timestamp()))]
 
     def wallet_position_history(self, symbol: str, addresses: list[str], since: datetime) -> list[Row]:
@@ -1126,10 +1048,9 @@ class MockStorage:
         out: list[Row] = []
         for ts in range(-(-int(since.timestamp()) // step) * step, end + 1, step):
             for address in addresses:
-                if address in _MOCK_POSITIONS:
-                    size = _mock_position_size(address, symbol, ts) if symbol in _MOCK_POSITIONS[address] else 0.0
-                    out.append({"wallet": address, "ts": datetime.fromtimestamp(ts, tz=UTC),
-                                "size": Decimal(f"{size:.6f}")})
+                size = _mock_position_size(address, symbol, ts) if symbol in _MOCK_POSITIONS[address] else 0.0
+                out.append({"wallet": address, "ts": datetime.fromtimestamp(ts, tz=UTC),
+                            "size": Decimal(f"{size:.6f}")})
         return out
 
     # (exchange, canonical symbol, base price) for mock liquidations.

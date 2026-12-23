@@ -133,10 +133,6 @@ class DiscordNotifier:
         self._held: dict[str, _Held] = {}       # alert group -> changes to post
         self._posted: dict[str, str] = {}       # job_id -> status last posted
 
-    @property
-    def enabled(self) -> bool:
-        return bool(self._url or self._urls)
-
     def webhook_for(self, channel: Channel) -> str:
         """'own', 'default' or 'off': where the channel's posts go."""
         return "own" if channel in self._urls else "default" if self._url else "off"

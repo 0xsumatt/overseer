@@ -144,10 +144,6 @@ class OHLCV:
     close: Decimal
     volume: Decimal
 
-    @property
-    def key(self) -> tuple[str, str, str, str, datetime]:
-        return (self.exchange, self.market_type, self.symbol, self.interval, self.ts)
-
 
 @dataclass(frozen=True, slots=True)
 class FundingRate:
@@ -164,10 +160,6 @@ class FundingRate:
     ts: datetime                 # funding settlement time, UTC
     rate: Decimal                # per-interval rate (e.g. 0.0001 = 1bp)
     interval_hours: int          # 1 (HL), 8 or 4 (Binance)
-
-    @property
-    def key(self) -> tuple[str, str, datetime]:
-        return (self.exchange, self.symbol, self.ts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,10 +182,6 @@ class LiquiditySnapshot:
     next_funding_at: datetime | None = None
     funding_premium: Decimal | None = None
 
-    @property
-    def key(self) -> tuple[str, str, datetime]:
-        return (self.exchange, self.symbol, self.ts)
-
 
 @dataclass(frozen=True, slots=True)
 class TopOfBook:
@@ -210,22 +198,10 @@ class TopOfBook:
 
 
 @dataclass(frozen=True, slots=True)
-class OrderBookSnapshot:
-    """Persisted executable top-of-book quote for spread history."""
+class OrderBookSnapshot(TopOfBook):
+    """A quote as stored for spread history, with its market type."""
 
-    exchange: Exchange
     market_type: MarketType
-    symbol: str
-    quote_currency: QuoteCurrency
-    ts: datetime
-    bid_price: Decimal
-    bid_size: Decimal
-    ask_price: Decimal
-    ask_size: Decimal
-
-    @property
-    def key(self) -> tuple[str, str, str, datetime]:
-        return (self.exchange, self.market_type, self.symbol, self.ts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,10 +240,6 @@ class TradeFlow:
     low: Decimal
     close: Decimal
 
-    @property
-    def key(self) -> tuple[str, str, str, datetime]:
-        return (self.exchange, self.market_type, self.symbol, self.bucket)
-
 
 @dataclass(frozen=True, slots=True)
 class VenueVolume:
@@ -280,10 +252,6 @@ class VenueVolume:
     volume_total: Decimal
     volume_spot: Decimal | None
     volume_perp: Decimal | None
-
-    @property
-    def key(self) -> tuple[str, datetime]:
-        return (self.exchange, self.ts)
 
 
 @dataclass(frozen=True, slots=True)

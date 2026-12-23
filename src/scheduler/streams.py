@@ -6,12 +6,12 @@ import logging
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Protocol
 
 from core.enums import Side
 from core.models import LargeTrade, Liquidation, Trade, WalletFill
 from data_collection.streams import BaseExchangeStream
 from data_collection.ws import WsClient
+from scheduler.capture import SettlementCapture
 from scheduler.jobs import JobOutcome, _record_and_alert
 from scheduler.notify import DiscordNotifier
 from storage.buffer import FlowBuffer, WriteBuffer
@@ -25,6 +25,7 @@ log = logging.getLogger("overseer.streams")
 BACKFILL_LIMIT = timedelta(hours=1)
 # Markets are re-listed this often, so new listings join the subscription.
 REDISCOVER_SECONDS = 6 * 3600.0
+HEARTBEAT_SECONDS = 30.0
 
 Backfill = Callable[[str, datetime], Awaitable[Sequence[WalletFill]]]
 
@@ -90,19 +91,6 @@ def liquidations(records: Sequence[Trade | Liquidation], min_usd: Decimal) -> li
     return [r for r in out if r.notional >= min_usd]
 
 
-class CaptureGate(Protocol):
-    """Decides which records are worth keeping — see scheduler/capture.py.
-
-    Two levels because a frame's symbol is only known after parsing it:
-    `venue_open` is the cheap pre-parse check, `is_open` filters parsed
-    records. A stream with no gate keeps everything, so the same supervisor
-    serves continuous-tape and windowed-capture modes unchanged.
-    """
-
-    def venue_open(self, exchange: str) -> bool: ...
-    def is_open(self, exchange: str, symbol: str) -> bool: ...
-
-
 def _status(
     health, dropped_delta: int, silence_seconds: float | None
 ) -> tuple[str, str | None]:
@@ -131,24 +119,21 @@ async def run_stream(
     state: dict[str, str],
     stop: asyncio.Event,
     *,
-    gate: CaptureGate | None = None,
+    gate: SettlementCapture | None = None,
     wallets: Collection[str] = (),
     large_trade_usd: Decimal | None = None,
     liquidation_usd: Decimal | None = None,
     backfill: Backfill | None = None,
-    heartbeat_seconds: float = 30.0,
-    max_rows: int = 1000,
-    max_seconds: float = 2.0,
 ) -> None:
     """One venue's trade stream, or its liquidation stream. Configured markets
     feed the 1-minute flow and the settlement tape; every subscribed market
     (all of them, where `stream.all_markets`) feeds the tracked wallets' fills
     and large trades, and liquidations of at least `liquidation_usd`."""
-    tape = WriteBuffer(storage, "write_trades", max_rows=max_rows, max_seconds=max_seconds)
+    tape = WriteBuffer(storage, "write_trades")
     flow = FlowBuffer(storage)
-    fills = WriteBuffer(storage, "write_wallet_fills", max_rows=max_rows, max_seconds=max_seconds)
-    large = WriteBuffer(storage, "write_large_trades", max_rows=max_rows, max_seconds=max_seconds)
-    liquidated = WriteBuffer(storage, "write_liquidations", max_rows=max_rows, max_seconds=max_seconds)
+    fills = WriteBuffer(storage, "write_wallet_fills")
+    large = WriteBuffer(storage, "write_large_trades")
+    liquidated = WriteBuffer(storage, "write_liquidations")
     buffers = {"tape": tape, "wallet-fills": fills, "large-trades": large, "liquidations": liquidated}
 
     exchange = str(stream.exchange)
@@ -203,7 +188,6 @@ async def run_stream(
         keepalive_seconds=stream.keepalive_seconds,
         send_interval=stream.send_interval,
         on_connect=on_connect,
-        headers={"User-Agent": "overseer/0.1"},
     )
 
     async def discover() -> None:
@@ -232,10 +216,10 @@ async def run_stream(
         seen_dropped = 0
         while not stop.is_set():
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=heartbeat_seconds)
+                await asyncio.wait_for(stop.wait(), timeout=HEARTBEAT_SECONDS)
             if stop.is_set():
                 return
-            health = client.health(reset_frames=True)
+            health = client.health()
             total_written = sum(b.written for b in buffers.values()) + flow.written
             total_dropped = sum(b.dropped for b in buffers.values())
             written_delta = total_written - seen_written

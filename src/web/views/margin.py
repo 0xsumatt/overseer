@@ -5,7 +5,6 @@ books, margin rules and stored funding."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 
 from flask import Blueprint, current_app, jsonify, request
@@ -17,22 +16,15 @@ from core.execution_funding import HOLD_HOURS
 from core.margin import Position, capital_cost, same_safety
 from data_collection.exchanges.registry import REGISTRY
 from data_collection.execution_reader import ExecutionReader, ReaderBusy, ReaderFailure
-from web.views.execution import execution_assets, holding_funding_for
+from web.views.execution import execution_assets, holding_funding_for, no_store
 
 bp = Blueprint("margin_api", __name__, url_prefix="/api/margin")
+bp.after_request(no_store)
 
 MIN_SIZE, MAX_SIZE = Decimal(100), Decimal(50_000_000)
 MIN_MOVE, MAX_MOVE = Decimal("0.1"), Decimal(100)   # percent of entry
 DEFAULT_MOVE = "10"
 RANKS = ("cost", "capital")
-
-
-@bp.after_request
-def no_store(response):
-    response.headers["Cache-Control"] = "private, no-store"
-    response.headers["Pragma"] = "no-cache"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
 
 
 @bp.errorhandler(413)
@@ -131,7 +123,6 @@ def calculate():
     except ValueError as error:
         return jsonify(error=str(error)), 400
     move = move_percent / 100
-    requested_at = datetime.now(timezone.utc)
     listings = [execution_fees.execution_listings(registry, asset) for asset, _long, _size in legs]
     venues = [venue for venue in listings[0] if all(venue in each for each in listings)]
     reader: ExecutionReader = current_app.extensions["execution_reader"]
@@ -144,7 +135,7 @@ def calculate():
         return jsonify(error="Execution reader is busy. Try again shortly."), 503
     except ReaderFailure:
         return jsonify(error="Public execution snapshots are unavailable. Try again shortly."), 502
-    now = datetime.now(timezone.utc)
+    now = max(snapshot["completed_at"] for snapshot in snapshots)
     notional = sum(size for _asset, _long, size in legs)
     priced = []
     for (asset, long, size), leg_listings, snapshot in zip(legs, listings, snapshots):
@@ -162,7 +153,7 @@ def calculate():
         fx = {currency: Decimal(value) for currency, value in snapshot["fx"]["rates"].items()}
         estimates = round_trip_estimates(snapshot["books"], Side.BUY if long else Side.SELL, fees, fx, now,
                                          funding_bps, notionals=(size,))
-        priced.append((estimates, funding or {}, fx, {book.venue: book for book in snapshot["books"]}, taker))
+        priced.append((estimates, funding or {}, fx, leg_books, taker))
 
     rows = []
     with localcontext() as context:
@@ -241,7 +232,7 @@ def calculate():
         legs=[{"asset": asset, "direction": "long" if long else "short", "size_usd": str(size)}
               for asset, long, size in legs],
         move=format(move_percent, "f"), hold_hours=hold, rate=str(annual_rate * 100), rank=rank,
-        requested_at=requested_at.isoformat(), completed_at=now.isoformat(),
+        completed_at=now.isoformat(),
         reference_prices=[estimates["reference_price_usd"] for estimates, *_ in priced],
         venues=rows,
     )

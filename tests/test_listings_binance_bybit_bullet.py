@@ -1,27 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
-
-import pytest
 
 from core.models import Listing
-from data_collection.base import Capability
 from data_collection.exchanges.binance import BinanceFuturesScraper, BinanceSpotScraper
 from data_collection.exchanges.bullet import BulletScraper
 from data_collection.exchanges.bybit import BybitPerpScraper, BybitSpotScraper
-
-
-class RoutingHTTP:
-    def __init__(self, responses: dict[str, Any]) -> None:
-        self.responses = responses
-        self.calls: list[tuple[str, dict[str, str]]] = []
-
-    async def get_json(self, url: str, *, params: dict[str, str] | None = None, **_: Any) -> Any:
-        self.calls.append((url, dict(params or {})))
-        for marker, response in self.responses.items():
-            if marker in url:
-                return response(params or {}) if callable(response) else response
-        raise AssertionError(f"unexpected request: {url}")
+from fakes import FakeHTTP
 
 
 def _binance(symbol: str, base: str, quote: str, status: str, contract: str | None = None) -> dict:
@@ -31,9 +15,8 @@ def _binance(symbol: str, base: str, quote: str, status: str, contract: str | No
     return row
 
 
-@pytest.mark.asyncio
 async def test_binance_spot_lists_open_and_pre_trading_usdt_pairs() -> None:
-    http = RoutingHTTP({"/api/v3/exchangeInfo": {"symbols": [
+    http = FakeHTTP({"/api/v3/exchangeInfo": {"symbols": [
         _binance("BTCUSDT", "BTC", "USDT", "TRADING"),
         _binance("NEWUSDT", "NEW", "USDT", "PRE_TRADING"),
         _binance("OLDUSDT", "OLD", "USDT", "BREAK"),        # delisted
@@ -41,15 +24,13 @@ async def test_binance_spot_lists_open_and_pre_trading_usdt_pairs() -> None:
         _binance("ETHUSDC", "ETH", "USDC", "TRADING"),
     ]}})
     scraper = BinanceSpotScraper(http)
-    assert Capability.MARKETS in scraper.capabilities
     assert await scraper.fetch_markets() == [
         Listing("BTC/USDT", "BTC"), Listing("NEW/USDT", "NEW"),
     ]
 
 
-@pytest.mark.asyncio
 async def test_binance_futures_lists_usdt_perps_only() -> None:
-    http = RoutingHTTP({"/fapi/v1/exchangeInfo": {"symbols": [
+    http = FakeHTTP({"/fapi/v1/exchangeInfo": {"symbols": [
         _binance("BTCUSDT", "BTC", "USDT", "TRADING", "PERPETUAL"),
         _binance("NVDAUSDT", "NVDA", "USDT", "TRADING", "TRADIFI_PERPETUAL"),
         _binance("NEWUSDT", "NEW", "USDT", "PENDING_TRADING", "PERPETUAL"),
@@ -59,21 +40,18 @@ async def test_binance_futures_lists_usdt_perps_only() -> None:
         _binance("GONEUSDT", "GONE", "USDT", "CLOSE", "PERPETUAL"),
     ]}})
     scraper = BinanceFuturesScraper(http)
-    assert Capability.MARKETS in scraper.capabilities
     assert await scraper.fetch_markets() == [
         Listing("BTC/USDT", "BTC"), Listing("NVDA/USDT", "NVDA"), Listing("NEW/USDT", "NEW"),
     ]
 
 
-@pytest.mark.asyncio
 async def test_bullet_lists_trading_perps_as_configured() -> None:
-    http = RoutingHTTP({"/fapi/v1/exchangeInfo": {"symbols": [
+    http = FakeHTTP({"/fapi/v1/exchangeInfo": {"symbols": [
         _binance("BTC-USD", "BTC", "USD", "TRADING", "CryptoPerp"),
         _binance("GOLD-USD", "GOLD", "USD", "TRADING", "RwaPerpCommodities"),
         _binance("OLD-USD", "OLD", "USD", "CLOSE", "CryptoPerp"),
     ]}})
     scraper = BulletScraper(http)
-    assert Capability.MARKETS in scraper.capabilities
     assert await scraper.fetch_markets() == [
         Listing("BTC-USD", "BTC"), Listing("GOLD-USD", "GOLD"),
     ]
@@ -90,7 +68,6 @@ def _ok(rows: list[dict], cursor: str = "") -> dict:
     return {"retCode": 0, "result": {"list": rows, "nextPageCursor": cursor}}
 
 
-@pytest.mark.asyncio
 async def test_bybit_perp_pages_and_adds_pre_launch() -> None:
     def instruments(params: dict[str, str]) -> dict:
         assert params["category"] == "linear" and params["limit"] == "1000"
@@ -108,9 +85,8 @@ async def test_bybit_perp_pages_and_adds_pre_launch() -> None:
             _bybit("1000PEPEUSDT", "1000PEPE", "USDT", "Trading", "LinearPerpetual"),
         ])
 
-    http = RoutingHTTP({"/v5/market/instruments-info": instruments})
+    http = FakeHTTP({"/v5/market/instruments-info": instruments})
     scraper = BybitPerpScraper(http)
-    assert Capability.MARKETS in scraper.capabilities
     assert await scraper.fetch_markets() == [
         Listing("BTC/USDT", "BTC"),
         Listing("1000PEPE/USDT", "1000PEPE"),
@@ -119,15 +95,13 @@ async def test_bybit_perp_pages_and_adds_pre_launch() -> None:
     assert len(http.calls) == 3
 
 
-@pytest.mark.asyncio
 async def test_bybit_spot_lists_usdt_pairs_in_one_request() -> None:
-    http = RoutingHTTP({"/v5/market/instruments-info": _ok([
+    http = FakeHTTP({"/v5/market/instruments-info": _ok([
         _bybit("BTCUSDT", "BTC", "USDT", "Trading"),
         _bybit("BTCUSDC", "BTC", "USDC", "Trading"),
         _bybit("OLDUSDT", "OLD", "USDT", "Closed"),
     ])})
     scraper = BybitSpotScraper(http)
-    assert Capability.MARKETS in scraper.capabilities
     assert await scraper.fetch_markets() == [Listing("BTC/USDT", "BTC")]
     assert http.calls == [
         ("https://api.bybit.com/v5/market/instruments-info",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 
 from flask import Blueprint, current_app, jsonify, request
@@ -145,7 +145,6 @@ def quote():
         asset, trade, hold, listings, selected, discounts = _request_parameters(registry)
     except ValueError as error:
         return jsonify(error=str(error)), 400
-    requested_at = datetime.now(timezone.utc)
     reader: ExecutionReader = current_app.extensions["execution_reader"]
     try:
         snapshot = reader.capture(listings)
@@ -153,7 +152,7 @@ def quote():
         return jsonify(error="Execution reader is busy. Refresh again shortly."), 503
     except ReaderFailure:
         return jsonify(error="Public execution snapshots are unavailable. Refresh again shortly."), 502
-    now = datetime.now(timezone.utc)
+    now = snapshot["completed_at"]
     asset_class = registry.metadata(asset).asset_class
     books = {book.venue: book for book in snapshot["books"]}
     rates = {venue: execution_fees.market_taker_bps(
@@ -199,7 +198,7 @@ def quote():
         rows.append(row)
     return jsonify(
         asset=asset, asset_label=registry.metadata(asset).label, side=trade, hold_hours=hold,
-        requested_at=requested_at.isoformat(), completed_at=now.isoformat(),
+        completed_at=now.isoformat(),
         reference_price_usd=result["reference_price_usd"], notionals=result["notionals"],
         quantities=result["quantities"], fx=snapshot["fx"], venues=rows,
     )

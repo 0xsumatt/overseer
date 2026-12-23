@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import random
 from typing import Any
 
@@ -10,14 +11,8 @@ from aiosonic.timeout import Timeouts
 
 from data_collection.ratelimit import RateLimiter
 
-_RETRYABLE_EXC: tuple[type[BaseException], ...] = (
-    _aio.BaseTimeout,
-    _aio.ConnectionDisconnected,
-    _aio.HttpParsingError,
-    asyncio.TimeoutError,
-    ConnectionError,
-    OSError,
-)
+# OSError covers dropped connections and the event loop's own timeouts.
+_RETRYABLE_EXC = (_aio.BaseTimeout, _aio.ConnectionDisconnected, _aio.HttpParsingError, OSError)
 
 
 class HttpError(Exception):
@@ -29,17 +24,8 @@ class HttpError(Exception):
         self.body = body
 
 
-def _header(resp: Any, name: str) -> str | None:
-    """Case-insensitive header lookup (aiosonic's HttpHeaders preserves case)."""
-    target = name.lower()
-    for key, value in resp.headers.items():
-        if key.lower() == target:
-            return value
-    return None
-
-
 def _retry_after(resp: Any) -> float | None:
-    raw = _header(resp, "retry-after")
+    raw = resp.headers.get("retry-after")
     if raw is None:
         return None
     try:
@@ -63,16 +49,12 @@ class HttpClient:
         limiter: RateLimiter | None = None,
         default_headers: dict[str, str] | None = None,
         max_retries: int = 3,
-        backoff_base: float = 0.5,
-        backoff_max: float = 30.0,
         connect_timeout: float = 5.0,
         read_timeout: float = 20.0,
     ) -> None:
         self._limiter = limiter
         self._headers = {"Accept-Encoding": "gzip", **(default_headers or {})}
         self._max_retries = max_retries
-        self._backoff_base = backoff_base
-        self._backoff_max = backoff_max
         self._timeouts = Timeouts(sock_connect=connect_timeout, sock_read=read_timeout)
         self._client = HTTPClient(connector=TCPConnector(timeouts=self._timeouts))
 
@@ -83,11 +65,6 @@ class HttpClient:
         if self._limiter is not None:
             self._limiter.pause(seconds)
 
-    def _backoff(self, attempt: int) -> float:
-       
-        ceiling = min(self._backoff_max, self._backoff_base * (2 ** attempt))
-        return random.uniform(0.0, ceiling)
-
     async def request(
         self,
         method: str,
@@ -96,69 +73,37 @@ class HttpClient:
         params: dict[str, str] | None = None,
         headers: dict[str, str] | None = None,
         json: Any | None = None,
-        data: Any | None = None,
         weight: float = 1.0,
-        retry: bool = True,
     ) -> Any:
-    
         merged = {**self._headers, **(headers or {})}
-        call = getattr(self._client, method.lower())
-        max_retries = self._max_retries if retry else 0
-
-        
-        body_kwargs: dict[str, Any] = {}
-        if json is not None:
-            body_kwargs["json"] = json
-        if data is not None:
-            body_kwargs["data"] = data
-
-        attempt = 0
-        while True:
+        call = getattr(self._client, method)
+        body = {} if json is None else {"json": json}
+        for attempt in itertools.count():
             if self._limiter is not None:
                 await self._limiter.acquire(weight)
-
+            wait = None
             try:
-                resp = await call(
-                    url,
-                    params=params,
-                    headers=merged,
-                    timeouts=self._timeouts,
-                    **body_kwargs,
-                )
+                resp = await call(url, params=params, headers=merged, timeouts=self._timeouts, **body)
             except _RETRYABLE_EXC as exc:
-                if attempt >= max_retries:
-                    raise HttpError(
-                        None, f"network error after {attempt} retries: {exc!r}"
-                    ) from exc
-                await asyncio.sleep(self._backoff(attempt))
-                attempt += 1
-                continue
-
-            status = resp.status_code
-
-            if 200 <= status < 300:
-                return resp
-
-            if status == 429:
-                wait = _retry_after(resp)
-              
-                if wait is not None and self._limiter is not None:
-                    self._limiter.pause(wait)
-                if attempt >= max_retries:
-                    raise HttpError(429, "rate limited", await resp.text())
-                await asyncio.sleep(wait if wait is not None else self._backoff(attempt))
-                attempt += 1
-                continue
-
-            if status >= 500:
-                if attempt >= max_retries:
-                    raise HttpError(status, "server error", await resp.text())
-                await asyncio.sleep(self._backoff(attempt))
-                attempt += 1
-                continue
-
-          
-            raise HttpError(status, "client error", await resp.text())
+                if attempt >= self._max_retries:
+                    raise HttpError(None, f"network error after {attempt} retries: {exc!r}") from exc
+            else:
+                status = resp.status_code
+                if 200 <= status < 300:
+                    return resp
+                if status == 429:
+                    problem, wait = "rate limited", _retry_after(resp)
+                    if wait is not None:
+                        self.pause(wait)
+                elif status >= 500:
+                    problem = "server error"
+                else:
+                    raise HttpError(status, "client error", await resp.text())
+                if attempt >= self._max_retries:
+                    raise HttpError(status, problem, await resp.text())
+            if wait is None:
+                wait = random.uniform(0.0, min(30.0, 0.5 * 2 ** attempt))
+            await asyncio.sleep(wait)
 
     async def get_json(
         self,
@@ -173,47 +118,8 @@ class HttpClient:
         )
         return await resp.json()
 
-    async def post_json(
-        self,
-        url: str,
-        *,
-        json: Any | None = None,
-        data: Any | None = None,
-        params: dict[str, str] | None = None,
-        headers: dict[str, str] | None = None,
-        weight: float = 1.0,
-        retry: bool = True,
-    ) -> Any:
-        """POST a body and parse the JSON response.
-
-        Pass ``json=`` for a JSON body (the common case — JSON-RPC nodes and
-        POST-style query endpoints) or ``data=`` for a form/raw body. Body
-        signing for authenticated endpoints stays in the adapter; this client
-        just sends what it's handed.
-        """
-        resp = await self.request(
-            "post",
-            url,
-            params=params,
-            headers=headers,
-            json=json,
-            data=data,
-            weight=weight,
-            retry=retry,
-        )
-        return await resp.json()
+    async def post_json(self, url: str, *, json: Any, weight: float = 1.0) -> Any:
+        return await (await self.request("post", url, json=json, weight=weight)).json()
 
     async def aclose(self) -> None:
-        """Best-effort connection-pool teardown."""
-        connector = getattr(getattr(self, "_client", None), "connector", None)
-        cleanup = getattr(connector, "cleanup", None)
-        if cleanup is not None:
-            result = cleanup()
-            if asyncio.iscoroutine(result):
-                await result
-
-    async def __aenter__(self) -> "HttpClient":
-        return self
-
-    async def __aexit__(self, *exc) -> None:
-        await self.aclose()
+        await self._client.connector.cleanup()

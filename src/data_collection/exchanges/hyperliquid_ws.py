@@ -8,22 +8,16 @@ from typing import ClassVar
 
 from core.enums import Exchange, Side
 from core.models import Trade
-from data_collection.base import Capability
 from data_collection.exchanges.hyperliquid import HyperliquidScraper
-from data_collection.http import HttpClient
-from data_collection.ratelimit import RateLimiter
 from data_collection.streams import BaseExchangeStream
 from data_collection.ws import json_frame
 
-INFO_URL = "https://api.hyperliquid.xyz/info"
 _PING = json_frame({"method": "ping"})
 
 
 class HyperliquidTradesStream(BaseExchangeStream):
     exchange: ClassVar[Exchange] = Exchange.HYPERLIQUID
     ws_url: ClassVar[str] = "wss://api.hyperliquid.xyz/ws"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "trades"
     names_accounts: ClassVar[bool] = True
     # Hyperliquid closes a connection it has sent nothing on for 60 seconds;
     # a quiet market must not cost the socket (subscriptions stay within its
@@ -35,16 +29,10 @@ class HyperliquidTradesStream(BaseExchangeStream):
         `dexes`, when `all_markets`; configured symbols are always kept."""
         if not self.all_markets:
             return
-        http = HttpClient(limiter=RateLimiter.per_minute(1200, burst=60),
-                          default_headers={"User-Agent": "overseer/0.1"})
-        try:
-            names: list[str] = []
+        names: list[str] = []
+        async with HyperliquidScraper(self._http) as scraper:
             for dex in ("", *self.dexes):
-                request = {"type": "meta", "dex": dex} if dex else {"type": "meta"}
-                meta = await http.post_json(INFO_URL, json=request, weight=20)
-                names.extend(asset["name"] for asset in meta["universe"] if not asset.get("isDelisted"))
-        finally:
-            await http.aclose()
+                names.extend(await scraper.listed(dex, weight=20))
         self.markets = tuple(dict.fromkeys((*self.symbols, *names)))
 
     def subscribe_frames(self) -> Sequence[bytes]:

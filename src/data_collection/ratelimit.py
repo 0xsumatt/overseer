@@ -83,12 +83,3 @@ class RateLimiter:
                 # not enough yet — wait for the deficit to refill, then re-check
                 deficit = weight - self._tokens
                 await asyncio.sleep(deficit / self._rate)
-
-    # -- ergonomic ``async with limiter:`` for weight-1 calls ---------------------
-
-    async def __aenter__(self) -> "RateLimiter":
-        await self.acquire(1.0)
-        return self
-
-    async def __aexit__(self, *exc) -> None:
-        return None

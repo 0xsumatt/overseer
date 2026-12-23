@@ -22,7 +22,7 @@
     paletteToggle.setAttribute('aria-pressed', String(on));
     paletteToggle.querySelector('[data-palette-state]').textContent = on ? 'on' : 'off';
   }
-  paletteToggle?.addEventListener('click', () => {
+  paletteToggle.addEventListener('click', () => {
     if (root.dataset.palette) {
       delete root.dataset.palette;
       localStorage.removeItem('overseer.palette');
@@ -33,7 +33,7 @@
     showPalette();
     if (window.LightweightCharts) location.reload();
   });
-  if (paletteToggle) showPalette();
+  showPalette();
 
   const toolsNavControls = [...document.querySelectorAll('[data-tools-nav]')];
   function setToolsMenu(control, open, restoreFocus = false) {
@@ -61,31 +61,28 @@
       }
     });
   });
-  document.addEventListener('pointerdown', event => {
-    toolsNavControls.forEach(control => {
-      if (!control.contains(event.target)) setToolsMenu(control, false);
+  for (const type of ['pointerdown', 'focusin']) {
+    document.addEventListener(type, event => {
+      toolsNavControls.forEach(control => {
+        if (!control.contains(event.target)) setToolsMenu(control, false);
+      });
     });
-  });
-  document.addEventListener('focusin', event => {
-    toolsNavControls.forEach(control => {
-      if (!control.contains(event.target)) setToolsMenu(control, false);
-    });
-  });
+  }
 
   const mobileMenuTrigger = document.getElementById('mobile-menu-trigger');
+  if (!mobileMenuTrigger) return;   // the sign-in page has no navigation
   const mobilePrimaryNav = document.getElementById('mobile-primary-nav');
   function setMobileMenu(open) {
-    if (!mobileMenuTrigger || !mobilePrimaryNav) return;
     mobilePrimaryNav.classList.toggle('hidden', !open);
     mobileMenuTrigger.setAttribute('aria-expanded', String(open));
     mobileMenuTrigger.textContent = open ? 'Close' : 'Menu';
     if (!open) toolsNavControls.forEach(control => setToolsMenu(control, false));
   }
-  mobileMenuTrigger?.addEventListener('click', () => {
+  mobileMenuTrigger.addEventListener('click', () => {
     setMobileMenu(mobileMenuTrigger.getAttribute('aria-expanded') !== 'true');
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && mobileMenuTrigger?.getAttribute('aria-expanded') === 'true') {
+    if (event.key === 'Escape' && mobileMenuTrigger.getAttribute('aria-expanded') === 'true') {
       setMobileMenu(false);
       mobileMenuTrigger.focus();
     }

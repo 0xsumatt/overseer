@@ -7,15 +7,14 @@ from typing import ClassVar
 
 from core.enums import Exchange
 from core.models import Liquidation, Trade
-from data_collection.base import Capability
+from data_collection.http import HttpClient
 
 
 class BaseExchangeStream(ABC):
     exchange: ClassVar[Exchange]
     ws_url: ClassVar[str]
 
-    capabilities: ClassVar[frozenset[Capability]] = frozenset()
-    kind: ClassVar[str] = "stream"
+    kind: ClassVar[str] = "trades"
     # Seconds between the frames sent on connecting, for venues that limit how
     # fast a client may send: Lighter allows 200 messages a minute per IP,
     # subscriptions included, so subscribing to every market takes pacing.
@@ -38,6 +37,7 @@ class BaseExchangeStream(ABC):
         *,
         all_markets: bool = False,
         dexes: Sequence[str] = (),
+        http: HttpClient | None = None,
     ) -> None:
         # Configured markets: the 1-minute flow and the settlement tape.
         self.symbols = tuple(symbols)
@@ -48,6 +48,8 @@ class BaseExchangeStream(ABC):
         self.dexes = tuple(dexes)
         # What the connection subscribes to; discover() can widen it.
         self.markets: tuple[str, ...] = self.symbols
+        # For discover()'s REST reads; the venue's own client unless given.
+        self._http = http
 
     @property
     def stream_id(self) -> str:

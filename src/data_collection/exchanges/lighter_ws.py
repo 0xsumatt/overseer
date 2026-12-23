@@ -8,9 +8,7 @@ from typing import ClassVar
 
 from core.enums import Exchange, MarketType, Side
 from core.models import Trade
-from data_collection.base import Capability
 from data_collection.exchanges.lighter import LighterScraper
-from data_collection.http import HttpClient
 from data_collection.streams import BaseExchangeStream
 from data_collection.ws import json_frame
 
@@ -27,8 +25,6 @@ class LighterTradesStream(BaseExchangeStream):
 
     exchange: ClassVar[Exchange] = Exchange.LIGHTER
     ws_url: ClassVar[str] = "wss://mainnet.zklighter.elliot.ai/stream"
-    capabilities: ClassVar[frozenset[Capability]] = frozenset({Capability.TRADES})
-    kind: ClassVar[str] = "trades"
     names_accounts: ClassVar[bool] = True
     # Liquidations arrive in `liquidation_trades` and typed in `trades`.
     reports_liquidations: ClassVar[bool] = True
@@ -40,27 +36,14 @@ class LighterTradesStream(BaseExchangeStream):
     # live tape never triggers it.
     keepalive_seconds: ClassVar[float | None] = 60.0
 
-    def __init__(
-        self,
-        symbols: Sequence[str] = (),
-        venue: str | None = None,
-        *,
-        all_markets: bool = False,
-        dexes: Sequence[str] = (),
-        http: HttpClient | None = None,
-    ) -> None:
-        super().__init__(symbols, venue, all_markets=all_markets, dexes=dexes)
-        self._http = http
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
         self._ids: dict[str, int] = {}
         self._symbols: dict[int, str] = {}
 
     async def discover(self) -> None:
-        scraper = LighterScraper(self._http)
-        try:
+        async with LighterScraper(self._http) as scraper:
             payload = await scraper.http.get_json(f"{scraper.base_url}/api/v1/orderBooks")
-        finally:
-            if self._http is None:
-                await scraper.aclose()
         perps = sorted(
             (int(m["market_id"]), m["symbol"])
             for m in payload.get("order_books") or []

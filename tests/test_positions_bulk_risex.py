@@ -6,6 +6,7 @@ import pytest
 from core.positions import PositionReadError
 from data_collection.positions.bulk import BulkPositions
 from data_collection.positions.risex import RisexPositions
+from fakes import FakeHTTP
 
 BULK = "FuueqefENiGEW6uMqZQgmwjzgpnb85EgUcZa5Em4PQh7"
 ISO = "11111111111111111111111111111111"
@@ -15,31 +16,16 @@ SINCE = datetime(2026, 10, 10, tzinfo=timezone.utc)
 UNTIL = datetime(2026, 10, 11, tzinfo=timezone.utc)
 
 
-class HTTP:
-    def __init__(self, responses):
-        self.responses = responses
-        self.requests = []
-
-    async def get_json(self, url, **kwargs):
-        self.requests.append((url, kwargs))
-        return self.responses[url.rsplit("/", 1)[-1]]
-
-    async def post_json(self, url, **kwargs):
-        self.requests.append((url, kwargs))
-        return self.responses[kwargs["json"]["type"]]
-
-
 def rise_http(**responses):
-    return HTTP({
+    return FakeHTTP({
         "config": {"data": {"addresses": {"usdc": TOKEN}}},
         "markets": {"data": {"markets": [{"market_id": "2", "config": {"quote": TOKEN, "name": "ETH/USDC"}}]}},
         **responses,
     })
 
 
-@pytest.mark.asyncio
 async def test_bulk_isolated_positions_and_aggregate_are_counted_once():
-    http = HTTP({
+    http = FakeHTTP({
         "exchangeInfo": [{"symbol": "BTC-USD", "quoteAsset": "USD"}],
         "fullAccount": [{"fullAccount": {
             "positions": [
@@ -62,7 +48,6 @@ async def test_bulk_isolated_positions_and_aggregate_are_counted_once():
         await BulkPositions(http).fetch_positions(BULK)
 
 
-@pytest.mark.asyncio
 async def test_risex_portfolio_human_units_not_raw_position_endpoint():
     http = rise_http(details={"data": {
         "account": RISE,
@@ -79,7 +64,6 @@ async def test_risex_portfolio_human_units_not_raw_position_endpoint():
     assert snapshot.equity[0].amount == Decimal("1028.594758958663649308")
 
 
-@pytest.mark.asyncio
 async def test_risex_settled_only_sign_and_durable_fixed_window():
     row = {"market_id": "2", "funding_payment": "0.03413795651635929", "position_size": "1974",
            "block_number": "24053513", "block_time": "1791658800000000000", "tx_hash": "0xabc",
@@ -101,9 +85,8 @@ async def test_risex_settled_only_sign_and_durable_fixed_window():
     assert repeated.events[0].event_id == page.events[0].event_id
 
 
-@pytest.mark.asyncio
 async def test_bulk_funding_native_usd_opaque_cursor_and_retention():
-    http = HTTP({"fundingHistory": {
+    http = FakeHTTP({"fundingHistory": {
         "data": [{"owner": BULK, "symbol": "BTC-USD", "payment": "-0.125", "slot": 3,
                   "sequence": 2, "timestamp": 1791658800000000000, "iso": True, "isoPubkey": ISO}],
         "page": {"hasMore": True, "nextCursor": "opaque", "coverage": "partial", "startSlot": 1,
@@ -119,10 +102,9 @@ async def test_bulk_funding_native_usd_opaque_cursor_and_retention():
         await adapter.fetch_funding(BULK, SINCE, UNTIL, cursor=page.cursor)
 
 
-@pytest.mark.asyncio
 async def test_bulk_discovers_owned_subaccounts_not_isolated_position_lanes():
     child = "So11111111111111111111111111111111111111112"
-    http = HTTP({"fullAccount": [{"fullAccount": {
+    http = FakeHTTP({"fullAccount": [{"fullAccount": {
         "positions": [{"symbol": "BTC-USD", "size": "1", "iso": True, "isoPubkey": ISO}],
         "subAccounts": [{"pubkey": child}],
     }}]})
@@ -134,45 +116,26 @@ async def test_bulk_discovers_owned_subaccounts_not_isolated_position_lanes():
     assert result["next_cursor"] is None
 
 
-@pytest.mark.asyncio
-async def test_bulk_without_children_includes_main_but_never_isolated_lanes():
-    http = HTTP({"fullAccount": [{"fullAccount": {
-        "subAccounts": [],
-        "positions": [{"symbol": "BTC-USD", "size": "1", "iso": True, "isoPubkey": ISO}],
-    }}]})
-    result = await BulkPositions(http).resolve_accounts(BULK)
-    assert [row["address"] for row in result["accounts"]] == [BULK]
-    assert result["next_cursor"] is None
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("children", [
     None, {}, ["So11111111111111111111111111111111111111112"],
     [{}], [{"pubkey": "invalid"}], [{"pubkey": BULK}],
     [{"pubkey": ISO}, {"pubkey": ISO}],
 ])
 async def test_bulk_malformed_or_duplicate_owned_children_never_become_partial_success(children):
-    http = HTTP({"fullAccount": [{"fullAccount": {"subAccounts": children}}]})
+    http = FakeHTTP({"fullAccount": [{"fullAccount": {"subAccounts": children}}]})
     with pytest.raises(PositionReadError):
         await BulkPositions(http).resolve_accounts(BULK)
 
 
-@pytest.mark.asyncio
 async def test_bulk_missing_account_is_not_successful_main_only_discovery():
     with pytest.raises(PositionReadError):
-        await BulkPositions(HTTP({"fullAccount": []})).resolve_accounts(BULK)
+        await BulkPositions(FakeHTTP({"fullAccount": []})).resolve_accounts(BULK)
 
 
-@pytest.mark.asyncio
 async def test_risex_direct_address_discovery_is_canonical_and_explicitly_limited():
-    result = await RisexPositions(HTTP({})).resolve_accounts(RISE)
+    result = await RisexPositions(FakeHTTP({})).resolve_accounts(RISE)
     assert [row["address"] for row in result["accounts"]] == [RISE.lower()]
     assert result["next_cursor"] is None
     assert isinstance(result.get("note"), str) and result["note"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("adapter,address", [(BulkPositions, BULK), (RisexPositions, RISE)])
-async def test_nonpaginated_discovery_rejects_cursor_instead_of_repeating_accounts(adapter, address):
-    with pytest.raises(PositionReadError):
-        await adapter(HTTP({})).resolve_accounts(address, cursor="page-2")

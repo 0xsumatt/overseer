@@ -4,38 +4,17 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-import pytest
-
 from data_collection.exchanges.binance import BinanceFuturesScraper
 from data_collection.exchanges.bullet import BulletScraper
 from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bybit import BybitPerpScraper
 from data_collection.exchanges.extended import ExtendedScraper
-from data_collection.exchanges.hyperliquid import (
-    HyperliquidDeployerScraper,
-    HyperliquidScraper,
-)
+from data_collection.exchanges.hyperliquid import HyperliquidScraper, HyperliquidXyzScraper
 from data_collection.exchanges.lighter import LighterScraper
 from data_collection.exchanges.risex import RiseScraper
 from core.enums import Timeframe
 from data_collection.base import Capability
-
-
-class RoutingHTTP:
-    def __init__(self, responses: dict[str, Any]) -> None:
-        self.responses = responses
-
-    def _response(self, url: str) -> Any:
-        for marker, response in self.responses.items():
-            if marker in url:
-                return response
-        raise AssertionError(f"unexpected request: {url}")
-
-    async def get_json(self, url: str, **_: Any) -> Any:
-        return self._response(url)
-
-    async def post_json(self, url: str, **_: Any) -> Any:
-        return self._response(url)
+from fakes import FakeHTTP
 
 
 def assert_current(
@@ -47,10 +26,9 @@ def assert_current(
     assert (row.next_funding_at is not None) is has_next
 
 
-@pytest.mark.asyncio
 async def test_centralized_and_compatible_tickers_publish_current_funding() -> None:
     binance = BinanceFuturesScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/openInterest": {"openInterest": "10"},
                 "/ticker/24hr": {"quoteVolume": "1000"},
@@ -70,7 +48,7 @@ async def test_centralized_and_compatible_tickers_publish_current_funding() -> N
     assert_current(row, rate="0.0002", index="100.0", hours=4)
 
     bybit = BybitPerpScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/v5/market/tickers": {
                     "retCode": 0,
@@ -96,7 +74,7 @@ async def test_centralized_and_compatible_tickers_publish_current_funding() -> N
     assert_current(row, rate="-0.0003", index="100.0", hours=8)
 
     bullet = BulletScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/openInterest": [{"symbol": "BTC-USD", "openInterest": "10"}],
                 "/ticker/24hr": [{"symbol": "BTC-USD", "quoteVolume": "1000"}],
@@ -121,10 +99,9 @@ async def test_centralized_and_compatible_tickers_publish_current_funding() -> N
     assert_current(row, rate="0.00005", index="100.0", hours=1)
 
 
-@pytest.mark.asyncio
 async def test_hyperliquid_context_preserves_funding_inputs() -> None:
     scraper = HyperliquidScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/info": [
                     {"universe": [{"name": "BTC"}]},
@@ -147,44 +124,26 @@ async def test_hyperliquid_context_preserves_funding_inputs() -> None:
     assert row.funding_premium == Decimal("0.00015")
 
 
-@pytest.mark.asyncio
 async def test_hyperliquid_hip3_uses_deployer_context_and_parent_aggregates_volume() -> None:
-    class HIP3HTTP:
-        def __init__(self) -> None:
-            self.requests: list[dict] = []
+    def market(sent):
+        name, volume = {
+            None: ("BTC", "100"), "xyz": ("xyz:GOLD", "20"), "io": ("io:OAI", "30"),
+        }[sent.get("dex")]
+        return [{"universe": [{"name": name}]}, [{
+            "openInterest": "10", "dayNtlVlm": volume, "markPx": "100.5", "oraclePx": "100.0",
+            "funding": "0.0002", "premium": "0.00015",
+        }]]
 
-        async def post_json(self, _url: str, *, json: dict, **_: Any) -> Any:
-            self.requests.append(json)
-            if json["type"] == "perpDexs":
-                return [None, {"name": "xyz"}, {"name": "io"}]
-            if json["type"] == "spotMetaAndAssetCtxs":
-                return [{}, [{"dayNtlVlm": "40"}]]
-            if json["type"] == "metaAndAssetCtxs":
-                dex = json.get("dex")
-                name, volume = {
-                    None: ("BTC", "100"),
-                    "xyz": ("xyz:GOLD", "20"),
-                    "io": ("io:OAI", "30"),
-                }[dex]
-                return [
-                    {"universe": [{"name": name}]},
-                    [{
-                        "openInterest": "10",
-                        "dayNtlVlm": volume,
-                        "markPx": "100.5",
-                        "oraclePx": "100.0",
-                        "funding": "0.0002",
-                        "premium": "0.00015",
-                    }],
-                ]
-            raise AssertionError(f"unexpected request: {json}")
-
-    http = HIP3HTTP()
-    deployer = HyperliquidDeployerScraper(http)
+    http = FakeHTTP({
+        "perpDexs": [None, {"name": "xyz"}, {"name": "io"}],
+        "spotMetaAndAssetCtxs": [{}, [{"dayNtlVlm": "40"}]],
+        "metaAndAssetCtxs": market,
+    })
+    deployer = HyperliquidXyzScraper(http)
     [row] = await deployer.fetch_liquidity(["xyz:GOLD"])
 
     assert row.symbol == "xyz:GOLD"
-    assert {"type": "metaAndAssetCtxs", "dex": "xyz"} in http.requests
+    assert {"type": "metaAndAssetCtxs", "dex": "xyz"} in [sent for _, sent in http.calls]
     assert Capability.VENUE_VOLUME not in deployer.capabilities
 
     parent = HyperliquidScraper(http)
@@ -192,10 +151,9 @@ async def test_hyperliquid_hip3_uses_deployer_context_and_parent_aggregates_volu
     assert volume == {"spot": Decimal("40"), "perp": Decimal("150")}
 
 
-@pytest.mark.asyncio
 async def test_dex_market_payloads_publish_current_funding() -> None:
     lighter = LighterScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/orderBookDetails": {
                     "order_book_details": [
@@ -233,7 +191,7 @@ async def test_dex_market_payloads_publish_current_funding() -> None:
     assert_current(row, rate="0.000012", index="100.0", hours=1)
 
     extended = ExtendedScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/api/v1/info/markets": {
                     "status": "OK",
@@ -259,7 +217,7 @@ async def test_dex_market_payloads_publish_current_funding() -> None:
     assert_current(row, rate="0.0003", index="100.0", hours=1)
 
     bulk = BulkScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/ticker/BTC-USD": {
                     "openInterest": "10",
@@ -275,10 +233,9 @@ async def test_dex_market_payloads_publish_current_funding() -> None:
     assert_current(row, rate="0.0005", index="100.0", hours=1, has_next=False)
 
 
-@pytest.mark.asyncio
 async def test_risex_current_funding_is_the_live_estimate_not_the_last_settlement(monkeypatch) -> None:
     # RISEx's REST current_funding_rate repeats the last settlement.
-    rise = RiseScraper(RoutingHTTP({"/v1/markets": {"data": {"markets": [{
+    rise = RiseScraper(FakeHTTP({"/v1/markets": {"data": {"markets": [{
         "market_id": "1", "config": {"name": "BTC/USDC", "unlocked": True}, "active": True,
         "open_interest": "10", "quote_volume_24h": "1000", "mark_price": "100.5",
         "index_price": "100.0", "current_funding_rate": "-0.0004",
@@ -301,10 +258,9 @@ async def test_risex_current_funding_is_the_live_estimate_not_the_last_settlemen
     [row] = await rise.fetch_liquidity(["BTC/USDC"])
     assert row.current_funding_rate is None
 
-@pytest.mark.asyncio
 async def test_lighter_settled_funding_converts_percent_to_fraction() -> None:
     scraper = LighterScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/orderBookDetails": {
                     "order_book_details": [
@@ -341,10 +297,9 @@ async def test_lighter_settled_funding_converts_percent_to_fraction() -> None:
     assert [row.interval_hours for row in rows] == [1, 1]
 
 
-@pytest.mark.asyncio
 async def test_bullet_funding_defaults_to_hourly_when_info_is_empty() -> None:
     scraper = BulletScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/fundingRate": [
                     {
@@ -367,10 +322,9 @@ async def test_bullet_funding_defaults_to_hourly_when_info_is_empty() -> None:
     assert row.interval_hours == 1
 
 
-@pytest.mark.asyncio
 async def test_bulk_ohlcv_keeps_one_candle_per_open_time() -> None:
     scraper = BulkScraper(
-        RoutingHTTP(
+        FakeHTTP(
             {
                 "/klines": [
                     {

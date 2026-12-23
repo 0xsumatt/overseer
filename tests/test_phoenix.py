@@ -30,7 +30,6 @@ class PhoenixHTTP:
         raise AssertionError(f"unexpected request: {url}")
 
 
-@pytest.mark.asyncio
 async def test_funding_percentages_are_stored_as_hourly_fractions():
     hour = datetime(2026, 11, 4, 22, tzinfo=timezone.utc)
     scraper = PhoenixScraper(PhoenixHTTP({"/v1/funding/BTC/rates": {"symbol": "BTC", "rates": [
@@ -49,7 +48,6 @@ async def test_funding_percentages_are_stored_as_hourly_fractions():
     assert rows[1].rate * 8760 == Decimal("0.1095")
 
 
-@pytest.mark.asyncio
 async def test_liquidity_reads_live_stats_with_percent_funding():
     scraper = PhoenixScraper(PhoenixHTTP())
 
@@ -76,7 +74,6 @@ async def test_liquidity_reads_live_stats_with_percent_funding():
         await scraper.fetch_liquidity(["NVDA"])
 
 
-@pytest.mark.asyncio
 async def test_candle_history_is_paged_within_the_2500_candle_limit():
     http = PhoenixHTTP()
     scraper = PhoenixScraper(http)

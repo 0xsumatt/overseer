@@ -7,7 +7,6 @@ import pytest
 
 from core.depth import WINDOW_BPS, depth_snapshots
 from core.execution import BookLevel, DepthBook
-from web import create_app
 
 D = Decimal
 NOW = datetime(2026, 10, 19, 12, tzinfo=timezone.utc)
@@ -46,17 +45,6 @@ def test_books_without_a_meaningful_mid_or_too_old_for_their_slot_are_skipped():
     ), NOW)
     assert [row.venue for row in rows] == ["kept"]
     assert rows[0].book_age_seconds == 30
-
-
-@pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("OVERSEER_MOCK", "1")
-    monkeypatch.setenv("FLASK_SECRET_KEY", "depth-test")
-    monkeypatch.delenv("OVERSEER_PROXY_HOPS", raising=False)
-    monkeypatch.delenv("OVERSEER_SECURE_COOKIES", raising=False)
-    app = create_app()
-    app.config["TESTING"] = True
-    return app.test_client()
 
 
 @pytest.mark.parametrize("query", [

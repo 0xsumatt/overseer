@@ -242,33 +242,23 @@ def load_targets(symbols: SymbolsFile) -> tuple[
             sym for sym in listed
             if REGISTRY[venue].market_type_for(sym) == MarketType.PERP
         ]
-        if section.get("funding"):
-            if Capability.FUNDING not in REGISTRY[venue].capabilities:
+
+        def wants(key: str, capability: Capability, method: str) -> bool:
+            if section.get(key) and capability not in REGISTRY[venue].capabilities:
                 errors.append(
-                    f"[venues.{venue}] has funding = true but its adapter does not "
-                    "implement fetch_funding — sync gap? (check the adapter file)"
+                    f"[venues.{venue}] has {key} = true but its adapter does not "
+                    f"implement {method} — sync gap? (check the adapter file)"
                 )
-            else:
-                for sym in perp_syms:
-                    funding.append(FundingTarget(venue, sym))
-        if section.get("liquidity") and perp_syms:
-            if Capability.LIQUIDITY not in REGISTRY[venue].capabilities:
-                errors.append(
-                    f"[venues.{venue}] has liquidity = true but its adapter does not "
-                    "implement fetch_liquidity — sync gap? (check the adapter file)"
-                )
-            else:
-                liquidity.append(LiquidityTarget(venue, tuple(perp_syms)))
-        if section.get("orderbook"):
-            if Capability.BBO not in REGISTRY[venue].capabilities:
-                errors.append(
-                    f"[venues.{venue}] has orderbook = true but its adapter does not "
-                    "implement fetch_bbo — sync gap? (check the adapter file)"
-                )
-            else:
-                orderbook_poll = int(section.get("orderbook_poll_seconds", 60))
-                for sym in listed:
-                    orderbooks.append(OrderBookTarget(venue, sym, orderbook_poll))
+                return False
+            return bool(section.get(key))
+
+        if wants("funding", Capability.FUNDING, "fetch_funding"):
+            funding += [FundingTarget(venue, sym) for sym in perp_syms]
+        if perp_syms and wants("liquidity", Capability.LIQUIDITY, "fetch_liquidity"):
+            liquidity.append(LiquidityTarget(venue, tuple(perp_syms)))
+        if wants("orderbook", Capability.BBO, "fetch_bbo"):
+            orderbook_poll = int(section.get("orderbook_poll_seconds", 60))
+            orderbooks += [OrderBookTarget(venue, sym, orderbook_poll) for sym in listed]
 
     if errors:
         raise ValueError(f"invalid symbols config ({symbols.path}):\n  - " + "\n  - ".join(errors))

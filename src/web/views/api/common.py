@@ -29,29 +29,30 @@ CACHE_SECONDS = {
 }
 # Served from cache even to a no-cache request: the wallets page's heaviest read.
 ALWAYS_CACHED = frozenset({"api.large_trade_accounts"})
+# Any other no-cache request reads storage unless the shared copy is newer than
+# this, so however hard someone reloads, a query runs once in that time.
+FRESH_SECONDS = 5
 
 
-def _force_refresh() -> bool:
-    """A no-cache request must reach storage, then replace the cached response,
-    except on the endpoints in ALWAYS_CACHED."""
-    return request.cache_control.no_cache and request.endpoint not in ALWAYS_CACHED
+def _cache_key() -> str:
+    return f"{request.endpoint}:{request.full_path}"
 
 
 @bp.before_request
 def _serve_cached_response() -> Response | None:
-    if request.method != "GET" or _force_refresh():
+    cached = current_app.extensions["response_cache"].get(_cache_key())
+    if (cached is not None and request.cache_control.no_cache and request.endpoint not in ALWAYS_CACHED
+            and int(cached.headers["Age"]) >= FRESH_SECONDS):
         return None
-    key = f"{request.endpoint}:{request.full_path}"
-    return current_app.extensions["response_cache"].get(key)
+    return cached
 
 
 @bp.after_request
 def _cache_successful_response(response: Response) -> Response:
-    if request.method != "GET" or response.headers.get("X-Overseer-Cache") == "HIT":
+    if response.headers.get("X-Overseer-Cache") == "HIT":
         return response
-    key = f"{request.endpoint}:{request.full_path}"
     return current_app.extensions["response_cache"].put(
-        key, response, ttl_seconds=CACHE_SECONDS.get(request.endpoint))
+        _cache_key(), response, ttl_seconds=CACHE_SECONDS.get(request.endpoint))
 
 
 def _store():

@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
-from flask import (Blueprint, current_app, flash, redirect, render_template,
+from flask import (Blueprint, abort, current_app, flash, redirect, render_template,
                    request, url_for)
-from flask_login import login_required, login_user, logout_user
+from flask_login import current_user, login_required, login_user, logout_user
 
-from web.auth import role_required, verify_credentials
+from web.auth import verify_credentials
 from web.referrals import referral_links, referral_links_allowed, visitor_country
 from core.geoip import STALE_AFTER
 from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
@@ -20,15 +20,15 @@ from core.execution_history import HISTORY_ASSETS, HISTORY_NOTIONALS, HISTORY_WI
 from data_collection.exchanges.registry import REGISTRY
 from scheduler.targets import load_targets
 from web import maker_taker
+from web.views.api.common import _store
 from web.views.api.large_trades import LIQUIDATION_DEFAULT_USD
 from web.views.api.wallets import FILL_HISTORY_DAYS, fill_rollup, wallet_groups
 from web.views.execution import execution_assets
 
 bp = Blueprint("pages", __name__)
 
-
-def _store():
-    return current_app.extensions["read_storage"]
+# For pages that name the visitor's holdings or trades.
+NO_STORE = {"Cache-Control": "private, no-store"}
 
 
 def _fee_settings(registry) -> dict:
@@ -55,19 +55,15 @@ def _venue_labels():
 
 
 @bp.app_template_filter("utc_time")
-def _utc_time(value: datetime | None) -> str:
+def _utc_time(value: datetime) -> str:
     """Same format as Fmt.dateTime in format.js: `17 Oct 15:51:43 UTC`."""
-    if value is None:
-        return "—"
     value = value.astimezone(UTC)
     return f"{value.day} {value:%b %H:%M:%S} UTC"
 
 
 @bp.app_template_filter("age")
-def _age(value: timedelta | None) -> str:
+def _age(value: timedelta) -> str:
     """Same buckets as Fmt.age in format.js: 12s, 3m 05s, 14m, 2h, 3d."""
-    if value is None:
-        return "—"
     seconds = max(0, int(value.total_seconds()))
     if seconds < 60:
         return f"{seconds}s"
@@ -195,9 +191,7 @@ def large_trades():
 
 @bp.get("/positions")
 def positions():
-    response = current_app.make_response(render_template("positions.html"))
-    response.headers["Cache-Control"] = "private, no-store"
-    return response
+    return render_template("positions.html"), NO_STORE
 
 
 @bp.get("/execution")
@@ -219,9 +213,7 @@ def execution():
             "endpoint": url_for("api.execution_history"),
         },
     }
-    response = current_app.make_response(render_template("execution.html", execution_config=config))
-    response.headers["Cache-Control"] = "private, no-store"
-    return response
+    return render_template("execution.html", execution_config=config), NO_STORE
 
 
 @bp.get("/margin")
@@ -233,10 +225,7 @@ def margin():
         **_fee_settings(registry),
         "endpoint": url_for("margin_api.calculate"),
     }
-    response = current_app.make_response(render_template("margin.html", margin_config=config))
-    response.headers["Cache-Control"] = "private, no-store"
-    return response
-
+    return render_template("margin.html", margin_config=config), NO_STORE
 
 
 @bp.get("/depth")
@@ -261,8 +250,10 @@ def depth():
 
 
 @bp.get("/health")
-@role_required("can_view_internal")
+@login_required
 def health():
+    if not current_user.can_view_internal:
+        abort(403)
     # Read from the configuration, so a series that stopped long ago still
     # shows (as stale) without the query reading all of history.
     freshness = [dict(row, stale=row["last_ts"] is None or row["stale_factor"] > 3)
