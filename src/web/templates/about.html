@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}about · overseer{% endblock %}
+{% set heading, summary = 'About', 'What Overseer is, where its data comes from and how it is paid for.' %}
 {% block content %}
-{{ ui.page_header('About', 'What Overseer is, where its data comes from and how it is paid for.') }}
+{{ ui.page_header(heading, summary) }}
 
 <div class="about">
   <section class="about-section" aria-labelledby="about-what">

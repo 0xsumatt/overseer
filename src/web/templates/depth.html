@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}depth · overseer{% endblock %}
+{% set heading, summary = 'Depth heatmap', 'Watch resting order-book liquidity near the price over time.' %}
 {% block content %}
-{{ ui.page_header('Depth heatmap', 'Watch resting order-book liquidity near the price over time.') }}
+{{ ui.page_header(heading, summary) }}
 
 {% if depth_config.assets %}
 <div class="toolbar">

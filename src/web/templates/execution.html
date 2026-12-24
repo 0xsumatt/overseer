@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}execution · overseer{% endblock %}
+{% set heading, summary = 'Execution estimates', 'Compare estimated prices and trading costs across perpetual venues.' %}
 {% block status_bar %}
 {% call(slot) ui.status_bar('Order books') %}
   {%- if slot == 'value' %}<span id="execution-status" class="status-bar-value" role="status" aria-live="polite" aria-atomic="true" data-state="loading">Fetching…</span>
@@ -15,7 +16,7 @@
 {% if notional == '10000' %}$10K{% elif notional == '100000' %}$100K{% elif notional == '1000000' %}$1M{% elif notional == '10000000' %}$10M{% else %}${{ notional }}{% endif %}
 {%- endmacro %}
 <section id="execution-app" aria-labelledby="execution-title">
-  {{ ui.page_header('Execution estimates', 'Compare estimated prices and trading costs across perpetual venues.', title_id='execution-title') }}
+  {{ ui.page_header(heading, summary, title_id='execution-title') }}
 
   {% call ui.filters('execution-filters') %}
   <div class="toolbar" role="group" aria-label="Trade to compare">

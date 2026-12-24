@@ -221,6 +221,10 @@ with the rules they enforce, so look there before adding something new:
 * `js/command.js`: the go-to prompt (**Ctrl+K**, ⌘K or **/**), which no page
   mentions on purpose. Type a page and what to show on it: `flow eth`,
   `funding binance risex`, `depth eth bybit`.
+* `templates/base.html`: how a link looks when shared on X, Discord and the like.
+  Every public page sets `heading` and `summary` for it. The picture,
+  `img/share.png`, and the icons have the colours baked in, so redraw them if
+  those change.
 
 On screen, **Asset** and **Window** name those pickers, "Unknown" is a value that
 exists but isn't known and "Unavailable" one that couldn't be fetched. Peach is

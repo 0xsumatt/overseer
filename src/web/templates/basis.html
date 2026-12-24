@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}basis · overseer{% endblock %}
+{% set heading, summary = 'Spot–perpetual basis', 'Track price spread and funding carry for a selected pair.' %}
 {% block content %}
 {# Both legs open on BTC: the first market of each list need not be the same asset. #}
 {% macro leg_options(market_type) -%}
@@ -10,7 +11,7 @@
 <option value="{{ s.exchange }}|{{ s.symbol }}" data-asset="{{ s.asset }}"{% if s == opening %} selected{% endif %}>{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
 {% endfor %}
 {%- endmacro %}
-{{ ui.page_header('Spot–perpetual basis', 'Track price spread and funding carry for a selected pair.') }}
+{{ ui.page_header(heading, summary) }}
 
 <div class="toolbar">
   <label class="field" for="spot">

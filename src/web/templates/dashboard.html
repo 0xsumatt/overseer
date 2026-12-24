@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}charts · overseer{% endblock %}
+{# The home page's link stands for the whole site. #}
+{% set heading, summary = 'Overseer: perp markets across exchanges', 'Compare prices, funding, order books and trade flow across Hyperliquid, Binance, Bybit, Lighter and more. No account needed.' %}
 {% block content %}
 {% call ui.page_header('Cross-venue prices',
                        'Compare one market across venues, or chart up to four assets side by side.',

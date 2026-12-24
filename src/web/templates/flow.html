@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}flow · overseer{% endblock %}
+{% set heading, summary = 'Trade flow', 'Compare taker pressure and large trades by venue.' %}
 
 {% block content %}
 {% set default_asset = 'BTC' if 'BTC' in assets else (assets | first) %}
-{{ ui.page_header('Trade flow', 'Compare taker pressure and large trades by venue.') }}
+{{ ui.page_header(heading, summary) }}
 
 {% call ui.filters('flow-filters') %}<div class="toolbar">
   <label class="field">

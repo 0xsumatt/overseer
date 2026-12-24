@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -253,6 +254,34 @@ def test_proxy_deployment_trusts_one_hop_and_secures_session(monkeypatch) -> Non
     assert "Secure" in cookie
     assert "HttpOnly" in cookie
     assert "SameSite=Lax" in cookie
+
+
+def test_every_public_page_has_a_link_preview_that_crawlers_can_use(monkeypatch) -> None:
+    # They drop an image without a full address, and behind nginx the app knows
+    # its own only from the headers nginx passes on.
+    monkeypatch.setenv("OVERSEER_MOCK", "1")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("OVERSEER_PROXY_HOPS", "1")
+    app = create_app()
+    crawler = app.test_client()
+    nginx = {"Host": "overseer.example", "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.7"}
+
+    previews = {}
+    for rule in app.url_map.iter_rules():
+        if not rule.endpoint.startswith("pages.") or rule.endpoint == "pages.login" or "GET" not in rule.methods:
+            continue
+        page = crawler.get(rule.rule, headers=nginx)
+        if page.status_code == 200:              # the rest need a login
+            previews[rule.rule] = dict(re.findall(
+                r'<meta property="og:([^"]+)" content="([^"]+)">', page.get_data(as_text=True)))
+
+    assert len(previews) > 10
+    assert len({(tags["title"], tags["description"]) for tags in previews.values()}) == len(previews)
+    for path, tags in previews.items():
+        assert tags["url"] == f"https://overseer.example{path}"
+        assert tags["image"].startswith("https://overseer.example/static/")
+        image = crawler.get(tags["image"].removeprefix("https://overseer.example")).data
+        assert struct.unpack(">II", image[16:24]) == (int(tags["image:width"]), int(tags["image:height"]))
 
 
 def test_response_cache_is_size_bounded_and_never_replays_cookies(tmp_path) -> None:

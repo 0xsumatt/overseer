@@ -5,6 +5,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}overseer{% endblock %}</title>
+  {# How a link to this page looks when shared. Every public page sets `heading`
+     and `summary`; the image's address has to be absolute. #}
+  {% if summary %}
+  <meta name="description" content="{{ summary }}">
+  <meta property="og:site_name" content="Overseer">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{ heading }}">
+  <meta property="og:description" content="{{ summary }}">
+  <meta property="og:url" content="{{ request.base_url }}">
+  <meta property="og:image" content="{{ url_for('static', filename='img/share.png', _external=True) }}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Overseer: perp markets, compared across exchanges">
+  <meta name="twitter:card" content="summary_large_image">
+  {% endif %}
   {# Before the stylesheet, so a saved palette never flashes the default. #}
   <script>
     if (localStorage.getItem('overseer.palette')) document.documentElement.dataset.palette = localStorage.getItem('overseer.palette');

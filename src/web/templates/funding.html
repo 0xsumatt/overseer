@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}funding · overseer{% endblock %}
+{% set heading, summary = 'Funding rates', 'Compare carry and liquidity across venues.' %}
 {% block content %}
-{% call ui.page_header('Funding rates', 'Compare carry and liquidity across venues.') %}
+{% call ui.page_header(heading, summary) %}
   <div class="segmented segmented-view" role="tablist" aria-label="Funding view" aria-orientation="horizontal">
     <button id="tab-table" type="button" data-view="table" role="tab" aria-selected="true"
             aria-controls="view-table">Table</button>

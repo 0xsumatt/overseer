@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}wallets · overseer{% endblock %}
+{% set heading, summary = 'Tracked wallets', 'Follow wallet positions and flow against market price.' %}
 {% block content %}
-{{ ui.page_header('Tracked wallets', 'Follow wallet positions and flow against market price.') }}
+{{ ui.page_header(heading, summary) }}
 
 {% if symbols %}
 <div class="toolbar">

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}margin · overseer{% endblock %}
+{% set heading, summary = 'Margin calculator', 'Compare the capital each venue needs to keep a position open through a price move, and the full cost of holding it.' %}
 {% block status_bar %}
 {% call(slot) ui.status_bar('Order books') %}
   {%- if slot == 'value' %}<span id="margin-status" class="status-bar-value" role="status" aria-live="polite" aria-atomic="true">Calculating…</span>
@@ -15,7 +16,7 @@
 {{ ui.asset_options(margin_config.assets, selected) }}
 {%- endmacro %}
 <section id="margin-app" aria-labelledby="margin-title">
-  {{ ui.page_header('Margin calculator', 'Compare the capital each venue needs to keep a position open through a price move, and the full cost of holding it.', title_id='margin-title') }}
+  {{ ui.page_header(heading, summary, title_id='margin-title') }}
 
   {% call ui.filters('margin-filters') %}
   <div class="toolbar" role="group" aria-label="Position">

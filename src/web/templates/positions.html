@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}positions · overseer{% endblock %}
+{% set heading, summary = 'Positions', 'Track read-only exposure, funding and P&L for wallets watched in this tab.' %}
 {% block status_bar %}
 {% call(slot) ui.status_bar('Readings', {'role': 'group', 'aria-label': 'Exchange read freshness', 'title': 'Oldest successful exchange read among accounts with data; unread accounts are shown separately. Read age does not imply complete funding coverage. Manage shows timestamps and coverage.'}) %}
   {%- if slot == 'value' %}<span id="positions-positions-read-age" class="status-bar-value">No accounts</span>
@@ -11,7 +12,7 @@
 {% endblock %}
 {% block content %}
 <section id="positions-app" aria-labelledby="positions-title">
-  {{ ui.page_header('Positions', 'Track read-only exposure, funding and P&L for wallets watched in this tab.', title_id='positions-title') }}
+  {{ ui.page_header(heading, summary, title_id='positions-title') }}
   <div id="positions-watchlist-anchor" aria-hidden="true"></div>
   <div id="positions-watchlist-sticky" class="positions-watchlist-sticky" data-compact="false"
        data-exchange-logos='{{ {"hyperliquid": url_for("static", filename="img/exchanges/hyperliquid.svg"), "risex": url_for("static", filename="img/exchanges/risex.svg"), "lighter": url_for("static", filename="img/exchanges/lighter.svg"), "bulk": url_for("static", filename="img/exchanges/bulk.svg")} | tojson }}'>
