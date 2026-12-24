@@ -2,6 +2,14 @@
 {% import "_ui.html" as ui %}
 {% block title %}basis · overseer{% endblock %}
 {% block content %}
+{# Both legs open on BTC: the first market of each list need not be the same asset. #}
+{% macro leg_options(market_type) -%}
+{% set markets = series | selectattr('market_type', 'equalto', market_type) | list %}
+{% set opening = markets | selectattr('asset', 'equalto', 'BTC') | first %}
+{% for s in markets %}
+<option value="{{ s.exchange }}|{{ s.symbol }}" data-asset="{{ s.asset }}"{% if s == opening %} selected{% endif %}>{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
+{% endfor %}
+{%- endmacro %}
 {{ ui.page_header('Spot–perpetual basis', 'Track price spread and funding carry for a selected pair.') }}
 
 <div class="toolbar">
@@ -9,9 +17,7 @@
     <span class="field-label">Spot</span>
     <span class="select-shell">
       <select id="spot" class="select select-polished">
-        {% for s in series if s.market_type == 'spot' %}
-        <option value="{{ s.exchange }}|{{ s.symbol }}" data-asset="{{ s.asset }}">{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
-        {% endfor %}
+        {{ leg_options('spot') }}
       </select>
     </span>
   </label>
@@ -19,9 +25,7 @@
     <span class="field-label">Perp</span>
     <span class="select-shell">
       <select id="perp" class="select select-polished">
-        {% for s in series if s.market_type == 'perp' %}
-        <option value="{{ s.exchange }}|{{ s.symbol }}" data-asset="{{ s.asset }}">{{ venue_labels.get(s.exchange, s.exchange) }} · {{ s.symbol }}</option>
-        {% endfor %}
+        {{ leg_options('perp') }}
       </select>
     </span>
   </label>

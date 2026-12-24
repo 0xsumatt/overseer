@@ -144,6 +144,13 @@ def test_non_numeric_hours_is_a_bad_request(client, path) -> None:
     assert "hours" in response.get_json()["error"]
 
 
+def test_basis_opens_on_the_same_asset_for_both_legs(client) -> None:
+    html = client.get("/basis").get_data(as_text=True)
+    opening = {leg: re.findall(r'data-asset="([^"]+)" selected', html.split(f'<select id="{leg}"')[1].split("</select>")[0])
+               for leg in ("spot", "perp")}
+    assert opening == {"spot": ["BTC"], "perp": ["BTC"]}
+
+
 def test_funding_api_exposes_rwa_taxonomy_and_deployer_identity(client) -> None:
     response = client.get("/api/funding")
 

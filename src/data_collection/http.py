@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import itertools
 import random
+from collections.abc import Awaitable
 from typing import Any
 
 from aiosonic import HTTPClient, TCPConnector
 from aiosonic import exceptions as _aio
+from aiosonic.connection import Connection
 from aiosonic.timeout import Timeouts
 
 from data_collection.ratelimit import RateLimiter
@@ -34,6 +36,31 @@ def _retry_after(resp: Any) -> float | None:
         return None                # http-date form — fall back to normal backoff
 
 
+class _Connection(Connection):
+    """A connection that is closed when a read on it does not finish.
+
+    aiosonic returns a connection to its pool even when the request on it was
+    abandoned (a timeout, a cancelled caller) with the answer still on its way.
+    The next request on it would then read that answer as its own: one market's
+    prices stored under another. A closed one reconnects when next used."""
+
+    async def _whole(self, read: Awaitable[bytes]) -> bytes:
+        try:
+            return await read
+        except BaseException:
+            self.close()
+            raise
+
+    async def readline(self) -> bytes:
+        return await self._whole(super().readline())
+
+    async def readuntil(self, separator: bytes = b"\n") -> bytes:
+        return await self._whole(super().readuntil(separator))
+
+    async def readexactly(self, size: int) -> bytes:
+        return await self._whole(super().readexactly(size))
+
+
 class HttpClient:
     """Rate-limited, retrying async HTTP client. One per exchange.
 
@@ -56,7 +83,7 @@ class HttpClient:
         self._headers = {"Accept-Encoding": "gzip", **(default_headers or {})}
         self._max_retries = max_retries
         self._timeouts = Timeouts(sock_connect=connect_timeout, sock_read=read_timeout)
-        self._client = HTTPClient(connector=TCPConnector(timeouts=self._timeouts))
+        self._client = HTTPClient(connector=TCPConnector(timeouts=self._timeouts, connection_cls=_Connection))
 
     def pause(self, seconds: float) -> None:
         """Push an application-level backoff (e.g. a venue's in-envelope rate

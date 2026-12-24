@@ -214,7 +214,7 @@ with the rules they enforce, so look there before adding something new:
 * `css/base.css`: the colours, as variables. Change one and every page and chart
   follows; the footer's colour-blind mode swaps two of them.
 * `css/components.css`: buttons, tables, cards, labels, and when the accent and
-  amber are used.
+  yellow are used.
 * `js/format.js`: every number, amount, time and age goes through it.
 * `js/venues.js`: venue colours and names, and the look of every chart.
 * `js/reliability.js`: loading and error states, refreshes and saved filters.
@@ -223,10 +223,10 @@ with the rules they enforce, so look there before adding something new:
   `funding binance risex`, `depth eth bybit`.
 
 On screen, **Asset** and **Window** name those pickers, "Unknown" is a value that
-exists but isn't known and "Unavailable" one that couldn't be fetched. Ice is the
-interface itself and amber needs attention; blue and purple mean direction; green
-and red are kept for money. A page's **How this works** holds only what the page
-can't show itself.
+exists but isn't known and "Unavailable" one that couldn't be fetched. Peach is
+the interface itself and yellow needs attention; blue and purple mean direction;
+green and red are kept for money. A page's **How this works** holds only what the
+page can't show itself.
 
 API answers are shared between visitors for 30 seconds, or longer where the data
 changes more slowly (`CACHE_SECONDS`, `web/views/api/common.py`). **[retry]**, the

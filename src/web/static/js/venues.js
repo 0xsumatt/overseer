@@ -6,7 +6,7 @@
  * the ones that remain — so always iterate VENUE_ORDER, never the keys of
  * whatever the API happened to return.
  *
- * Chosen against the near-black chart surface (css/base.css). The palette
+ * Chosen against the dark chart surface (css/base.css). The palette
  * stays cool-dominant so it belongs to the terminal UI, while large lightness
  * steps keep neighbouring lines distinct instead of producing a
  * same-brightness rainbow. Binance is the one controlled warm identity.

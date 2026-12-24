@@ -75,7 +75,7 @@ function rateLink(v, { compact = false, venue = false } = {}) {
        ${tipAttr(v)}>
       ${venue ? `<span class="rate-venue" title="${escapeHtml(v.venue_label)}">${escapeHtml(v.venue_label)}</span>` : ''}
       <span class="rate-value">${shown.value}</span>
-      ${metadata ? `<span class="rate-meta ${freshness.stale ? 'text-warn' : 'text-faint'}">${escapeHtml(metadata)}</span>` : ''}
+      ${metadata ? `<span class="rate-meta ${freshness.stale ? 'text-warn' : 'text-dim'}">${escapeHtml(metadata)}</span>` : ''}
     </a>`;
 }
 

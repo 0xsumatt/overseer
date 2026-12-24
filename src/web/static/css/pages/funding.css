@@ -120,7 +120,9 @@
   }
   .funding-expand-icon { @apply h-3.5 w-3.5 shrink-0 text-faint transition-transform; }
   .funding-expand[aria-expanded="true"] .funding-expand-icon { @apply rotate-90 text-body; }
-  .funding-summary-label { @apply shrink-0 text-label uppercase tracking-label text-faint; }
+  /* Dim, not faint, here and in the rates: faint drops below 4.5:1 on the
+     strongest tint. */
+  .funding-summary-label { @apply shrink-0 text-label uppercase tracking-label text-dim; }
 
   .rate-strip { @apply relative h-5; }
   .rate-strip::before { content: ''; @apply absolute inset-x-0 top-1/2 h-px bg-line-soft; }
@@ -149,7 +151,7 @@
   .funding-summary .rate-link {
     @apply flex min-w-0 flex-1 items-baseline gap-2 rounded px-2 py-1 font-mono text-data;
   }
-  .funding-summary .rate-venue { @apply min-w-0 truncate text-faint; }
+  .funding-summary .rate-venue { @apply min-w-0 truncate text-dim; }
   .funding-summary .rate-value { @apply ml-auto shrink-0; }
   .funding-summary .rate-meta { @apply inline whitespace-nowrap; }
   .funding-summary-spread {

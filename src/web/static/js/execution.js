@@ -1063,7 +1063,7 @@
     if (!Number.isFinite(first) || first <= Date.now() - (data.days - 0.1) * 86_400_000) return `last ${data.days}d`;
     return `since ${Fmt.dateTime(first, {seconds: false})}`;
   }
-  // An absolute time stays true while the page sits open; amber once three
+  // An absolute time stays true while the page sits open; a warning once three
   // scheduled captures in a row are missing, so stalled collection is visible.
   function historyLatest(data) {
     const last = Date.parse(data.last_capture);
