@@ -232,6 +232,21 @@ class Storage:
         return await self._bulk_upsert(
             "orderbook_snapshots", ("exchange", "market_type", "symbol", "ts"), records)
 
+    async def prices_since(self, since: datetime) -> list[asyncpg.Record]:
+        """Every one-minute candle (its close, low and high), best bid and ask
+        (their middle, bid and ask) and mark price from `since` on, for
+        scheduler/wrong_prices.py."""
+        return await self.pool.fetch(
+            "SELECT exchange, market_type, symbol, 'candle' AS kind, ts, close AS value, low, high "
+            "FROM ohlcv WHERE interval = '1m' AND ts >= $1 "
+            "UNION ALL SELECT exchange, market_type, symbol, 'order book', ts, "
+            "(bid_price + ask_price) / 2, bid_price, ask_price "
+            "FROM orderbook_snapshots WHERE ts >= $1 "
+            "UNION ALL SELECT exchange, 'perp', symbol, 'mark price', ts, mark_price, mark_price, mark_price "
+            "FROM liquidity WHERE ts >= $1",
+            since,
+        )
+
     async def perp_quotes_since(self, since: datetime) -> list[asyncpg.Record]:
         """Every perpetual best bid and ask captured since `since`, oldest first:
         the price-gap monitor's history (scheduler/price_gaps.py)."""

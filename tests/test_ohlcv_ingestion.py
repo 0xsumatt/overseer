@@ -5,11 +5,13 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+import pytest
 
 from core.enums import Exchange, MarketType, Timeframe
 from core.models import OHLCV
 from data_collection.exchanges.binance import BinanceFuturesScraper
 from data_collection.exchanges.extended import ExtendedScraper
+from data_collection.exchanges.risex import RiseScraper
 
 
 class Http:
@@ -42,6 +44,20 @@ async def test_candle_polls_ask_only_for_the_bars_since_the_last_stored_one() ->
     assert [(params["limit"], weight) for params, weight in binance_http.calls] == [
         ("3", 1), ("1000", 5),
     ]
+
+
+async def test_risex_is_never_asked_for_less_than_one_bar() -> None:
+    # It answers 400 to a shorter range, as when two polls land in one minute.
+    http = Http({"data": {"markets": [{"market_id": "1", "config": {"name": "BTC/USDC"}}], "data": []}})
+    rise = RiseScraper(http)  # type: ignore[arg-type]
+    now = datetime.now(timezone.utc)
+
+    for since in (now, now - timedelta(minutes=10)):
+        await rise.fetch_ohlcv("BTC/USDC", Timeframe.M1, since)
+
+    short, long = [(int(params["to"]) - int(params["from"])) / 1e9 for params, _ in http.calls if params]
+    assert short == 60
+    assert long == pytest.approx(600, abs=5)
 
 
 async def test_refetched_bars_are_rewritten_only_when_revised(database, storage) -> None:

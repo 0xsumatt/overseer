@@ -44,6 +44,7 @@ from scheduler.notify import Channel, DiscordNotifier
 from scheduler.price_gaps import PriceGapMonitor, check_price_gaps
 from scheduler.streams import run_stream
 from scheduler.targets import load_liquidation_targets, load_stream_targets, load_targets
+from scheduler.wrong_prices import WrongPriceMonitor, check_wrong_prices
 from storage.writers import Storage
 
 log = logging.getLogger("overseer.scheduler")
@@ -134,6 +135,10 @@ def build_scheduler(
         # other venues' has a unit error, not a market (core/funding_units.py).
         add("alert:funding-units", check_funding_units, IntervalTrigger(seconds=300),
             storage, notifier, state, registry)
+    # A stored price far from the same asset's everywhere else is a mistake, not a
+    # market (scheduler/wrong_prices.py).
+    add("alert:wrong-prices", check_wrong_prices, IntervalTrigger(seconds=60),
+        storage, notifier, state, WrongPriceMonitor(registry))
     # A perpetual leaving its usual place among the venues' prices for 10
     # minutes, from the stored best bids and asks (scheduler/price_gaps.py).
     if orderbook_targets:

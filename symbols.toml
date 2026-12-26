@@ -47,7 +47,7 @@ stream = true
 liquidation_usd = 10000
 
 # Each Lighter market costs two requests a minute (candles and a best bid/ask
-# snapshot), so these 29 need about 60: set OVERSEER_LIGHTER_TOKEN. Without it
+# snapshot), so these 32 need about 65: set OVERSEER_LIGHTER_TOKEN. Without it
 # the scheduler stays at 48 a minute and misses some snapshots.
 [venues.lighter]
 intervals = ["1m"]
@@ -302,6 +302,20 @@ asset_class = "commodity"
 group = "energy"
 label = "Brent Crude Oil"
 
+[assets.NATGAS]
+binance_perp = "NATGAS/USDT"
+hyperliquid_xyz = "xyz:NATGAS"
+bybit_perp = "NATGAS/USDT"
+lighter = "NATGAS"
+extended = "XNG-USD"
+qfex = "NATGAS-USD"
+
+[asset_metadata.NATGAS]
+family = "traditional"
+asset_class = "commodity"
+group = "energy"
+label = "Natural Gas"
+
 [assets.SP500]
 hyperliquid_xyz = "xyz:SP500"
 lighter = "US500"
@@ -488,6 +502,21 @@ asset_class = "equity"
 group = "mega_cap_technology"
 label = "Netflix"
 
+# The ordinary share. SAMSUNGEM is Samsung Electro-Mechanics, another company.
+[assets.SAMSUNG]
+binance_perp = "SAMSUNG/USDT"
+hyperliquid_xyz = "xyz:SMSN"
+bybit_perp = "SAMSUNG/USDT"
+lighter = "SAMSUNGUSD"
+extended = "SAMSUNG-USD"
+rise = "SAMSUNG/USDC"
+
+[asset_metadata.SAMSUNG]
+family = "traditional"
+asset_class = "equity"
+group = "mega_cap_technology"
+label = "Samsung Electronics"
+
 [assets.NET]
 binance_perp = "NET/USDT"
 hyperliquid_xyz = "xyz:NET"
@@ -581,6 +610,21 @@ family = "traditional"
 asset_class = "equity"
 group = "etfs"
 label = "ProShares UltraPro QQQ"
+
+[assets.KORU]
+binance_perp = "KORU/USDT"
+hyperliquid_xyz = "xyz:KORU"
+bybit_perp = "KORU/USDT"
+lighter = "KORU"
+extended = "KORU-USD"
+rise = "KORU/USDC"
+phoenix = "KORU"
+
+[asset_metadata.KORU]
+family = "traditional"
+asset_class = "equity"
+group = "etfs"
+label = "Direxion South Korea Bull 3X ETF"
 
 
 # -- referral links -------------------------------------------------------------

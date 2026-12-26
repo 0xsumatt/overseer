@@ -59,11 +59,11 @@ link, shown only to visitors known to be outside the UK (deployment step 7).
 `about.html`: change them with the schedules.
 
 Lighter allows 60 requests a minute per IP and blocks the IP for up to a minute
-past that. Every Lighter market costs the scheduler two a minute, so the 29
-configured need about 60. With `OVERSEER_LIGHTER_TOKEN` set they count against the
+past that. Every Lighter market costs the scheduler two a minute, so the 32
+configured need about 65. With `OVERSEER_LIGHTER_TOKEN` set they count against the
 token's account instead, which must be Plus (80 a minute) or Builder (800), and
 the IP's 60 are left to the website. Without it the scheduler stays at 48 and
-skips about one Lighter run in six. A bad or expired token stops the scheduler at
+skips about one Lighter run in four. A bad or expired token stops the scheduler at
 startup, because Lighter refuses every request that carries one.
 
 Funding rates are stored as what one settlement charges, with that settlement's
@@ -381,6 +381,10 @@ What Discord posts:
 * **Price gaps**: a venue trading 25 bps or more (50 for traditional assets) from
   its own usual place among the others for 10 minutes. "Has not moved" means its
   market may be closed or its feed stale.
+* **Wrong prices**: a candle, best bid and ask or mark price over 15% from the middle
+  of the same asset's prices that minute, about three minutes after it is stored, and
+  an all-clear after ten without one. A mistake of ours or the exchange's, or a ticker
+  that means something else there. Assets with fewer than three prices are not judged.
 * **TVL** `OVERSEER_TVL_DROP_PCT` below its recent high: an exploit, a run, or only
   falling token prices. DefiLlama updates about once a day, so it can come a day
   late.

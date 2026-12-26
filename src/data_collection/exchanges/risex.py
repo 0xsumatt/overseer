@@ -136,12 +136,14 @@ class RiseScraper(BaseExchangeScraper):
     async def fetch_ohlcv(
         self, symbol: str, interval: Timeframe, since: datetime
     ) -> Sequence[OHLCV]:
+        bar, start = _INTERVALS_NS[interval], _to_ns(since)
         data = await self._get(
             f"/markets/id/{await self._market_id(symbol)}/trading-view-data",
             **{
-                "interval": str(_INTERVALS_NS[interval]),
-                "from": str(_to_ns(since)),
-                "to": str(_to_ns(datetime.now(timezone.utc))),
+                "interval": str(bar),
+                "from": str(start),
+                # It refuses a range shorter than one bar: two polls in a minute.
+                "to": str(max(_to_ns(datetime.now(timezone.utc)), start + bar)),
             },
         )
         out = [
