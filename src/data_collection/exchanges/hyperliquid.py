@@ -151,3 +151,9 @@ class HyperliquidXyzScraper(HyperliquidScraper):
 
     dex: ClassVar[str] = "xyz"
     capabilities: ClassVar[frozenset[Capability]] = frozenset(Capability) - {Capability.VENUE_VOLUME}
+
+
+class HyperliquidIoScraper(HyperliquidXyzScraper):
+    """The same for Entropy's markets."""
+
+    dex: ClassVar[str] = "io"

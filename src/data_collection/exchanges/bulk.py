@@ -4,8 +4,8 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import ClassVar
 
-from core.enums import Exchange, MarketType, Timeframe
-from core.models import OHLCV, FundingRate, Listing, LiquiditySnapshot
+from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
+from core.models import OHLCV, FundingRate, Listing, LiquiditySnapshot, TopOfBook
 from data_collection.base import BaseExchangeScraper, Capability
 
 _FUNDING_INTERVAL_HOURS = 1
@@ -15,9 +15,8 @@ class BulkScraper(BaseExchangeScraper):
     exchange: ClassVar[Exchange] = Exchange.BULK
     base_url: ClassVar[str] = "https://mainnet-api1.bulk.trade/api/v1"
     market_type: ClassVar[MarketType] = MarketType.PERP    
-    capabilities: ClassVar[frozenset[Capability]] = frozenset(
-        {Capability.OHLCV, Capability.FUNDING, Capability.LIQUIDITY, Capability.MARKETS}
-    )
+    quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
+    capabilities: ClassVar[frozenset[Capability]] = frozenset(Capability) - {Capability.VENUE_VOLUME}
     rate_limit: ClassVar[tuple[int, int]] = (300, 20)
 
     async def fetch_ohlcv(
@@ -54,6 +53,12 @@ class BulkScraper(BaseExchangeScraper):
             return []
         now = datetime.now(timezone.utc).replace(microsecond=0)
         return [self._funding(symbol, now, rate, _FUNDING_INTERVAL_HOURS)]
+
+    async def fetch_bbo(self, symbol: str) -> TopOfBook:
+        book = await self.http.get_json(
+            f"{self.base_url}/l2book", params={"type": "l2book", "coin": symbol, "nlevels": "1"})
+        bids, asks = ([(level["px"], level["sz"]) for level in side] for side in book["levels"])
+        return self._top_of_book(symbol, bids, asks)
 
     async def fetch_liquidity(
         self, symbols: Sequence[str]

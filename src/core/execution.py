@@ -57,6 +57,9 @@ class DepthBook:
     # This market's taker rate relative to the venue's published one, read
     # with the book where markets differ (HIP-3 growth mode and fee scale).
     fee_factor: Decimal | None = None
+    # Market makers' indicative prices on a request-for-quote market, not
+    # resting orders: priced to read, never ranked or used as a reference.
+    quoted: bool = False
 
     @property
     def timestamp(self) -> datetime:
@@ -151,7 +154,8 @@ def execution_estimates(
     USD notionals (the presets unless given) become base size at the median
     fresh USD midpoint.
     Fees adjust the average price upward for buys and downward for sells.
-    Unknown fees/FX and stale or incomplete books cannot win a comparison.
+    Unknown fees/FX, stale or incomplete books and indicative quotes cannot
+    win a comparison.
     With funding_bps (a holding period; positive means the position pays),
     each price also carries that funding and a venue without it cannot win.
     """
@@ -163,7 +167,8 @@ def execution_estimates(
         mids = []
         for book in books:
             rate = usd_rate(book.quote_currency, fx_rates)
-            if statuses[book.venue] == "ok" and rate is not None and book.bids and book.asks:
+            if (statuses[book.venue] == "ok" and not book.quoted and rate is not None
+                    and book.bids and book.asks):
                 mids.append((book.bids[0].price + book.asks[0].price) / 2 * rate)
         mids.sort()
         middle = len(mids) // 2
@@ -183,6 +188,8 @@ def execution_estimates(
             funding = funding_bps.get(book.venue) if funding_bps is not None else None
             if status == "ok" and funding_bps is not None and funding is None:
                 status = "funding_unknown"
+            if status == "ok" and book.quoted:
+                status = "quoted"
             levels = book.asks if side == Side.BUY else book.bids
             cells = []
             for notional, quantity in zip(notionals, quantities):
@@ -317,7 +324,7 @@ def execution_estimates(
 
 # Most to least fundamental, so a round trip reports the reason that matters.
 _SEVERITY = ("invalid_book", "invalid_timestamp", "stale", "no_reference", "order_limit",
-             "insufficient_depth", "fx_missing", "fee_unknown", "funding_unknown")
+             "insufficient_depth", "fx_missing", "fee_unknown", "funding_unknown", "quoted")
 
 
 def _combined_status(buy: str, sell: str) -> str:

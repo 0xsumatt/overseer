@@ -220,6 +220,9 @@
     <p>Realised volatility isn't annualised. Each point covers the rolling window before it: 100 × the square root
       of the summed squared 1-minute log returns. “cov.” is how much of that window has data, and the line breaks
       where candles are missing.</p>
+    <p>Some Extended markets have no order book, so their spread is what market makers quote rather than resting
+      orders.</p>
+    {{ ui.about_note() }}
   </div>
 </details>
 

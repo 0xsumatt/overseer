@@ -183,7 +183,7 @@ def quote():
         identity = registry.venue_identity(REGISTRY[venue].exchange, symbol)
         row.update(
             venue=venue, identity=identity.key, label=schedule["label"], symbol=symbol,
-            quote_currency=book.quote_currency if book else None,
+            quote_currency=book.quote_currency if book else None, quoted=bool(book and book.quoted),
             error=snapshot["errors"].get(venue), notes=list(book.notes) if book else [],
             limits={
                 "max_quantity": str(book.max_quantity) if book and book.max_quantity is not None else None,

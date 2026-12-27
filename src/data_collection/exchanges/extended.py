@@ -1,13 +1,25 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import functools
+import json
 import re
+import ssl
+import time
+from collections import defaultdict, deque
 from collections.abc import Sequence
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, ClassVar
+from urllib.parse import quote
+
+from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook
 from data_collection.base import BaseExchangeScraper
+from data_collection.http import HttpClient
 
 _INTERVALS: dict[Timeframe, str] = {
     Timeframe.M1: "PT1M", Timeframe.M5: "PT5M", Timeframe.M15: "PT15M",
@@ -29,12 +41,117 @@ def _unwrap(payload: Any) -> Any:
     return payload["data"]
 
 
+@functools.cache
+def _certificates() -> ssl.SSLContext:
+    """The trusted certificates, loaded once: a copy for each open stream would
+    cost most of a megabyte."""
+    return ssl.create_default_context()
+
+
+class _LiveBook(WSListener):
+    """One market's order book, kept current from Extended's stream.
+
+    Extended takes a full snapshot of each book once a minute, and that is all
+    its REST endpoint serves. Its stream opens with the same snapshot, sends
+    every change since right behind it, and then each new one. Messages arrive
+    in order, so once a ping is answered the book holds everything that had
+    happened when it was sent, however quiet the market."""
+
+    # With a snapshot a minute, one this old means the stream has stopped moving.
+    STALLED_AFTER = 180
+
+    def __init__(self, symbol: str) -> None:
+        self.symbol = symbol
+        self._sides: dict[str, dict[Decimal, Decimal]] = {"b": {}, "a": {}}
+        self._seq = 0
+        self._snapshot_at = 0.0
+        self._transport: WSTransport | None = None
+        self._opened: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pings: deque[asyncio.Future] = deque()
+        self._error: Exception | None = None
+
+    async def read(self) -> dict[str, list[tuple[Decimal, Decimal]]]:
+        await self._settled(self._opened)
+        answered = asyncio.get_running_loop().create_future()
+        self._pings.append(answered)
+        self._transport.send_ping()
+        await self._settled(answered)
+        if time.time() - self._snapshot_at > self.STALLED_AFTER:
+            raise RuntimeError("extended's order book stream has stalled")
+        return {name: list(self._sides[side].items()) for name, side in (("bid", "b"), ("ask", "a"))}
+
+    async def _settled(self, waiting: asyncio.Future) -> None:
+        await waiting
+        if self._error is not None:
+            raise self._error
+
+    def close(self, error: Exception | None = None) -> None:
+        if self._error is not None:
+            return
+        self._error = error or ConnectionError("the order book stream was closed")
+        for waiting in (self._opened, *self._pings):
+            if not waiting.done():
+                waiting.set_result(None)
+        if self._transport is not None:
+            self._transport.disconnect()
+
+    def on_ws_connected(self, transport: WSTransport) -> None:
+        self._transport = transport
+
+    def on_ws_disconnected(self, transport: WSTransport) -> None:
+        self.close(ConnectionError("extended closed the order book stream"))
+
+    def on_ws_frame(self, transport: WSTransport, frame: WSFrame) -> None:
+        if self._error is not None:
+            return
+        try:
+            if frame.msg_type == WSMsgType.PONG:
+                answered = self._pings.popleft()
+                if not answered.done():
+                    answered.set_result(None)
+            elif frame.msg_type == WSMsgType.TEXT:
+                self._apply(json.loads(frame.get_payload_as_bytes()))
+        except Exception as error:
+            self.close(error)
+
+    def _apply(self, message: dict) -> None:
+        data, snapshot = message["data"], message["type"] == "SNAPSHOT"
+        if message["seq"] != self._seq + 1 or data["m"] != self.symbol or not (snapshot or self._seq):
+            raise RuntimeError("extended's order book stream is out of sequence")
+        self._seq = message["seq"]
+        if snapshot:
+            self._snapshot_at = message["ts"] / 1000
+            self._sides = {"b": {}, "a": {}}
+        for name, side in self._sides.items():
+            for level in data.get(name) or ():
+                # A change gives the level's new size as `c`; its `q` is only the difference.
+                size = Decimal(level["q" if snapshot else "c"])
+                if size > 0:
+                    side[Decimal(level["p"])] = size
+                else:
+                    side.pop(Decimal(level["p"]), None)
+        if not self._opened.done():
+            self._opened.set_result(None)
+
+
 class ExtendedScraper(BaseExchangeScraper):
     exchange: ClassVar[Exchange] = Exchange.EXTENDED
     base_url: ClassVar[str] = "https://api.starknet.extended.exchange"
     market_type: ClassVar[MarketType] = MarketType.PERP 
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
     rate_limit: ClassVar[tuple[int, int]] = (600, 60)
+
+    WS_URL: ClassVar[str] = "wss://api.starknet.extended.exchange/stream.extended.exchange/v1"
+    BOOK_TIMEOUT: ClassVar[float] = 7.0
+    # A book nobody has read for this long is closed; the longest wait between
+    # regular reads is the five minutes of the cheapest-venue history.
+    KEEP_OPEN: ClassVar[float] = 400.0
+
+    def __init__(self, http: HttpClient | None = None) -> None:
+        super().__init__(http)
+        self._books: dict[str, _LiveBook] = {}
+        self._reading: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._closing: dict[str, asyncio.TimerHandle] = {}
 
     async def _get(self, path: str, **params: str) -> Any:
         return _unwrap(await self.http.get_json(
@@ -44,11 +161,53 @@ class ExtendedScraper(BaseExchangeScraper):
     def market_type_for(cls, symbol: str) -> MarketType:
         return MarketType.SPOT if symbol.upper().endswith("SPOT") else MarketType.PERP
 
+    async def fetch_book(self, symbol: str) -> dict[str, list[tuple[Decimal, Decimal]]]:
+        """The whole order book as it stands now: (price, size) levels under
+        "bid" and "ask", in no order. A market's first read opens its stream, a
+        second or two as the exchange is in Tokyo; it stays open while reads
+        keep coming, and those take one round trip."""
+        async with asyncio.timeout(self.BOOK_TIMEOUT), self._reading[symbol]:
+            if symbol in self._books:
+                # Lost or broken since the last read: open it again below.
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(self.BOOK_TIMEOUT / 3):
+                        return await self._read_book(symbol)
+                self._close_book(symbol)
+            await self.http.admit()
+            book = self._books[symbol] = _LiveBook(symbol)
+            try:
+                await ws_connect(lambda: book, f"{self.WS_URL}/orderbooks/{quote(symbol, safe='')}",
+                                 ssl_context=_certificates(), extra_headers={"User-Agent": "overseer/0.1"})
+                return await self._read_book(symbol)
+            except BaseException:
+                self._close_book(symbol)
+                raise
+
+    async def _read_book(self, symbol: str) -> dict[str, list[tuple[Decimal, Decimal]]]:
+        if symbol in self._closing:
+            self._closing.pop(symbol).cancel()
+        self._closing[symbol] = asyncio.get_running_loop().call_later(self.KEEP_OPEN, self._close_book, symbol)
+        return await self._books[symbol].read()
+
+    def _close_book(self, symbol: str) -> None:
+        if symbol in self._closing:
+            self._closing.pop(symbol).cancel()
+        if symbol in self._books:
+            self._books.pop(symbol).close()
+
+    def close_books(self) -> None:
+        for symbol in list(self._books):
+            self._close_book(symbol)
+
+    async def aclose(self) -> None:
+        self.close_books()
+        await super().aclose()
+
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
-        book = await self._get(f"/markets/{symbol}/orderbook")
-        bids, asks = ([(row["price"], row["qty"]) for row in book.get(side) or []]
-                      for side in ("bid", "ask"))
-        return self._top_of_book(symbol, bids, asks)
+        # The stream's own best-price channel stays silent until a price moves,
+        # which on a quiet market can take minutes.
+        book = await self.fetch_book(symbol)
+        return self._top_of_book(symbol, book["bid"], book["ask"])
 
     async def fetch_ohlcv(
         self, symbol: str, interval: Timeframe, since: datetime

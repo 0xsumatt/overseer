@@ -179,6 +179,14 @@ _WIDE_FUNDING = [
     ("phoenix", "NFLX", 1, 5.5, 60_000),
     ("phoenix", "NET", 1, 6.0, 40_000),
     ("phoenix", "EWY", 1, 5.5, 50_000),
+    # Backpack charges no interest on stocks, so inside ±0.05% they pay nothing.
+    ("backpack", "NVDA.US_USDC_PERP", 1, 0.0, 195_000),
+    ("backpack", "AMD.US_USDC_PERP", 1, 0.0, 86_000),
+    ("backpack", "META.US_USDC_PERP", 1, 0.0, 298_000),
+    ("backpack", "GOOGL.US_USDC_PERP", 1, 0.0, 409_000),
+    ("backpack", "AAPL.US_USDC_PERP", 1, 0.0, 92_000),
+    ("backpack", "MU.US_USDC_PERP", 1, 0.0, 147_000),
+    ("backpack", "CRCL.US_USDC_PERP", 1, 0.0, 219_000),
 ]
 
 # Two addresses share a label, so pages must show them as one wallet.
@@ -331,6 +339,7 @@ _VENUES = [
     ("rise",          "rise",        "perp", "{a}/USDC", 1),
     ("bullet",        "bullet",      "perp", "{a}-USD",  1),
     ("phoenix",       "phoenix",     "perp", "{a}",      1),
+    ("backpack",      "backpack",    "perp", "{a}_USDC_PERP", 1),
 ]
 
 
@@ -363,6 +372,7 @@ _EXEC_PROFILES = (
     ("bybit_perp", 0.35, 0.7, 0.18, None, 0.004),
     ("hyperliquid", 0.45, 1.8, 0.0, 1_000_000, 0.004),
     ("hyperliquid_xyz", 0.4, 2.0, 0.0, 1_000_000, 0.004),
+    ("hyperliquid_io", 0.9, 4.5, 0.0, 1_000_000, 0.004),
     ("lighter", 2.6, 1.4, 0.0, None, 0.006),
     ("extended", 0.3, 1.1, 0.0, None, 0.008),
     ("rise", 0.9, 4.0, 0.0, 1_000_000, 0.01),
@@ -370,6 +380,7 @@ _EXEC_PROFILES = (
     ("bulk", 0.9, 3.5, 0.0, 1_000_000, 0.01),
     ("phoenix", 1.2, 6.0, 0.0, 1_000_000, 0.01),
     ("qfex", 0.6, 3.0, 0.0, 1_000_000, 0.01),
+    ("backpack", 0.4, 3.0, 0.0, 1_000_000, 0.01),
 )
 # History prices: the crypto bases, plus the traditional history assets.
 _HISTORY_BASES = {**_BASES, "XAU": 3_870.0, "NVDA": 154.0}
@@ -383,6 +394,7 @@ _DEPTH_PROFILES = {
     "bybit_perp": ((25, 60, 960, 320, 810), 2_900_000, "USDT", 1000),
     "hyperliquid": ((2.4, 8, 19, 5, 13), 2_000_000, "USD", 20),
     "hyperliquid_xyz": ((2.4, 8, 19, 5.4, 12.7), 2_000_000, "USDC", 20),
+    "hyperliquid_io": ((2.4, 8, 19, 5.4, 16), 600_000, "USDC", 20),
     "lighter": ((19, 60, 400, 530, 360), 1_000_000, "USD", 220),
     "extended": ((3400, 5800, 6600, 2000, 4300), 400_000, "USD", 900),
     "rise": ((860, 3700, 2000, 5000, 5000), 50_000, "USDC", 130),
@@ -390,6 +402,7 @@ _DEPTH_PROFILES = {
     "bulk": ((2000, 2900, 2000, 2000, 1600), 100_000, "USD", 60),
     "phoenix": ((9900, 9900, 9900, 1700, 2700), 25_000, "USDC", 200),
     "qfex": ((25, 25, 25, 46, 23), 300_000, "USD", 20),
+    "backpack": ((99, 99, 95, 95, 91), 105_000, "USDC", 110),
 }
 _DEPTH_COINS = ("BTC", "ETH", "SOL", "XAU", "NVDA")
 _DEPTH_COIN_SCALE = {"BTC": 1.0, "ETH": 0.4, "SOL": 0.12, "XAU": 0.1, "NVDA": 0.05}
@@ -1125,8 +1138,8 @@ class MockStorage:
         compared = execution_listings(self._registry, asset)
         profiles = [profile for profile in _EXEC_PROFILES if profile[0] in compared]
         rows: list[Row] = []
-        # trade[XYZ] markets pay a tenth of its rates in growth mode, gold excepted.
-        factor = {"hyperliquid_xyz": 1.0 if asset == "XAU" else 0.1}
+        # HIP-3 markets pay a tenth of the rates in growth mode, gold excepted.
+        factor = {"hyperliquid_xyz": 1.0 if asset == "XAU" else 0.1, "hyperliquid_io": 0.1}
         while start <= now:
             minute = int(start.timestamp() // 60)
             mid = _px(asset, base, minute)

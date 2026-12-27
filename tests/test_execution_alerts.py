@@ -11,7 +11,6 @@ from data_collection.base import Capability
 from data_collection.exchanges.binance import BinanceFuturesScraper
 from data_collection.exchanges.bullet import BulletScraper
 from data_collection.exchanges.bybit import BybitPerpScraper
-from data_collection.exchanges.extended import ExtendedScraper
 from data_collection.exchanges.hyperliquid import HyperliquidScraper
 from data_collection.exchanges.lighter import LighterScraper
 from data_collection.exchanges.risex import RiseScraper
@@ -82,19 +81,6 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
             }
         )
     )
-    extended = ExtendedScraper(
-        FakeHTTP(
-            {
-                "/orderbook": {
-                    "status": "OK",
-                    "data": {
-                        "bid": [{"price": "100.1", "qty": "2.1"}],
-                        "ask": [{"price": "100.2", "qty": "3.2"}],
-                    },
-                }
-            }
-        )
-    )
     rise = RiseScraper(
         FakeHTTP(
             {
@@ -134,7 +120,6 @@ async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
         await bybit.fetch_bbo("BTC/USDT"),
         await hyperliquid.fetch_bbo("BTC"),
         await lighter.fetch_bbo("BTC"),
-        await extended.fetch_bbo("BTC-USD"),
         await rise.fetch_bbo("BTC/USDC"),
         await bullet.fetch_bbo("BTC-USD"),
     ]

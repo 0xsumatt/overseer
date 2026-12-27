@@ -12,8 +12,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from core.config import settings
-from core.execution_fees import execution_listings
-from core.execution_history import HISTORY_ASSETS, HISTORY_INTERVAL_SECONDS
+from core.execution_history import HISTORY_INTERVAL_SECONDS, history_assets
 from core.symbols import SymbolRegistry, read_symbols
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
 from data_collection.exchanges.registry import LIQUIDATION_STREAM_REGISTRY, REGISTRY, STREAM_REGISTRY
@@ -54,8 +53,9 @@ def _jitter(poll_seconds: int) -> int:
     return max(2, min(15, poll_seconds // 6))
 
 
-# Hourly funding jobs start over this many seconds rather than all at once.
-FUNDING_SPREAD_SECONDS = 120
+# Hourly funding jobs start over this many seconds rather than all at once: with
+# a candle and a book a minute besides, two minutes would pass Hyperliquid's limit.
+FUNDING_SPREAD_SECONDS = 600
 
 
 def _offset(job_id: str, window: int) -> int:
@@ -96,7 +96,7 @@ def build_scheduler(
                 ), scrape, scrapers[t.venue], storage, notifier, state, t)
     # Settlements land on the hour (8-hourly venues too), so settled funding is
     # read hourly: from 30 s past, giving venues time to publish, plus however
-    # long the venue takes to finalise, spread over two minutes. The live rate
+    # long the venue takes to finalise, spread over ten minutes. The live rate
     # comes with the liquidity snapshots.
     for t in funding_targets:
         delay = (30 + int(scrapers[t.venue].SETTLED_AFTER.total_seconds())
@@ -144,14 +144,15 @@ def build_scheduler(
     if orderbook_targets:
         add("alert:price-gaps", check_price_gaps, IntervalTrigger(seconds=60),
             storage, notifier, PriceGapMonitor(registry))
-    # Cheapest-venue history: a fixed clock, so "cheapest X% of the time" is
-    # not "X% of the times someone had the page open". Only coins at least two
-    # compared venues list can produce a comparison.
-    history_assets = [asset for asset in HISTORY_ASSETS if len(execution_listings(registry, asset)) >= 2]
-    if history_assets:
-        add("execution:history", run_execution_history, IntervalTrigger(seconds=HISTORY_INTERVAL_SECONDS),
-            execution_reader, storage, notifier, state, registry, history_assets,
-            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=60))
+    # Cheapest-venue history: a fixed clock, so "cheapest X% of the time" is not
+    # "X% of the times someone had the page open". The assets take turns through
+    # the interval: the venues never see them all at once.
+    compared = history_assets(registry)
+    for turn, asset in enumerate(compared):
+        add(f"execution:{asset}", run_execution_history, IntervalTrigger(
+                seconds=HISTORY_INTERVAL_SECONDS,
+                start_date=now + timedelta(seconds=60 + turn * HISTORY_INTERVAL_SECONDS / len(compared))),
+            execution_reader, storage, notifier, state, registry, asset)
     return sched
 
 
@@ -198,7 +199,9 @@ async def main() -> None:
         return scrapers[venue]
 
     state: dict[str, str] = {}      # job_id -> last status, for edge-triggered alerts
-    execution_reader = ExecutionReader()
+    # Captures come one asset at a time all round the interval, so each venue's
+    # market list is kept that long rather than read again for every few.
+    execution_reader = ExecutionReader(metadata_ttl=HISTORY_INTERVAL_SECONDS)
     tvl = DefiLlamaTvl()
     sched = build_scheduler(
         scrapers, storage, notifier, state, *targets, symbols.registry, execution_reader, tvl)

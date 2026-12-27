@@ -37,6 +37,17 @@ def _traditional(bps: str) -> dict[str, str]:
     return dict.fromkeys(TRADITIONAL_CLASSES, bps)
 
 
+# Twice Hyperliquid's validator-operated rates, on every HIP-3 deployer's markets.
+_HIP3_TIERS = [
+    {"id": "0", "label": "Tier 0 (base)", "taker_bps": "9.0"},
+    {"id": "1", "label": "Tier 1 (over $5M)", "taker_bps": "8.0"},
+    {"id": "2", "label": "Tier 2 (over $25M)", "taker_bps": "7.0"},
+    {"id": "3", "label": "Tier 3 (over $100M)", "taker_bps": "6.0"},
+    {"id": "4", "label": "Tier 4 (over $500M)", "taker_bps": "5.6"},
+    {"id": "5", "label": "Tier 5 (over $2B)", "taker_bps": "5.2"},
+    {"id": "6", "label": "Tier 6 (over $7B)", "taker_bps": "4.8"},
+]
+
 FEE_SCHEDULES = {
     "binance_perp": {
         "label": "Binance USD-M (USDT)",
@@ -124,15 +135,21 @@ FEE_SCHEDULES = {
             "Growth mode cuts a market's fee by 90% (0.9 bps taker at Tier 0). It never covers crypto, crypto baskets or vehicles such as MSTR, or gold. Each market's growth mode and deployer fee scale come from Hyperliquid's market metadata with every capture, so a market's rate is what applies to it today.",
             "HYPE staking discounts apply before growth mode; aligned-quote discounts are not assumed.",
         ],
-        "tiers": [
-            {"id": "0", "label": "Tier 0 (base)", "taker_bps": "9.0"},
-            {"id": "1", "label": "Tier 1 (over $5M)", "taker_bps": "8.0"},
-            {"id": "2", "label": "Tier 2 (over $25M)", "taker_bps": "7.0"},
-            {"id": "3", "label": "Tier 3 (over $100M)", "taker_bps": "6.0"},
-            {"id": "4", "label": "Tier 4 (over $500M)", "taker_bps": "5.6"},
-            {"id": "5", "label": "Tier 5 (over $2B)", "taker_bps": "5.2"},
-            {"id": "6", "label": "Tier 6 (over $7B)", "taker_bps": "4.8"},
+        "tiers": _HIP3_TIERS,
+    },
+    "hyperliquid_io": {
+        "label": "Entropy (HIP-3 on Hyperliquid)",
+        "default_tier": "0",
+        "tier_basis": "Hyperliquid's 14-day weighted volume",
+        "source_url": "https://docs.entropy.io/index-perp-mechanics/fees-1",
+        "checked_at": "2026-12-26",
+        "market_fee_factor": True,
+        "discount": {"program": "hype_staking", "round_up_bps": "0.02"},
+        "notes": [
+            "Standard rates: twice Hyperliquid's validator-operated perpetual rates, half to Hyperliquid and half to Entropy. Volume tiers and HYPE staking discounts apply as on Hyperliquid.",
+            "Growth mode cuts a market's fee by 90% (0.9 bps taker at Tier 0). Each market's growth mode and deployer fee scale come from Hyperliquid's market metadata with every capture, so a market's rate is what applies to it today.",
         ],
+        "tiers": _HIP3_TIERS,
     },
     "lighter": {
         "label": "Lighter",
@@ -269,6 +286,31 @@ FEE_SCHEDULES = {
              "class_taker_bps": {"commodity": "1.0", "index": "1.0", "equity": "2.0"}},
             {"id": "tier_1", "label": "Tier 1 ($400M+)", "taker_bps": None,
              "class_taker_bps": {"commodity": "0.6", "index": "0.6", "equity": "1.5"}},
+        ],
+    },
+    "backpack": {
+        "label": "Backpack",
+        "default_tier": "tier_1",
+        "tier_basis": "30-day futures volume",
+        "source_url": "https://support.backpack.exchange/exchange/trading/trading-fees",
+        "checked_at": "2026-12-26",
+        "notes": [
+            "One published futures schedule; no separate rate is published for stock perpetuals.",
+            "Taker orders wait 100 ms before they match, so the book can move first.",
+            "No referral discount assumed.",
+        ],
+        "tiers": [
+            {"id": "tier_1", "label": "Tier 1 (under $500K)", "taker_bps": "5.0"},
+            {"id": "tier_2", "label": "Tier 2 ($500K+)", "taker_bps": "4.5"},
+            {"id": "tier_3", "label": "Tier 3 ($1M+)", "taker_bps": "4.0"},
+            {"id": "tier_4", "label": "Tier 4 ($5M+)", "taker_bps": "3.5"},
+            {"id": "tier_5", "label": "Tier 5 ($10M+)", "taker_bps": "3.0"},
+            {"id": "tier_6", "label": "Tier 6 ($25M+)", "taker_bps": "2.8"},
+            {"id": "vip_1", "label": "VIP 1 ($50M+)", "taker_bps": "2.6"},
+            {"id": "vip_2", "label": "VIP 2 ($100M+)", "taker_bps": "2.4"},
+            {"id": "vip_3", "label": "VIP 3 ($150M+)", "taker_bps": "2.2"},
+            {"id": "vip_4", "label": "VIP 4 ($200M+)", "taker_bps": "2.0"},
+            {"id": "vip_5", "label": "VIP 5 ($300M+)", "taker_bps": "1.8"},
         ],
     },
 }

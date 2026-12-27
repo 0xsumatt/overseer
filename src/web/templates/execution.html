@@ -139,10 +139,13 @@
         repeated. It isn't a forecast. Bullet keeps 5% of each funding payment, and that is counted.</p>
       <p>≥ N bps means the venue only sent part of its book, so the real cost is at least that and isn't ranked. QFEX
         sends 20 levels a side, so you'll see it there often.</p>
+      <p>Some Extended markets have no order book: market makers quote prices, then choose whether to take your order.
+        Those rows say “Quoted, not firm”, never rank as best and are left out of the history.</p>
       <p>Not included: gas, settlement, rebates, referral discounts and any token discount you haven't picked. These
         are estimates from a snapshot of the book, not quotes you can trade on.</p>
-      <p>Cheapest venue history is captured every five minutes for {{ history.assets | join(', ') }} and leaves
+      <p>Cheapest venue history is captured every five minutes for every asset two or more venues list, and leaves
         funding out.</p>
+      {{ ui.about_note() }}
     </div>
   </details>
   <noscript><div class="notice mt-4" data-tone="warning">JavaScript is required to request current prices. No estimates have been fetched.</div></noscript>

@@ -111,6 +111,21 @@ def test_unusable_source_books_cannot_set_reference_or_win(change, status):
     assert unpriced(first(result, "invalid")) and first(result, "good")["best"]
 
 
+@pytest.mark.parametrize("estimate", [execution_estimates, round_trip_estimates])
+def test_indicative_quotes_are_priced_but_never_win_or_set_the_reference(estimate):
+    # Ten per cent cheaper, tighter and free: they would win every comparison.
+    quotes = book("quotes", bids=(("89.9", "2000000"),), asks=(("90.1", "2000000"),), quoted=True)
+    result = estimate([book("firm"), quotes], Side.BUY, {"firm": D("5"), "quotes": D("0")}, {}, NOW)
+    assert D(result["reference_price_usd"]) == 100
+    cell = first(result, "quotes")
+    assert (cell["status"], cell["complete"], cell["best"]) == ("quoted", True, False)
+    assert first(result, "firm")["best"]
+    # The size they cannot cover is the more useful thing to say.
+    thin = replace(quotes, bids=(BookLevel(D("89.9"), D("1")),), asks=(BookLevel(D("90.1"), D("1")),))
+    result = estimate([book("firm"), thin], Side.BUY, {"firm": D("5"), "quotes": D("0")}, {}, NOW)
+    assert first(result, "quotes")["status"] == "insufficient_depth"
+
+
 @pytest.mark.parametrize("side,unknown_top,fx_top,native_fee", [
     (Side.BUY, "100", "101", "0.0505"),
     (Side.SELL, "98", "99", "0.0495"),

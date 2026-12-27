@@ -30,6 +30,16 @@
 </div>
 {%- endmacro %}
 
+{#- The last line of a page's "How this works": the way to the About page's
+    collection times and, for visitors who may see them (web/referrals.py),
+    its referral links. -#}
+{% macro about_note() -%}
+<p>How often each kind of data updates is on the <a class="text-body underline underline-offset-4"
+  href="{{ url_for('pages.about') }}">About page</a>
+  {%- if referral_links() %}, along with our <a class="text-body underline underline-offset-4"
+  href="{{ url_for('pages.about') }}#referrals">referral links</a>, which help pay for the server{% endif %}.</p>
+{%- endmacro %}
+
 {#- Folds a page's filters behind one summary line on phones; from 640px the
     fold dissolves and the caller's toolbar sits on the page as usual. Wire it
     with Overseer.filtersFold(element, describe), where describe() returns

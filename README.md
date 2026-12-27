@@ -1,15 +1,15 @@
 # overseer
 
 Market-data collection + dashboard for crypto venues (Binance, Bybit,
-Hyperliquid, Lighter, Extended, BULK, RISEx, Bullet, Phoenix) and QFEX, which
-lists traditional assets only. Two independent processes sharing one
+Hyperliquid, Lighter, Extended, BULK, RISEx, Bullet, Phoenix, Backpack) and
+QFEX, which lists traditional assets only. Two independent processes sharing one
 TimescaleDB:
 
 * **scheduler** — async ingest: OHLCV bars, settled funding, OI/volume and
   top-of-book snapshots per `symbols.toml`; public trade streams (1-minute flow
   for configured markets, tracked wallets' fills and large trades from every
-  Hyperliquid and Lighter market); and five-minute execution samples and
-  order-book depth for BTC, ETH, SOL, gold (XAU) and NVIDIA (NVDA).
+  Hyperliquid and Lighter market); and five-minute execution samples for every asset,
+  with order-book depth for BTC, ETH, SOL, gold (XAU) and NVIDIA (NVDA).
 * **web** — Flask public analytics dashboard (price, bid–ask spread and
   volume/open-interest charts; spot-perp basis; funding; flow; wallets;
   order-book depth), execution-cost and margin calculators, an anonymous
@@ -66,6 +66,18 @@ the IP's 60 are left to the website. Without it the scheduler stays at 48 and
 skips about one Lighter run in four. A bad or expired token stops the scheduler at
 startup, because Lighter refuses every request that carries one.
 
+Hyperliquid allows 1,200 weight a minute per IP, visitors' requests included. The
+scheduler uses about 900 of it: 20 for every market's candle each minute, 2 for a
+book, and settled funding, 20 a market, spread over the first ten minutes of the
+hour. Add candles there with care; Entropy's markets have none for that reason.
+
+Extended takes a full snapshot of each order book once a minute, and its REST
+endpoint serves only that. Its books and best prices come from its stream instead,
+the snapshot plus every change since (`ExtendedScraper.fetch_book`). The first read
+of a market takes a second or two; its stream then stays open while reads keep
+coming, about 33 of them in the scheduler and one per asset being viewed. Its 24/7
+markets are flagged off-hours while their reference market is shut, but still trade.
+
 Funding rates are stored as what one settlement charges, with that settlement's
 interval, so APR = rate × 8760 ÷ interval hours. Rates quoted per 8 hours but
 settled hourly (Lighter's current rate, all of Bullet's) are converted when
@@ -78,6 +90,12 @@ week it is charged, so its own figure reads about 1.4× below our APR.
 
 Phoenix's SPY and QQQ are ETFs at about a tenth of the index, so they are not
 listed under the S&P 500 and Nasdaq 100.
+
+Backpack's stock perpetuals track the share itself. Since 10 December 2026 their
+funding has no interest part, so it is zero while the premium stays within
+±0.05%. Its market orders stop 1% from the best price (3% on AAVE) and the rest
+expires, so the estimator leaves out its book past that. `MSFT.US` is not listed
+yet: it had not opened on 26 December.
 
 ## Run
 
@@ -112,6 +130,9 @@ nothing from those books is stored.
 * **≥ N bps** is a floor, where the venue sent only part of its book. **Grouped
   depth** carries on from Hyperliquid's 20 levels with its coarser books, which
   can only overstate the cost.
+* **Quoted, not firm** marks Extended's request-for-quote (RFQ) markets, whose
+  public book is market makers' indicative prices rather than resting orders. It is
+  priced the same way but never ranked, and never sets the reference price.
 
 Fee tiers and token discounts are typed in `src/core/execution_fees.py`, each with
 its source and the date it was checked. Venues change them, so re-check now and
@@ -123,12 +144,12 @@ requests to them grow with the assets being watched, not the visitors
 
 ### Cheapest venue history
 
-Every five minutes the scheduler captures the same books for the coins in
-`HISTORY_ASSETS` (`src/core/execution_history.py`) and stores each venue's average
-fill before fees at $10k, $100k and $1m. Fees are applied when the page reads
-them, so changing a fee never rewrites history. A comparison needs two venues with
-a complete, fresh quote and a known fee, and leaves funding out. It adds about
-79,500 rows a day, compressed after two days.
+Every five minutes the scheduler captures the same books for every asset at least
+two compared venues list, one asset at a time so the venues never see them all at
+once, and stores each venue's average fill before fees at $10k, $100k and $1m. Fees
+are applied when the page reads them, so changing a fee never rewrites history. A
+comparison needs two venues with a complete, fresh quote and a known fee, and leaves
+funding out. It adds about 505,000 rows a day, compressed after two days.
 
 ## Margin calculator
 
@@ -149,8 +170,9 @@ months; every other venue's are read live.
 **Tools → Depth heatmap** (`/depth`) draws the scheduled Execution captures: how
 much was resting within 100 bps of the mid, per coin and venue. Exchanges send
 only part of their book (for BTC, Binance and Bybit about ±16–28 bps, Hyperliquid
-±2.4), which the chart shows differently from "nothing resting". It stores about
-11.5 MB a day before compression.
+±2.4), which the chart shows differently from "nothing resting". It covers the
+assets in `DEPTH_ASSETS` (`src/core/depth.py`) and stores about 11.5 MB a day
+before compression.
 
 ## Positions
 

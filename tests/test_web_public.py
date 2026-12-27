@@ -40,6 +40,21 @@ def test_referral_links_reach_only_visitors_known_to_be_outside_the_uk(client, p
     assert ("https://example.com/join/OVER" in html) is shown
 
 
+@pytest.mark.parametrize("path", ["/", "/funding", "/flow", "/large-trades", "/wallets", "/depth", "/execution",
+                                  "/margin", "/positions"])
+def test_every_methodology_leads_to_about_and_names_referrals_only_to_those_who_may_see_them(client, path) -> None:
+    app = client.application
+    for referrals, country, named in (({"lighter": "https://example.com/join"}, "US", True), ({}, "US", False),
+                                      ({"lighter": "https://example.com/join"}, "GB", False),
+                                      ({"lighter": "https://example.com/join"}, None, False)):
+        app.extensions["referrals"] = referrals
+        app.extensions["country_lookup"] = SimpleNamespace(country=lambda ip, country=country: country)
+        methodology = client.get(path).get_data(as_text=True).split("How this works", 1)[1].split("</details>", 1)[0]
+        assert 'href="/about">About page</a>' in methodology
+        assert ("referral links" in methodology) is named
+        assert ('href="/about#referrals"' in methodology) is named
+
+
 
 def test_authorized_user_sees_health_navigation(client) -> None:
     login = client.post(

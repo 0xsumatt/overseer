@@ -19,6 +19,10 @@ from typing import Any, Mapping, Sequence
 
 from core.execution import BookLevel, book_status, usd_rate
 
+# Assets whose captured books are also kept for the heatmap, at some 2 MB a day
+# each: three crypto coins, and gold and NVIDIA so that venues listing only
+# traditional assets (QFEX) have one too.
+DEPTH_ASSETS = ("BTC", "ETH", "SOL", "XAU", "NVDA")
 BUCKET_BPS = 1
 WINDOW_BPS = 100
 SOURCE_REST = "rest"
@@ -66,13 +70,13 @@ def _bucketed(levels: Sequence[BookLevel], mid: Decimal, below: bool) -> tuple[t
 def depth_snapshots(asset: str, snapshot: Mapping[str, Any], now: datetime) -> list[DepthSnapshot]:
     """One row per usable book in a capture. A book with an empty side, or with
     unsorted, non-positive or crossed levels, has no meaningful mid; a book
-    older than MAX_BOOK_AGE_SECONDS no longer describes its slot. Both are
-    skipped."""
+    older than MAX_BOOK_AGE_SECONDS no longer describes its slot; and quotes on
+    a request-for-quote market are not resting orders. All are skipped."""
     rates = {currency: Decimal(rate) for currency, rate in snapshot["fx"]["rates"].items()}
     rows = []
     for book in snapshot["books"]:
         age = (now - book.timestamp).total_seconds()
-        if (not (book.bids and book.asks) or book_status(book, now) not in ("ok", "stale")
+        if (book.quoted or not (book.bids and book.asks) or book_status(book, now) not in ("ok", "stale")
                 or age > MAX_BOOK_AGE_SECONDS):
             continue
         mid = (book.bids[0].price + book.asks[0].price) / 2

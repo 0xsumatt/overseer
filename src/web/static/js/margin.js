@@ -66,6 +66,7 @@
     above_margin_limit: 'Above venue position limit',
     stale: 'Quote expired', fx_missing: 'USD conversion unavailable', invalid_book: 'Book unavailable',
     invalid_timestamp: 'Age unknown', no_reference: 'No USD reference', unavailable: 'Unavailable',
+    quoted: 'Quoted, not firm',
   };
   const label = value => statusLabels[value] || 'Unavailable';
 

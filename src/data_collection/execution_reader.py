@@ -38,7 +38,8 @@ class ExecutionReader:
     max_waiting = 10         # request threads per worker; the rest stay free for stored data
     fx_ttl = 30
 
-    def __init__(self):
+    def __init__(self, metadata_ttl: float = 60):
+        self._metadata_ttl = metadata_ttl
         self._loop = LoopThread("execution-reader", self._close_clients)
         self._lock = threading.Lock()
         self._waiting = threading.BoundedSemaphore(self.max_waiting)
@@ -66,6 +67,7 @@ class ExecutionReader:
             "bulk": RateLimiter.per_minute(300, burst=20),
             "phoenix": RateLimiter.per_minute(300, burst=20),
             "qfex": RateLimiter.per_minute(120, burst=10),
+            "backpack": RateLimiter.per_minute(300, burst=20),
             "fx": RateLimiter.per_minute(60, burst=2),
         }
         self._clients = {
@@ -73,7 +75,7 @@ class ExecutionReader:
                                      default_headers={"User-Agent": "overseer/0.1"})
             for venue, limiter in limits.items()
         }
-        self._provider = ExecutionDepth(self._clients)
+        self._provider = ExecutionDepth(self._clients, self._metadata_ttl)
 
     def capture(self, listings: dict[str, str], *, margin: bool = False) -> dict:
         """Public books for each listed venue, with each venue's margin schedule
@@ -162,6 +164,8 @@ class ExecutionReader:
         }
 
     async def _close_clients(self):
+        if isinstance(self._provider, ExecutionDepth):
+            self._provider.extended.close_books()    # streams kept open between reads
         await asyncio.gather(*(client.aclose() for client in self._clients.values()), return_exceptions=True)
 
     def close(self):

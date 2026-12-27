@@ -32,7 +32,7 @@
 {% if not depth_config.assets %}
   <div class="summary-card empty-state">
     <p class="empty-state-title">No assets are configured for depth capture.</p>
-    <p class="empty-state-hint">Depth is stored for {{ depth_config.history_assets | join(', ') }} when the symbol list includes their perpetual venues.</p>
+    <p class="empty-state-hint">Depth is stored for {{ depth_config.depth_assets | join(', ') }} when the symbol list includes their perpetual venues.</p>
   </div>
 {% else %}
   <section class="chart-card" aria-labelledby="depth-title">
@@ -64,6 +64,7 @@
       <p>Around mid plots distance from the mid price. Price plots actual levels, so an order resting at one price
         stays on one line.</p>
       <p>The 7d window shows one snapshot every 30 minutes and 30d one every 2 hours, never an average.</p>
+      {{ ui.about_note() }}
     </div>
   </details>
 {% endif %}

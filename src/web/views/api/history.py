@@ -5,12 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from flask import current_app, jsonify, request
-from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
+from core.depth import DEPTH_ASSETS, HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution_fees import (
     DISCOUNT_PROGRAMS, FEE_SCHEDULES, account_taker_bps, execution_listings, selected_discounts, selected_tiers,
 )
 from core.execution_history import (
-    HISTORY_ASSETS, HISTORY_INTERVAL_SECONDS, HISTORY_SIDES, HISTORY_WINDOWS_DAYS, ROUND_TRIP, summarise,
+    HISTORY_INTERVAL_SECONDS, HISTORY_SIDES, HISTORY_WINDOWS_DAYS, ROUND_TRIP, history_assets, summarise,
 )
 from data_collection.exchanges.registry import REGISTRY
 from web.views.api.common import (
@@ -25,8 +25,9 @@ def execution_history():
     ?discounts=program:level,… for token discounts."""
     q = request.args
     asset = q.get("asset", "")
-    if asset not in HISTORY_ASSETS:
-        return jsonify(error=f"History is collected for {', '.join(HISTORY_ASSETS)}."), 400
+    registry = current_app.extensions["symbols"]
+    if asset not in history_assets(registry):
+        return jsonify(error="History needs a configured asset that at least two compared venues list."), 400
     side = q.get("side", "")
     if side not in HISTORY_SIDES:
         return jsonify(error=f"side must be {', '.join(HISTORY_SIDES[:-1])} or {HISTORY_SIDES[-1]}"), 400
@@ -43,7 +44,6 @@ def execution_history():
         discounts = selected_discounts(requested_discounts)
     except ValueError as error:
         return jsonify(error=str(error)), 400
-    registry = current_app.extensions["symbols"]
     asset_class = registry.metadata(asset).asset_class
     rates = {venue: account_taker_bps(venue, tier, asset_class, discounts) for venue, tier in tiers.items()}
     fees = {venue: float(rate) if rate is not None else None for venue, rate in rates.items()}
@@ -85,8 +85,8 @@ def depth_heatmap():
     real snapshot per column; longer windows use longer columns."""
     q = request.args
     asset = q.get("asset", "")
-    if asset not in HISTORY_ASSETS:
-        return jsonify(error=f"Depth is stored for {', '.join(HISTORY_ASSETS)}."), 400
+    if asset not in DEPTH_ASSETS:
+        return jsonify(error=f"Depth is stored for {', '.join(DEPTH_ASSETS)}."), 400
     registry = current_app.extensions["symbols"]
     listings = execution_listings(registry, asset)
     venue = q.get("venue", "")

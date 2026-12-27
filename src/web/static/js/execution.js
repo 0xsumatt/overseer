@@ -159,7 +159,7 @@
     invalid_book: 'Book unavailable', invalid_timestamp: 'Unverified quote age',
     fx_missing: 'USD conversion unavailable', fee_unknown: 'Fee unknown',
     no_reference: 'No USD reference', insufficient_depth: 'Snapshot too shallow',
-    order_limit: 'Above venue limit', funding_unknown: 'Funding unknown',
+    order_limit: 'Above venue limit', funding_unknown: 'Funding unknown', quoted: 'Quoted, not firm',
   };
   const label = value => statusLabels[value] || 'Unavailable';
   function detailLine(list, name, value) {
@@ -473,9 +473,15 @@
     const basis = venue.timestamp_basis === 'venue' ? 'venue' : venue.timestamp_basis === 'fetch' ? 'receipt' : 'unknown';
     setText(row.age, age === null ? 'Age unknown' : stale ? `Expired ${Math.floor(age)}s` : `${Math.floor(age)}s`);
     row.age.title = `Age anchored to server completion, then advanced locally; timestamp basis: ${basis}. Source: ${venue.captured_at || 'unknown'}. Received: ${venue.fetched_at || 'unknown'}.`;
-    setText(row.state, label(venue.status));
-    row.state.title = venue.error || label(venue.status);
-    row.state.hidden = ['ok', 'stale', 'fee_unknown', 'funding_unknown'].includes(venue.status) && !venue.error;
+    row.tr.dataset.quoted = String(Boolean(venue.quoted));
+    // A quote-only market says so even where a missing rate already keeps it unranked.
+    const quiet = ['ok', 'stale', 'fee_unknown', 'funding_unknown'].includes(venue.status);
+    const state = venue.quoted && quiet ? 'quoted' : venue.status;
+    setText(row.state, label(state));
+    row.state.title = venue.error || (state === 'quoted'
+      ? "No order book: these are market makers' indicative prices (RFQ). One of them has to take your order, so the venue isn't ranked."
+      : label(state));
+    row.state.hidden = quiet && !venue.quoted && !venue.error;
     row.cells.forEach((cell, index) => {
       const best = row.prices[index].best && !stale;
       cell.dataset.best = String(best);
@@ -752,7 +758,7 @@
       const floor = shallow && supplied(estimate.cost_floor_bps);
       const wholeBook = shallow && !floor && estimate.whole_book && supplied(estimate.visible_notional_usd);
       const stateText = floor ? `≥ ${bps(estimate.cost_floor_bps)}`
-        : wholeBook ? `Book holds ${Fmt.usdCompact(estimate.visible_notional_usd)}`
+        : wholeBook ? `${venue.quoted ? 'Quotes cover' : 'Book holds'} ${Fmt.usdCompact(estimate.visible_notional_usd)}`
         : label(estimate.status === 'ok' ? 'unavailable' : estimate.status);
       cell.append(node('div', stateText, 'execution-price-state'));
       if (shallow) {
@@ -761,12 +767,15 @@
         const leg = roundTrip ? estimate[book] : estimate;
         const share = Fmt.number(leg.fill_percent, 1);
         const fill = node('div', wholeBook ? `${share}% of this size` : `${share}% visible`, 'execution-fill');
+        const bookSide = book === 'buy' ? 'ask' : 'bid';
         const depth = book === 'buy' ? venue.depth?.ask_levels : venue.depth?.bid_levels;
-        const covered = `${supplied(depth) ? `${depth} captured ${book === 'buy' ? 'ask' : 'bid'} levels cover ` : 'Captured depth covers '}${exact(leg.filled_quantity, snapshot.asset)} of ${exact(leg.quantity, snapshot.asset)} requested.`;
+        const covered = `${supplied(depth) ? `${depth} captured ${bookSide} levels cover ` : 'Captured depth covers '}${exact(leg.filled_quantity, snapshot.asset)} of ${exact(leg.quantity, snapshot.asset)} requested.`;
         const explanation = floor
           ? `${covered} The snapshot may hold only part of the book, so the rest is priced at its last visible level: the true ${roundTrip ? 'round-trip cost' : 'cost'} is at least ${exact(estimate.cost_floor_bps, 'bps')}. Floors are not ranked.`
+          : wholeBook && venue.quoted
+            ? `${covered} That is everything market makers quote on the ${bookSide} side, ${exact(estimate.visible_notional_usd, 'USD')}.`
           : wholeBook
-            ? `${covered} That is the venue's whole displayed ${book === 'buy' ? 'ask' : 'bid'} side, ${exact(estimate.visible_notional_usd, 'USD')}: a market order this size would exhaust it.`
+            ? `${covered} That is the venue's whole displayed ${bookSide} side, ${exact(estimate.visible_notional_usd, 'USD')}: a market order this size would exhaust it.`
             : `${covered} This is a snapshot coverage limit, not a measure of the venue's full liquidity. No full-size price is extrapolated.`;
         fill.title = explanation;
         cell.title = explanation;
@@ -1050,7 +1059,7 @@
         ? 'Share of comparisons in which this venue had the lowest round-trip cost after fees; ties split.'
         : 'Share of comparisons in which this venue had the best fee-adjusted price; ties split.'],
       ['Gap', 'num', `Median extra cost versus the cheapest venue, in bps, when this venue was not cheapest${roundTrip ? ', for the whole round trip' : ''}.`, 'bps'],
-      ['Quoted', 'num', `Share of captures with a complete, fresh quote at this size${roundTrip ? ' on both sides' : ''}.`],
+      ['Priced', 'num', `Share of captures with a complete, fresh price at this size${roundTrip ? ' on both sides' : ''}.`],
     ];
   }
   function showHistoryEmpty(text) {
@@ -1078,7 +1087,7 @@
   }
   function quotedTitle(venue) {
     const reasons = Object.entries(venue.excluded).map(([status, count]) => `${label(status)} ${Fmt.number(count, 0)}`);
-    return `Complete, fresh quote in ${venue.quoted_pct ?? 0}% of ${Fmt.number(venue.samples, 0)} captures${reasons.length ? `; not comparable: ${reasons.join(', ')}` : ''}.`;
+    return `Complete, fresh price in ${venue.quoted_pct ?? 0}% of ${Fmt.number(venue.samples, 0)} captures${reasons.length ? `; not comparable: ${reasons.join(', ')}` : ''}.`;
   }
   function historyCard(size, roundTrip) {
     const card = node('article', null, 'table-card execution-history-card');
@@ -1153,8 +1162,8 @@
     if (!history.assets.includes(chosen)) {
       // This supersedes any in-flight load, whose finally no longer owns the busy flag.
       historyGrid.setAttribute('aria-busy', 'false');
-      historyMeta.replaceChildren(node('span', `Collected for ${history.assets.join(', ')}`));
-      showHistoryEmpty(`History is collected for ${history.assets.join(', ')}. Choose one of those assets to see which venue is usually cheapest.`);
+      historyMeta.replaceChildren();
+      showHistoryEmpty(`Only one venue here lists ${chosen}, so there is nothing to compare.`);
       return;
     }
     const params = new URLSearchParams({asset: chosen, side: isRoundTrip(trade.value) ? 'round_trip' : trade.value, days: String(historyDays)});

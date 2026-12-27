@@ -14,6 +14,7 @@ class Exchange(StrEnum):
     BULLET = "bullet"
     QFEX = "qfex"
     PHOENIX = "phoenix"
+    BACKPACK = "backpack"
 
 
 class QuoteCurrency(StrEnum):

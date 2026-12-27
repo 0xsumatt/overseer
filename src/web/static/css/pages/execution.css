@@ -121,11 +121,13 @@
   .execution-all-in-cost { overflow-wrap: anywhere; @apply whitespace-normal text-label tabular-nums text-faint; }
   .execution-best-mark { @apply mr-1.5 text-gain; }
   .execution-price-label { @apply text-label text-dim; }
-  /* Number cells never wrap; a state label such as "Snapshot too shallow"
-     wraps inside its own column instead of running into the next. */
+  /* Number cells never wrap; a state label such as "Snapshot too shallow" or
+     a note beneath a price wraps inside its own column instead of running
+     into the next. */
   .execution-price-state { @apply whitespace-normal text-dim; }
-  .execution-fill { @apply mt-1 text-label text-faint; }
-  .execution-price-cell[data-stale="true"] .execution-price-value { @apply text-dim; }
+  .execution-fill { text-wrap: balance; @apply mt-1 whitespace-normal text-label text-faint; }
+  .execution-price-cell[data-stale="true"] .execution-price-value,
+  tr[data-quoted="true"] .execution-price-value { @apply text-dim; }
   .execution-detail-list { overflow-wrap: anywhere; @apply mt-2 space-y-1 text-left font-mono text-label; }
   .execution-detail-list dt { @apply text-faint; }
   .execution-detail-list dd { @apply pb-1 text-body; }

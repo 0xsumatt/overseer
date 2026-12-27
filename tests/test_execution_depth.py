@@ -132,22 +132,48 @@ async def test_phoenix_books_are_usdc_receipt_timed_and_need_an_active_market():
         await depth_provider(http).fetch("phoenix", "GOLD")
 
 
-def extended_http(*, rfq=False, status="ACTIVE"):
-    return FakeHTTP({
-        "/orderbook": {"status": "OK", "data": {"market": "BTC-USD", "bid": [{"price": "99", "qty": "0.12345"}], "ask": [{"price": "101", "qty": "2"}]}},
-        "/info/markets": {"status": "OK", "data": [{"name": "BTC-USD", "type": "PERPETUAL", "assetName": "BTC", "collateralAssetName": "USD", "active": True, "status": status, "isRfq": rfq,
-            "tradingConfig": {"maxMarketOrderValue": "3000000", "maxLimitOrderValue": "15000000"}}]},
-    })
+def extended_provider(**changes):
+    market = {"name": "BTC-USD", "type": "PERPETUAL", "assetName": "BTC", "collateralAssetName": "USD", "active": True,
+              "status": "ACTIVE", "isRfq": False, "isOffHours": False, "tradingHours": "CONTINUOUS",
+              "tradingConfig": {"maxMarketOrderValue": "3000000", "maxLimitOrderValue": "15000000"}, **changes}
+    provider = depth_provider(FakeHTTP({"/info/markets": {"status": "OK", "data": [market]}}))
+
+    async def fetch_book(symbol):
+        assert symbol == "BTC-USD"
+        return {"bid": [(Decimal("98"), Decimal("1")), (Decimal("99"), Decimal("0.12345"))], "ask": [(Decimal("101"), Decimal("2"))]}
+
+    provider.extended.fetch_book = fetch_book
+    return provider
 
 
-async def test_extended_rfq_and_suspended_are_never_indicative_estimates():
-    for http in (extended_http(rfq=True), extended_http(status="SUSPENDED")):
-        with pytest.raises(DepthUnavailable):
-            await depth_provider(http).fetch("extended", "BTC-USD")
+async def test_extended_marks_market_makers_quotes_and_refuses_a_market_that_does_not_say():
+    for rfq in (True, False):
+        depth = await extended_provider(isRfq=rfq).fetch("extended", "BTC-USD")
+        assert depth.quoted is rfq
+        assert any("Request for quote" in note for note in depth.notes) is rfq
+    with pytest.raises(DepthUnavailable, match="order book or by quote"):
+        await extended_provider(isRfq=None).fetch("extended", "BTC-USD")
+
+
+@pytest.mark.parametrize("changes,trades", [
+    ({"isOffHours": True}, True),           # 24/7: only its reference market is shut
+    ({"isOffHours": False, "tradingHours": "WEEKDAYS"}, True),
+    ({"isOffHours": True, "tradingHours": "WEEKDAYS"}, False),
+    ({"isOffHours": True, "tradingHours": "NO_OVERNIGHT", "isRfq": True}, False),
+    ({"status": "SUSPENDED"}, False),
+    ({"status": "REDUCE_ONLY_OI", "isRfq": True}, False),
+])
+async def test_extended_is_closed_off_hours_only_where_its_own_hours_are_limited(changes, trades):
+    fetch = extended_provider(**changes).fetch("extended", "BTC-USD")
+    if trades:
+        assert (await fetch).bids
+    else:
+        with pytest.raises(DepthUnavailable, match="outside trading hours"):
+            await fetch
 
 
 async def test_extended_uses_usd_accounting_and_market_not_limit_value_cap():
-    depth = await depth_provider(extended_http()).fetch("extended", "BTC-USD")
+    depth = await extended_provider().fetch("extended", "BTC-USD")
     assert depth.quote_currency == "USD"
     assert depth.max_quote_notional == Decimal("3000000")
     assert depth.bids[0].quantity == Decimal("0.12345")
@@ -198,25 +224,27 @@ async def test_hyperliquid_full_precision_quanto_and_hip3_collateral_metadata():
     assert depth.max_quote_notional is None
 
 
+@pytest.mark.parametrize("dex", ["xyz", "io"])
 @pytest.mark.parametrize("scale,growth,factor", [
-    ("1.0", "enabled", Decimal("0.1")),     # trade[XYZ] growth mode: 0.9 bps at Tier 0
+    ("1.0", "enabled", Decimal("0.1")),     # growth mode: 0.9 bps at Tier 0
     ("1.0", "disabled", Decimal("1")),      # standard: 9 bps
     ("0.5", "disabled", Decimal("0.75")),   # below scale 1, validator rate times 1 + s
 ])
-async def test_hip3_books_carry_their_markets_fee_factor(scale, growth, factor):
+async def test_hip3_books_carry_their_markets_fee_factor(dex, scale, growth, factor):
+    venue, symbol = f"hyperliquid_{dex}", f"{dex}:NVDA"
     http = FakeHTTP({
         "metaAndAssetCtxs": [{"collateralToken": 1, "universe": [
-            {"name": "xyz:NVDA", "maxLeverage": 10, "deployerFeeScale": scale, "growthMode": growth}]}, [{}]],
+            {"name": symbol, "maxLeverage": 10, "deployerFeeScale": scale, "growthMode": growth}]}, [{}]],
         "spotMeta": {"tokens": [{"index": 1, "name": "USDC"}]},
-        "l2Book": {"coin": "xyz:NVDA", "time": 1791807763567,
+        "l2Book": {"coin": symbol, "time": 1791807763567,
                    "levels": [[{"px": "134", "sz": "1"}], [{"px": "134.1", "sz": "2"}]]},
     })
-    depth = await depth_provider(http).fetch("hyperliquid_xyz", "xyz:NVDA")
+    depth = await depth_provider(http).fetch(venue, symbol)
     assert depth.fee_factor == factor
     assert Decimal(execution_fees.market_taker_bps(
-        "hyperliquid_xyz", {"taker_bps": "9.0"}, "equity", depth.fee_factor, {})) == Decimal("9.0") * factor
+        venue, {"taker_bps": "9.0"}, "equity", depth.fee_factor, {})) == Decimal("9.0") * factor
     # Without the market's factor its fee is unknown, never the standard rate.
-    assert execution_fees.market_taker_bps("hyperliquid_xyz", {"taker_bps": "9.0"}, "equity", None, {}) is None
+    assert execution_fees.market_taker_bps(venue, {"taker_bps": "9.0"}, "equity", None, {}) is None
 
 
 def _side(price, size="1"):

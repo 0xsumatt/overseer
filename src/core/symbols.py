@@ -23,6 +23,7 @@ VENUE_NAMES = {
     "bullet": "Bullet",
     "qfex": "QFEX",
     "phoenix": "Phoenix",
+    "backpack": "Backpack",
 }
 
 

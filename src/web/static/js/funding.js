@@ -20,6 +20,7 @@ const TRADE_URLS = {
   bulk:        s => `https://app.bulk.trade/trade/${s}`,
   qfex:        s => `https://www.qfex.com/trade/${s}`,
   phoenix:     s => `https://www.phoenix.trade/markets/${s}`,
+  backpack:    s => `https://backpack.exchange/trade/${s.replace('_USDC_', '_USD_')}`,
 };
 const tradeUrl = ({ exchange, symbol }) => TRADE_URLS[exchange]?.(symbol);
 // Attributes of a link to a row's market; none for a venue without one above.

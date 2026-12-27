@@ -18,6 +18,7 @@ from core.execution import BookLevel, DepthBook, GroupedBook
 from core.execution_fees import hip3_fee_factor
 from core.margin import BulkRisk, MarginSchedule, MarginTier, deductions
 from core.margin_tables import BINANCE_BRACKETS, BINANCE_BRACKETS_CHECKED, BINANCE_BRACKETS_URL
+from data_collection.exchanges.backpack import BackpackScraper
 from data_collection.exchanges.binance import BinanceFuturesScraper
 from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bullet import BulletScraper
@@ -125,13 +126,26 @@ def without_empty(rows, quantity_key):
     return [row for row in rows if not empty(row)]
 
 
+def within_reach(rows, price_key, multiplier, *, bids: bool):
+    """The rows a market order can take where the venue stops it at a set
+    multiple of the best price; every row where it publishes no such limit."""
+    if not isinstance(rows, list):
+        raise DepthUnavailable("Invalid public depth structure.")
+    multiplier = optional_limit(multiplier)
+    if not rows or multiplier is None:
+        return rows
+    prices = [number(row[price_key]) for row in rows]
+    limit = (max if bids else min)(prices) * multiplier
+    return [row for row, price in zip(rows, prices) if (price >= limit if bids else price <= limit)]
+
+
 def source_time(value, unit: str) -> datetime | None:
     if value is None:
         return None
     stamp = number(value)
     if stamp != stamp.to_integral_value():
         raise DepthUnavailable("Invalid public snapshot timestamp.")
-    divisor = {"ms": 1000, "ns": 1_000_000_000}[unit]
+    divisor = {"ms": 1000, "us": 1_000_000, "ns": 1_000_000_000}[unit]
     seconds, remainder = divmod(int(stamp), divisor)
     try:
         result = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
@@ -181,20 +195,21 @@ class DecimalHttpClient(HttpClient):
 
 
 class ExecutionDepth:
-    """One loop-owned provider; caches only public metadata (at most 60s;
-    margin tables, which rarely change, for an hour)."""
+    """One loop-owned provider; caches only public metadata, for `metadata_ttl`
+    seconds (margin tables, which rarely change, for an hour)."""
 
-    metadata_ttl = 60
     margin_ttl = 3600
     # BULK's risk surfaces are about 0.7 MB a market and change with its regime.
     surface_ttl = 600
 
-    def __init__(self, clients: dict[str, HttpClient]):
+    def __init__(self, clients: dict[str, HttpClient], metadata_ttl: float = 60):
+        self.metadata_ttl = metadata_ttl
         self.clients = clients
         self.binance = BinanceFuturesScraper(clients["binance_perp"])
         self.bybit = BybitPerpScraper(clients["bybit_perp"])
         self.lighter = LighterScraper(clients["lighter"])
         self.rise = RiseScraper(clients["rise"])
+        self.extended = ExtendedScraper(clients["extended"])
         self._metadata = {}
         self._locks = {}
 
@@ -209,13 +224,13 @@ class ExecutionDepth:
             return value
 
     async def fetch(self, venue: str, symbol: str) -> DepthBook:
-        if venue in ("hyperliquid", "hyperliquid_xyz"):
+        if venue.startswith("hyperliquid"):
             return await self._hyperliquid(venue, symbol)
         handler = {
             "binance_perp": self._binance, "bybit_perp": self._bybit,
             "lighter": self._lighter, "extended": self._extended,
             "rise": self._rise, "bullet": self._bullet, "bulk": self._bulk,
-            "phoenix": self._phoenix, "qfex": self._qfex,
+            "phoenix": self._phoenix, "qfex": self._qfex, "backpack": self._backpack,
         }.get(venue)
         if handler is None:
             raise DepthUnavailable("Public perpetual depth is unsupported for this venue.")
@@ -229,6 +244,7 @@ class ExecutionDepth:
             "extended": self._extended_margin, "rise": self._rise_margin,
             "bullet": self._bullet_margin, "bulk": self._bulk_margin,
             "phoenix": self._phoenix_margin, "qfex": self._qfex_margin,
+            "backpack": self._backpack_margin,
         }.get(venue)
         if handler is None:
             raise DepthUnavailable("Public margin rules are unsupported for this venue.")
@@ -276,6 +292,10 @@ class ExecutionDepth:
                                                          params={"api_version": QfexScraper.API_VERSION})
             return payload["data"]
         return await self._cached(venue, load)
+
+    async def _backpack_markets(self, venue):
+        return await self._cached(venue, lambda: self.clients[venue].get_json(
+            f"{BackpackScraper.base_url}/api/v1/markets"))
 
     # ---- margin tables --------------------------------------------------------
 
@@ -451,6 +471,35 @@ class ExecutionDepth:
                                "Per-symbol position limits, cut to 50% overnight and 10% at weekends while the reference market is closed, are not modelled."),
                               isolated=market.get("isolated_only") is True)
 
+    async def _backpack_margin(self, venue, symbol):
+        market = one_market(await self._backpack_markets(venue), "symbol", symbol)
+        if any(market[name]["type"] != "sqrt" for name in ("imfFunction", "mmfFunction")):
+            raise DepthUnavailable("Unrecognized public margin function.")
+        initial, maintenance = (
+            (margin_number(market[name]["base"]), margin_number(market[name]["factor"]))
+            for name in ("imfFunction", "mmfFunction"))
+
+        def fraction(function, notional):
+            base, factor = function
+            return max(base, factor * notional.sqrt())
+
+        # Both fractions are flat to a size, then grow with the square root of
+        # the position's value. Tiers 2% apart, each priced at its upper end,
+        # follow that curve and overstate it by at most 1%, up to the size
+        # whose initial margin is the whole position.
+        cap = min((base / factor) ** 2 for base, factor in (initial, maintenance))
+        largest = 1 / initial[1] ** 2
+        tiers = []
+        while True:
+            tiers.append(MarginTier(cap, 1 / fraction(initial, cap), fraction(maintenance, cap)))
+            if cap >= largest:
+                break
+            cap = min(cap * Decimal("1.02"), largest)
+        return self._schedule(venue, symbol, tiers, "Backpack public market parameters",
+                              "https://guide.backpack.exchange/trading/futures-specs",
+                              ("Margin rises with the square root of position value; followed here in 2% steps, which overstate it by at most 1%.",
+                               "Open-interest limits, which can stop a large position being opened, are not modelled."))
+
     @staticmethod
     def _book(venue, symbol, quote_currency, payload, bid_key, ask_key,
               price_key, quantity_key, *, venue_at=None, notes=(),
@@ -598,22 +647,31 @@ class ExecutionDepth:
 
     async def _extended(self, venue, symbol):
         market = await self._extended_market(venue, symbol)
-        if market.get("isRfq") is not False:
-            raise DepthUnavailable("RFQ indicative REST depth is not executable; public REST estimates are unsupported.")
-        if market.get("active") is not True or market.get("status") != "ACTIVE" or market.get("isOffHours", False):
+        rfq = market.get("isRfq")
+        if not isinstance(rfq, bool):
+            raise DepthUnavailable("Market does not say whether it trades by order book or by quote.")
+        # Extended's documentation says a market flagged off-hours is closed,
+        # but its 24/7 markets are flagged too and trade on: over 27 minutes of
+        # Saturday 26 December 2026, 28 trades went through on them while
+        # flagged, and none on the 61 flagged markets with limited hours.
+        closed = market.get("isOffHours", False) and market.get("tradingHours") != "CONTINUOUS"
+        if market.get("active") is not True or market.get("status") != "ACTIVE" or closed:
             raise DepthUnavailable("Market is suspended, inactive or outside trading hours.")
         if market.get("type") != "PERPETUAL":
             raise DepthUnavailable("Market is not a perpetual.")
         accounting = currency(market["collateralAssetName"])
         identity(symbol, market["assetName"] + "-" + accounting)
-        payload = _unwrap(await self.clients[venue].get_json(
-            f"{ExtendedScraper.base_url}/api/v1/info/markets/{quote(symbol, safe='')}/orderbook"))
-        if "market" in payload:
-            identity(payload["market"], symbol)
-        return self._book(venue, symbol, accounting, payload, "bid", "ask", "price", "qty", full_book=True,
+        payload = await self.extended.fetch_book(symbol)
+        notes = [f"Market metadata denotes prices/order values in {accounting}; this is not a collateral-token FX peg.",
+                 "The whole displayed book, read from Extended's live stream: its once-a-minute snapshot and every change since. Current on receipt; there is no single book time."]
+        if rfq:
+            notes.insert(0, "Request for quote (RFQ): these are market makers' indicative prices, not resting orders. "
+                            "A market order is offered to them for about a second, walking from the best quote towards "
+                            "the worst price you accept, and is cancelled if none takes it.")
+        book = self._book(venue, symbol, accounting, payload, "bid", "ask", 0, 1, full_book=True,
                           max_quote_notional=optional_limit(market.get("tradingConfig", {}).get("maxMarketOrderValue")),
-                          notes=(f"Market metadata denotes prices/order values in {accounting}; this is not a collateral-token FX peg.",
-                                 "REST publishes no depth limit (thousands of levels come back on busy markets) and no snapshot time. Receipt time is not matching-engine freshness."))
+                          notes=notes)
+        return replace(book, quoted=rfq)
 
     async def _rise(self, venue, symbol):
         markets = await self._rise_markets(venue)
@@ -742,3 +800,23 @@ class ExecutionDepth:
                                  "plus emptied levels listed at zero size, which are skipped.",
                                  f"{accounting} prices, {market.get('margin_asset', 'unspecified')} margin and settlement.",
                                  "Orders priced beyond QFEX's dynamic price band are rejected; the band is not applied to this walk."))
+
+    async def _backpack(self, venue, symbol):
+        market = one_market(await self._backpack_markets(venue), "symbol", symbol)
+        if market.get("marketType") != "PERP" or market.get("orderBookState") != "Open":
+            raise DepthUnavailable("Market is not open for market orders.")
+        payload = await self.clients[venue].get_json(
+            f"{BackpackScraper.base_url}/api/v1/depth", params={"symbol": symbol, "limit": "1000"})
+        filters = market["filters"]
+        # A market order stops at a set distance from the best price and the
+        # rest of it expires, so levels past that cannot be traded against.
+        limits = {"bids": filters["price"].get("minImpactMultiplier"),
+                  "asks": filters["price"].get("maxImpactMultiplier")}
+        book = {side: within_reach(payload[side], 0, limit, bids=side == "bids") for side, limit in limits.items()}
+        whole = tuple(len(book[side]) < len(payload[side]) or len(payload[side]) < 1000 for side in limits)
+        return self._book(venue, symbol, market["quoteSymbol"], book, "bids", "asks", 0, 1,
+                          venue_at=source_time(payload.get("timestamp"), "us"),
+                          max_quantity=optional_limit(filters["quantity"].get("maxQuantity")), whole=whole,
+                          notes=("Up to 1000 visible price levels per side.",
+                                 f"A market order fills only down to {limits['bids']} or up to {limits['asks']} times the best price and the rest expires; levels past that are left out.",
+                                 "Limits around the mark price are not applied to this walk."))

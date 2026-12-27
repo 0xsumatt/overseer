@@ -13,12 +13,13 @@ from data_collection.exchanges.liquidations_ws import (
     RiseLiquidationStream,
 )
 from data_collection.streams import BaseExchangeStream
+from data_collection.exchanges.backpack import BackpackScraper
 from data_collection.exchanges.binance import BinanceFuturesScraper, BinanceSpotScraper
 from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bullet import BulletScraper
 from data_collection.exchanges.bybit import BybitPerpScraper, BybitSpotScraper
 from data_collection.exchanges.extended import ExtendedScraper
-from data_collection.exchanges.hyperliquid import HyperliquidScraper, HyperliquidXyzScraper
+from data_collection.exchanges.hyperliquid import HyperliquidIoScraper, HyperliquidScraper, HyperliquidXyzScraper
 from data_collection.exchanges.lighter import LighterScraper
 from data_collection.exchanges.phoenix import PhoenixScraper
 from data_collection.exchanges.qfex import QfexScraper
@@ -31,6 +32,7 @@ REGISTRY: dict[str, type[BaseExchangeScraper]] = {
     "bybit_perp": BybitPerpScraper,
     "hyperliquid": HyperliquidScraper,
     "hyperliquid_xyz": HyperliquidXyzScraper,
+    "hyperliquid_io": HyperliquidIoScraper,
     "lighter": LighterScraper,
     "extended": ExtendedScraper,
     "bulk": BulkScraper,          
@@ -38,6 +40,7 @@ REGISTRY: dict[str, type[BaseExchangeScraper]] = {
     "bullet": BulletScraper,      
     "qfex": QfexScraper,
     "phoenix": PhoenixScraper,
+    "backpack": BackpackScraper,
 }
 
 STREAM_REGISTRY: dict[str, type[BaseExchangeStream]] = {

@@ -35,7 +35,7 @@ from storage.queries import ReadStorage
 from web import auth as auth_module
 from web.cache import Memo, ResponseCache
 from web.position_reader import PositionReader
-from web.referrals import load_referrals
+from web.referrals import load_referrals, referral_links
 from web.views import api, execution, margin, pages, positions
 from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
 
@@ -162,6 +162,8 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["fill_rollup"] = Memo(ttl_seconds=FILL_ROLLUP_TTL_SECONDS)
     app.extensions["country_lookup"] = CountryLookup(settings.geoip_db)
     app.extensions["referrals"] = load_referrals(symbols.tables)
+    # For ui.about_note, which ends every page's "How this works".
+    app.add_template_global(referral_links)
 
     auth_module.init_auth(app, storage)
     app.register_blueprint(pages.bp)

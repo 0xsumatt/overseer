@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 
 from core import execution_fees
+from core.depth import depth_snapshots
 from core.execution import BookLevel, DepthBook
-from core.execution_history import HISTORY_NOTIONALS, history_samples, summarise
+from core.execution_history import (
+    HISTORY_INTERVAL_SECONDS, HISTORY_NOTIONALS, history_assets, history_samples, summarise,
+)
+from core.symbols import read_symbols
 from scheduler.jobs import capture_execution_history
+from scheduler.main import build_scheduler
 
 D = Decimal
 NOW = datetime(2026, 10, 18, 12, tzinfo=timezone.utc)
@@ -128,6 +134,13 @@ def test_samples_keep_pre_fee_fills_and_record_why_venues_were_not_comparable():
     assert all(sample.book_age_seconds is None for sample in missing)
 
 
+def test_indicative_quotes_are_recorded_as_not_comparable_and_kept_off_the_heatmap():
+    snapshot = {"books": [depth("a"), replace(depth("b"), quoted=True)], "errors": {}, "fx": {"rates": {"USD": "1"}}}
+    samples = history_samples("BTC", {"a": "BTC", "b": "BTC"}, snapshot, NOW)
+    assert {(sample.status, sample.average_price_usd) for sample in samples if sample.venue == "b"} == {("quoted", None)}
+    assert [row.venue for row in depth_snapshots("BTC", snapshot, NOW)] == ["a"]
+
+
 class Reader:
     def __init__(self, result):
         self.result = result
@@ -176,6 +189,23 @@ async def test_capture_job_records_samples_and_depth_only_when_some_venue_answer
     assert outcome.status == status
     assert (len(storage.samples), len(storage.depth)) == (samples, depth_rows)
     assert outcome.new_rows == samples + depth_rows
+
+
+async def test_an_asset_without_a_heatmap_records_costs_but_no_books():
+    books = {"books": [live_book("binance_perp"), live_book("bybit_perp")], "errors": {}, "fx": {"rates": {"USD": "1"}}}
+    storage = Storage()
+    outcome = await capture_execution_history(Reader(books), storage, Registry(), "AAVE")
+    assert (outcome.status, len(storage.samples), storage.depth) == ("ok", 12, [])
+
+
+def test_captures_take_turns_through_the_interval():
+    # All at once would ask every venue for all of its books in one go.
+    registry = read_symbols("symbols.toml").registry
+    scheduler = build_scheduler({}, None, None, {}, [], [], [], [], registry, None, None)
+    starts = sorted(job.trigger.start_date for job in scheduler.get_jobs() if job.id.startswith("execution:"))
+    assert len(starts) == len(history_assets(registry)) > 30
+    gaps = [(b - a).total_seconds() for a, b in zip(starts, [*starts[1:], starts[0] + timedelta(seconds=HISTORY_INTERVAL_SECONDS)])]
+    assert gaps == pytest.approx([HISTORY_INTERVAL_SECONDS / len(starts)] * len(starts), abs=0.01)
 
 
 @pytest.mark.parametrize("query", [

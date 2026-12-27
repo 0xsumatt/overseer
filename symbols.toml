@@ -34,6 +34,14 @@ orderbook = true
 funding = "all"
 liquidity = "all"
 
+# Entropy. No candles: at 20 weight a request they are most of what Hyperliquid
+# allows our IP (README), and these would only trace trade[XYZ]'s.
+[venues.hyperliquid_io]
+intervals = []
+orderbook = true
+funding = "all"
+liquidity = "all"
+
 [venues.bybit_spot]
 intervals = ["1m"]
 orderbook = true
@@ -67,6 +75,7 @@ liquidity = "all"
 
 [venues.bulk]
 intervals = ["1m"]
+orderbook = true
 funding = true
 liquidity = true
 liquidation_usd = 5000
@@ -97,6 +106,12 @@ orderbook = true
 funding = "all"
 liquidity = "all"
 
+[venues.backpack]
+intervals = ["1m"]
+orderbook = true
+funding = "all"
+liquidity = "all"
+
 # -- assets --------------------------------------------------------------------
 
 [assets.BTC]
@@ -111,6 +126,7 @@ bullet = "BTC-USD"
 rise ="BTC/USDC"
 bulk         = "BTC-USD"
 phoenix = "BTC"
+backpack = "BTC_USDC_PERP"
 
 [assets.ETH]
 binance_spot = "ETH/USDT"
@@ -124,6 +140,7 @@ bullet = "ETH-USD"
 rise ="ETH/USDC"
 bulk         = "ETH-USD"
 phoenix = "ETH"
+backpack = "ETH_USDC_PERP"
 
 [assets.SOL]
 binance_spot = "SOL/USDT"
@@ -137,6 +154,7 @@ bullet = "SOL-USD"
 rise ="SOL/USDC"
 bulk         = "SOL-USD"
 phoenix = "SOL"
+backpack = "SOL_USDC_PERP"
 
 [assets.AAVE]
 binance_spot = "AAVE/USDT"
@@ -148,6 +166,7 @@ lighter = "AAVE"
 extended = "AAVE-USD"
 rise ="AAVE/USDC"
 phoenix = "AAVE"
+backpack = "AAVE_USDC_PERP"
 
 [assets.HYPE]
 binance_perp = "HYPE/USDT"
@@ -160,6 +179,7 @@ bullet = "HYPE-USD"
 rise ="HYPE/USDC"
 bulk         = "HYPE-USD"
 phoenix = "HYPE"
+backpack = "HYPE_USDC_PERP"
 
 [assets.LIT]
 binance_perp = "LIT/USDT"
@@ -172,6 +192,7 @@ bulk = "LIT-USD"
 rise = "LIT/USDC"
 bullet = "LIT-USD"
 phoenix = "LIT"
+backpack = "LIT_USDC_PERP"
 
 [assets.ZEC]
 binance_spot = "ZEC/USDT"
@@ -184,6 +205,7 @@ bullet = "ZEC-USD"
 rise = "ZEC/USDC"
 bulk = "ZEC-USD"
 phoenix = "ZEC"
+backpack = "ZEC_USDC_PERP"
 
 [assets.LINK]
 binance_spot = "LINK/USDT"
@@ -195,6 +217,7 @@ lighter = "LINK"
 extended = "LINK-USD"
 rise = "LINK/USDC"
 phoenix = "LINK"
+backpack = "LINK_USDC_PERP"
 
 [assets.ALGO]
 binance_spot = "ALGO/USDT"
@@ -343,6 +366,7 @@ label = "Nasdaq 100"
 [assets.NVDA]
 binance_perp = "NVDA/USDT"
 hyperliquid_xyz = "xyz:NVDA"
+hyperliquid_io = "io:NVDA"
 bybit_perp = "NVDA/USDT"
 lighter = "NVDA"
 extended = "NVDA_24_5-USD"
@@ -351,6 +375,7 @@ bullet = "NVDA-USD"
 qfex = "NVDA-USD"
 bulk = "NVDA-USD"
 phoenix = "NVDA"
+backpack = "NVDA.US_USDC_PERP"
 
 [asset_metadata.NVDA]
 family = "traditional"
@@ -361,11 +386,13 @@ label = "NVIDIA"
 [assets.AMD]
 binance_perp = "AMD/USDT"
 hyperliquid_xyz = "xyz:AMD"
+hyperliquid_io = "io:AMD"
 bybit_perp = "AMDSTOCK/USDT"
 lighter = "AMD"
 extended = "AMD_24_5-USD"
 qfex = "AMD-USD"
 phoenix = "AMD"
+backpack = "AMD.US_USDC_PERP"
 
 [asset_metadata.AMD]
 family = "traditional"
@@ -376,12 +403,14 @@ label = "AMD"
 [assets.META]
 binance_perp = "META/USDT"
 hyperliquid_xyz = "xyz:META"
+hyperliquid_io = "io:META"
 bybit_perp = "META/USDT"
 lighter = "META"
 extended = "META_24_5-USD"
 qfex = "META-USD"
 bulk = "META-USD"
 phoenix = "META"
+backpack = "META.US_USDC_PERP"
 
 [asset_metadata.META]
 family = "traditional"
@@ -392,11 +421,13 @@ label = "Meta"
 [assets.GOOGL]
 binance_perp = "GOOGL/USDT"
 hyperliquid_xyz = "xyz:GOOGL"
+hyperliquid_io = "io:GOOGL"
 bybit_perp = "GOOGL/USDT"
 lighter = "GOOGL"
 extended = "GOOGL-USD"
 qfex = "GOOGL-USD"
 phoenix = "GOOGL"
+backpack = "GOOGL.US_USDC_PERP"
 
 [asset_metadata.GOOGL]
 family = "traditional"
@@ -407,6 +438,7 @@ label = "Alphabet Class A"
 [assets.MSFT]
 binance_perp = "MSFT/USDT"
 hyperliquid_xyz = "xyz:MSFT"
+hyperliquid_io = "io:MSFT"
 bybit_perp = "MSFT/USDT"
 lighter = "MSFT"
 extended = "MSFT_24_5-USD"
@@ -422,12 +454,14 @@ label = "Microsoft"
 [assets.AAPL]
 binance_perp = "AAPL/USDT"
 hyperliquid_xyz = "xyz:AAPL"
+hyperliquid_io = "io:AAPL"
 bybit_perp = "AAPL/USDT"
 lighter = "AAPL"
 extended = "AAPL_24_5-USD"
 qfex = "AAPL-USD"
 bulk = "AAPL-USD"
 phoenix = "AAPL"
+backpack = "AAPL.US_USDC_PERP"
 
 [asset_metadata.AAPL]
 family = "traditional"
@@ -455,6 +489,7 @@ label = "Strategy"
 [assets.MU]
 binance_perp = "MU/USDT"
 hyperliquid_xyz = "xyz:MU"
+hyperliquid_io = "io:MU"
 bybit_perp = "MU/USDT"
 lighter = "MU"
 extended = "MU_24_5-USD"
@@ -463,6 +498,7 @@ bullet = "MU-USD"
 qfex = "MU-USD"
 bulk = "MU-USD"
 phoenix = "MU"
+backpack = "MU.US_USDC_PERP"
 
 [asset_metadata.MU]
 family = "traditional"
@@ -473,6 +509,7 @@ label = "Micron"
 [assets.CRCL]
 binance_perp = "CRCL/USDT"
 hyperliquid_xyz = "xyz:CRCL"
+hyperliquid_io = "io:CRCL"
 bybit_perp = "CRCL/USDT"
 lighter = "CRCL"
 extended = "CRCL_24_5-USD"
@@ -480,6 +517,7 @@ rise = "CRCL/USDC"
 qfex = "CRCL-USD"
 bulk = "CRCL-USD"
 phoenix = "CRCL"
+backpack = "CRCL.US_USDC_PERP"
 
 [asset_metadata.CRCL]
 family = "traditional"
@@ -586,6 +624,7 @@ label = "Roblox"
 [assets.EWY]
 binance_perp = "EWY/USDT"
 hyperliquid_xyz = "xyz:EWY"
+hyperliquid_io = "io:EWY"
 bybit_perp = "EWY/USDT"
 lighter = "EWY"
 extended = "EWY_24_5-USD"

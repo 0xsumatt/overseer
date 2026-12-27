@@ -92,6 +92,12 @@ class HttpClient:
         if self._limiter is not None:
             self._limiter.pause(seconds)
 
+    async def admit(self, weight: float = 1.0) -> None:
+        """Wait for room under the exchange's limit. Also for calls made outside
+        this client: opening a socket counts against the same limit."""
+        if self._limiter is not None:
+            await self._limiter.acquire(weight)
+
     async def request(
         self,
         method: str,
@@ -106,8 +112,7 @@ class HttpClient:
         call = getattr(self._client, method)
         body = {} if json is None else {"json": json}
         for attempt in itertools.count():
-            if self._limiter is not None:
-                await self._limiter.acquire(weight)
+            await self.admit(weight)
             wait = None
             try:
                 resp = await call(url, params=params, headers=merged, timeouts=self._timeouts, **body)

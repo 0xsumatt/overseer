@@ -48,6 +48,7 @@ _TRADE_URLS: dict[str, Callable[[str], str]] = {
     "bullet":      lambda s: f"https://app.bullet.xyz/trade/{s}",
     "qfex":        lambda s: f"https://www.qfex.com/trade/{s}",
     "phoenix":     lambda s: f"https://www.phoenix.trade/markets/{s}",
+    "backpack":    lambda s: f"https://backpack.exchange/trade/{s.replace('_USDC_', '_USD_')}",
 }
 
 

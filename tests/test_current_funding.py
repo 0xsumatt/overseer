@@ -322,6 +322,15 @@ async def test_bullet_funding_defaults_to_hourly_when_info_is_empty() -> None:
     assert row.interval_hours == 1
 
 
+async def test_bulk_best_bid_and_ask_come_from_a_one_level_book() -> None:
+    scraper = BulkScraper(FakeHTTP({"/l2book": {
+        "updateType": "snapshot", "symbol": "BTC-USD", "timestamp": 1798314860800551990,
+        "levels": [[{"px": 49436.25, "sz": 0.41122997, "n": 4}], [{"px": 49436.26, "sz": 1.55550758, "n": 11}]]}}))
+    top = await scraper.fetch_bbo("BTC-USD")
+    assert (top.bid_price, top.bid_size) == (Decimal("49436.25"), Decimal("0.41122997"))
+    assert (top.ask_price, top.ask_size) == (Decimal("49436.26"), Decimal("1.55550758"))
+
+
 async def test_bulk_ohlcv_keeps_one_candle_per_open_time() -> None:
     scraper = BulkScraper(
         FakeHTTP(

@@ -1,6 +1,6 @@
 """Scheduled cheapest-venue history for the execution estimator.
 
-The scheduler captures public depth for a fixed coin list on a fixed clock and
+The scheduler captures public depth for every compared asset on a fixed clock and
 stores each venue's pre-fee result per side and trade size. Sampling on a
 clock, not on page visits, keeps "cheapest X% of the time" from meaning "X% of
 the times someone looked". Fees are applied when statistics are read, so they
@@ -18,16 +18,20 @@ from typing import Any, Collection, Iterable, Mapping
 
 from core.enums import Side
 from core.execution import NOTIONALS, execution_estimates
+from core.execution_fees import execution_listings
 
-# Three crypto coins, plus gold and NVIDIA so that venues listing only
-# traditional assets (QFEX) have a history and depth heatmap too.
-HISTORY_ASSETS = ("BTC", "ETH", "SOL", "XAU", "NVDA")
 HISTORY_INTERVAL_SECONDS = 300
 HISTORY_WINDOWS_DAYS = (7, 30)
 # $10m is left out: most venues' displayed books or market-order caps stop short
 # of it (Binance's and Bybit's caps, Extended's, RISEx's and others' whole books),
 # so a ranking would reflect which venues can be quoted rather than which is cheapest.
 HISTORY_NOTIONALS = NOTIONALS[:3]
+
+
+def history_assets(registry) -> list[str]:
+    """The assets captured: every one at least two compared venues list, as one
+    venue alone has nothing to be cheaper than."""
+    return [asset for asset in registry.assets() if len(execution_listings(registry, asset)) >= 2]
 
 
 @dataclass(frozen=True, slots=True)
