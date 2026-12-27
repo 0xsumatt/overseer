@@ -1,0 +1,15 @@
+@layer components {
+  /* Asset pages and their index. The shared KPI strip, table and disclosure do
+     the rest. */
+  .asset-link {
+    @apply underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;
+  }
+
+  @media (max-width: 639px) {
+    /* The sticky first column needs an edge once figures scroll beneath it. */
+    .asset-table tbody .sticky-col { box-shadow: inset -1px 0 0 theme('colors.line'); }
+    .asset-table thead .sticky-col {
+      box-shadow: inset -1px 0 0 theme('colors.line'), inset 0 -1px 0 theme('colors.line');
+    }
+  }
+}

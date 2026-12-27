@@ -1,0 +1,231 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}{{ name }} perps compared on {{ markets | length }} exchanges · Overseer{% endblock %}
+{% set heading, summary = name ~ ' perps', 'What ' ~ asset ~ ' perps cost to trade on each exchange, and whose price is better.' %}
+{% set description = 'Compare ' ~ name ~ ' perps on ' ~ markets | length ~ ' exchanges: the cost to get in and out at $10K, $100K and $1M, price gaps, funding, open interest and liquidations.' %}
+
+{% set problems = {'insufficient_depth': 'too thin', 'order_limit': 'over its limit', 'quoted': 'quotes only',
+                   'stale': 'no live book', 'fee_unknown': 'fee unknown'} %}
+
+{% macro dot(market) -%}
+<span class="status-dot" data-venue="{{ market.key }}" aria-hidden="true"></span>
+{%- endmacro %}
+
+{# An exchange's first cell: its name, its own page for this market and, for
+   visitors who may see them (web/referrals.py), our sign-up link. #}
+{% macro exchange_cell(market) -%}
+<th scope="row" class="sticky-col whitespace-nowrap font-mono">
+  <span class="venue-heading">{{ dot(market) }}{{ market.label }}</span>
+  <span class="mt-0.5 block text-label text-faint">
+    {%- if market.url %}<a href="{{ market.url }}" target="_blank" rel="noopener" class="asset-link">{{ market.symbol }}</a>{% else %}{{ market.symbol }}{% endif %}
+    {%- if referrals.get(market.exchange) %}<span class="hidden sm:inline"> · </span><a href="{{ referrals[market.exchange] }}" target="_blank" rel="sponsored noopener" class="asset-link mt-1 block w-fit sm:inline">sign up</a>{% endif -%}
+  </span>
+</th>
+{%- endmacro %}
+
+{% macro cheapest_card(size) -%}
+<article class="kpi">
+  <h3 class="kpi-label">Open and close, {{ size | usd_size }}</h3>
+  {% if cheapest[size] %}
+  {% set best = cheapest[size][0] %}
+  <p class="kpi-value">{{ best.trips[size].usd | usd_cost }}</p>
+  <p class="kpi-meta flex items-center gap-2 text-body">{{ dot(best) }}{{ best.label }}</p>
+  {% if cheapest[size] | length > 1 %}
+  <p class="kpi-meta">then {{ cheapest[size][1].label }}, {{ cheapest[size][1].trips[size].usd | usd_cost }}</p>
+  {% endif %}
+  {% else %}
+  <p class="kpi-value">—</p>
+  <p class="kpi-meta">no exchange usually fills it</p>
+  {% endif %}
+</article>
+{%- endmacro %}
+
+{% block content %}
+{{ ui.page_header(heading, summary) }}
+
+<nav class="mb-6 flex flex-wrap gap-2" aria-label="{{ asset }} in the live tools">
+  {% for label, url in live_tools %}
+  <a href="{{ url }}" class="btn btn-secondary btn-sm">{{ label }}</a>
+  {% endfor %}
+</nav>
+
+<section class="mb-6" aria-labelledby="asset-summary-title">
+  <h2 id="asset-summary-title" class="section-label">{{ asset }} at a glance
+    {% if captured_at %}<span class="section-count">Prices at {{ captured_at | utc_minute }}</span>{% endif %}</h2>
+  <div class="kpi-grid">
+    <article class="kpi">
+      <h3 class="kpi-label">Price</h3>
+      <p class="kpi-value">{{ price | usd_price }}</p>
+      <p class="kpi-meta">{{ 'the middle of ' ~ priced_on ~ ' exchanges' if priced_on else 'no price in the past 15 minutes' }}</p>
+    </article>
+    <article class="kpi">
+      <h3 class="kpi-label">Cheapest to buy now</h3>
+      {% if best_buy %}
+      <p class="kpi-value">{{ best_buy.price.buy | usd_price }}</p>
+      <p class="kpi-meta flex items-center gap-2 text-body">{{ dot(best_buy) }}{{ best_buy.label }}</p>
+      <p class="kpi-meta">best to sell: {{ best_sell.label }}, {{ best_sell.price.sell | usd_price }}</p>
+      {% else %}
+      <p class="kpi-value">—</p>
+      <p class="kpi-meta">no price in the past 15 minutes</p>
+      {% endif %}
+    </article>
+    {{ cheapest_card(sizes[0]) }}
+    {{ cheapest_card(sizes[1]) }}
+  </div>
+</section>
+
+<section class="mb-6" aria-labelledby="asset-costs-title">
+  <h2 id="asset-costs-title" class="section-label">{{ asset }} trading costs by exchange
+    <span class="section-count">Usual cost to open and close, fees included, past 24h</span></h2>
+  <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="asset-costs-title" tabindex="0">
+    <table class="data-table asset-table">
+      <thead><tr>
+        <th scope="col" class="sticky-col">Exchange</th>
+        <th scope="col" class="num">Price gap</th>
+        {% for size in sizes %}<th scope="col" class="num">{{ size | usd_size }}</th>{% endfor %}
+        <th scope="col" class="num">Taker fee</th>
+        <th scope="col" class="num">Resting within {{ depth_bps / 100 }}%</th>
+      </tr></thead>
+      <tbody>
+        {% for market in markets %}
+        <tr>
+          {{ exchange_cell(market) }}
+          <td class="num">
+            {{- market.price.gap_bps | bps(1, true) if market.price else '—' }}
+            {% if market.usual_gap_bps is not none %}<span class="block text-label text-faint">usually {{ market.usual_gap_bps | bps(1, true) }}</span>{% endif %}
+          </td>
+          {% for size in sizes %}
+          {% set trip = market.trips[size] %}
+          <td class="num"{% if cheapest[size] and cheapest[size][0].venue == market.venue %} data-best="true"{% endif %}>
+            {%- if trip.usd is not none %}{{ trip.usd | usd_cost }}<span class="block text-label text-faint">{{ trip.bps | bps }}</span>
+            {%- else %}<span class="text-label text-faint">{{ problems.get(trip.problem, 'no book') }}</span>{% endif -%}
+          </td>
+          {% endfor %}
+          <td class="num">{{ market.trips[sizes[0]].fee_bps | bps(2) }}</td>
+          <td class="num">
+            {%- if market.depth %}{% if market.depth.reach_bps < depth_bps %}<span class="text-faint">at least</span> {% endif %}{{ market.depth.usd | usd_compact }}{% else %}—{% endif -%}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="meta-line mt-2">
+    <span>Cheapest {{ sizes[0] | usd_size }} first</span>
+    <span>Price gap: distance from the middle exchange now; minus is cheaper to buy</span>
+    {% if markets | selectattr('venue', 'equalto', 'lighter') | list %}
+    <span>Lighter's free accounts fill 300 ms late, which these costs leave out</span>
+    {% endif %}
+    {% if markets | selectattr('exchange', 'in', referrals) | list %}
+    <span>“sign up” is <a href="{{ url_for('pages.about') }}#referrals" class="asset-link">our referral link</a> and never changes the figures or their order</span>
+    {% endif %}
+  </p>
+</section>
+
+{% if funding %}
+<section class="mb-6" aria-labelledby="asset-funding-title">
+  <h2 id="asset-funding-title" class="section-label">{{ asset }} funding, open interest and volume
+    <span class="section-count">{{ open_interest | usd_compact }} open, {{ volume_24h | usd_compact }} traded in 24h</span></h2>
+  <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="asset-funding-title" tabindex="0">
+    <table class="data-table asset-table">
+      <thead><tr>
+        <th scope="col" class="sticky-col">Exchange</th>
+        <th scope="col" class="num">Funding now, a year</th>
+        <th scope="col" class="num">Paid every</th>
+        {% for days in funding_days %}<th scope="col" class="num">{% if days == 1 %}<span class="unit">24h</span>{% else %}{{ days }} days{% endif %}</th>{% endfor %}
+        <th scope="col" class="num">Open interest</th>
+        <th scope="col" class="num"><span class="unit">24h</span> volume</th>
+      </tr></thead>
+      <tbody>
+        {% for market in funding %}
+        <tr>
+          <th scope="row" class="sticky-col whitespace-nowrap font-mono"><span class="venue-heading">{{ dot(market) }}{{ market.label }}</span></th>
+          <td class="num">{{ market.now.apr_pct | percent(1, true) }}</td>
+          <td class="num">{{ market.now.interval_hours }}h</td>
+          {% for days in funding_days %}<td class="num">{{ (market.paid[days] * sizes[0]) | usd if market.paid[days] is not none else '—' }}</td>{% endfor %}
+          <td class="num">{{ market.now.open_interest | usd_compact }}</td>
+          <td class="num">{{ market.now.volume_24h | usd_compact }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="meta-line mt-2">
+    <span>Largest open interest first</span>
+    <span>24h, 7 and 30 days: funding a {{ sizes[0] | usd_size }} long paid; minus means longs were paid</span>
+    <span>A dash where our history is shorter</span>
+  </p>
+</section>
+{% endif %}
+
+{% if liquidations %}
+{% set liquidated = liquidations | selectattr('liquidated') | list %}
+{% set quiet = liquidations | rejectattr('liquidated') | list %}
+<section class="mb-6" aria-labelledby="asset-liquidations-title">
+  <h2 id="asset-liquidations-title" class="section-label">{{ asset }} liquidations
+    <span class="section-count">Past 24h, on the exchanges that publish them</span></h2>
+  {% if liquidated %}
+  <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="asset-liquidations-title" tabindex="0">
+    <table class="data-table asset-table">
+      <thead><tr>
+        <th scope="col" class="sticky-col">Exchange</th>
+        <th scope="col" class="num">Longs</th>
+        <th scope="col" class="num">Shorts</th>
+        <th scope="col" class="num">Smallest counted</th>
+      </tr></thead>
+      <tbody>
+        {% for market in liquidated %}
+        <tr>
+          <th scope="row" class="sticky-col whitespace-nowrap font-mono"><span class="venue-heading">{{ dot(market) }}{{ market.label }}</span></th>
+          {% for side in (market.long, market.short) %}
+          <td class="num">
+            {%- if side %}{{ side.notional | usd_compact }}<span class="block text-label text-faint">{{ side.count }} liquidated</span>
+            {%- else %}<span class="text-faint">none</span>{% endif -%}
+          </td>
+          {% endfor %}
+          <td class="num">{{ market.floor | usd_size }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% if quiet %}
+  <p class="caption mt-2">None on {% for market in quiet %}{{ market.label }} (from {{ market.floor | usd_size }}){{ '.' if loop.last else ', ' }}{% endfor %}</p>
+  {% endif %}
+</section>
+{% endif %}
+
+<details class="disclosure mb-6">
+  <summary>How this works</summary>
+  <div class="disclosure-body">
+    <p>Every five minutes we read each exchange's live order book and work out what a {{ sizes[0] | usd_size }}, {{ sizes[1] | usd_size }} and {{ sizes[2] | usd_size }} market order would buy and sell at. The cost to open and close is the gap between the two plus the taker fee twice, at the fee a new account pays. The figure shown is the middle one of the past 24 hours. An exchange that could not fill a size in at least half of those readings shows why instead.</p>
+    <p>The price gap says how far an exchange's price sits from the middle one, at the last reading and usually. USDT and USDC prices are converted to dollars first. The gap does not change the cost of opening and closing on one exchange, but it does decide where a buy or a sell gets the better price, so both are shown. “Cheapest to buy” and “best to sell” are for a {{ sizes[0] | usd_size }} order, after its fee.</p>
+    {% if markets | selectattr('venue', 'equalto', 'lighter') | list %}
+    <p>Lighter's standard accounts pay no trading fee, but their market orders wait 300 ms before they fill, so the price can move first. That risk is not in the figures.</p>
+    {% endif %}
+    <p>Some exchanges only show the first part of their order book, so the amount resting near the price is marked “at least” where the rest is hidden.</p>
+    <p>For your own fee tier, a longer hold or a live quote, use <a class="text-body underline underline-offset-4" href="{{ url_for('pages.execution', args=asset) }}">Execution estimates</a>.</p>
+    {{ ui.about_note() }}
+  </div>
+</details>
+
+{% if related %}
+<nav aria-labelledby="asset-related-title">
+  <h2 id="asset-related-title" class="section-label">More {{ class_name | lower }}</h2>
+  <div class="meta-line text-data">
+    {% for other in related %}
+    <a href="{{ url_for('assets.asset', slug=other | lower) }}" class="py-1.5 transition-colors hover:text-body">{{ other }}</a>
+    {% endfor %}
+    <a href="{{ url_for('assets.index') }}" class="py-1.5 transition-colors hover:text-body">all assets</a>
+  </div>
+</nav>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/venues.js') }}"></script>
+<script>
+  document.querySelectorAll('[data-venue]').forEach(dot => { dot.style.color = colorFor(dot.dataset.venue); });
+</script>
+{% endblock %}

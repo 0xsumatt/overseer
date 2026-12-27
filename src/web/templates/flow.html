@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}flow · overseer{% endblock %}
+{% block title %}Perp trade flow: buying and selling by exchange · Overseer{% endblock %}
 {% set heading, summary = 'Trade flow', 'Compare taker pressure and large trades by venue.' %}
+{% set description = 'See whether market orders are buying or selling each perp, exchange by exchange, and how much of it comes from large trades.' %}
 
 {% block content %}
 {% set default_asset = 'BTC' if 'BTC' in assets else (assets | first) %}

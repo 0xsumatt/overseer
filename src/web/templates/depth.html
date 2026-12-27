@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}depth · overseer{% endblock %}
+{% block title %}Order book depth heatmap for perps · Overseer{% endblock %}
 {% set heading, summary = 'Depth heatmap', 'Watch resting order-book liquidity near the price over time.' %}
+{% set description = 'See how much is waiting in the order book close to the price on each exchange, and how it has changed over the past hours and days.' %}
 {% block content %}
 {{ ui.page_header(heading, summary) }}
 

@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}wallets · overseer{% endblock %}
+{% set names = wallets | map(attribute='label') | join(', ') %}
+{% block title %}{{ names }}: perp positions and trades · Overseer{% endblock %}
 {% set heading, summary = 'Tracked wallets', 'Follow wallet positions and flow against market price.' %}
+{% set description = 'What market makers hold and trade in perps, set against the market price: ' ~ names ~ '.' %}
 {% block content %}
 {{ ui.page_header(heading, summary) }}
 

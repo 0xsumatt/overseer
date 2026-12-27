@@ -283,12 +283,15 @@ def test_every_public_page_has_a_link_preview_that_crawlers_can_use(monkeypatch)
 
     previews = {}
     for rule in app.url_map.iter_rules():
-        if not rule.endpoint.startswith("pages.") or rule.endpoint == "pages.login" or "GET" not in rule.methods:
+        if (rule.endpoint.split(".")[0] not in ("pages", "assets") or rule.endpoint == "pages.login"
+                or "GET" not in rule.methods):
             continue
-        page = crawler.get(rule.rule, headers=nginx)
+        path = rule.rule.replace("<slug>", "nvda")
+        page = crawler.get(path, headers=nginx)
         if page.status_code == 200:              # the rest need a login
-            previews[rule.rule] = dict(re.findall(
+            previews[path] = dict(re.findall(
                 r'<meta property="og:([^"]+)" content="([^"]+)">', page.get_data(as_text=True)))
+            assert f'<link rel="canonical" href="https://overseer.example{path}">' in page.get_data(as_text=True)
 
     assert len(previews) > 10
     assert len({(tags["title"], tags["description"]) for tags in previews.values()}) == len(previews)

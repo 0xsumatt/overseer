@@ -151,6 +151,21 @@ are applied when the page reads them, so changing a fee never rewrites history. 
 comparison needs two venues with a complete, fresh quote and a known fee, and leaves
 funding out. It adds about 505,000 rows a day, compressed after two days.
 
+## Asset pages
+
+`/perps` lists every asset the cost history covers and where it is cheapest.
+`/perps/nvda` compares one asset on every exchange: the usual (median) cost to open
+and close over the past 24 hours, how far each price sits from the middle one now
+and usually, depth near the price, funding now and paid so far, open interest,
+volume and liquidations. The server writes the figures into the page, so search
+engines see them, and reads them at most every five minutes (`ASSET_TTL_SECONDS`,
+`web/views/assets.py`). An asset added to `symbols.toml` gets its page by itself.
+
+`/sitemap.xml` lists every public page for search engines and `/robots.txt` points
+to it. A new page needs adding to `PUBLIC_PAGES` in `web/views/crawlers.py`; asset
+pages add themselves. `/api/` stays open to crawlers, because the live tools are
+blank without it, but its answers are marked `noindex`.
+
 ## Margin calculator
 
 **Tools → Margin calculator** (`/margin`) compares venues at equal safety: the
@@ -236,14 +251,16 @@ with the rules they enforce, so look there before adding something new:
   follows; the footer's colour-blind mode swaps two of them.
 * `css/components.css`: buttons, tables, cards, labels, and when the accent and
   yellow are used.
-* `js/format.js`: every number, amount, time and age goes through it.
+* `js/format.js`: every number, amount, time and age goes through it. `web/formats.py`
+  follows the same rules for figures the server writes into a page.
 * `js/venues.js`: venue colours and names, and the look of every chart.
 * `js/reliability.js`: loading and error states, refreshes and saved filters.
 * `js/command.js`: the go-to prompt (**Ctrl+K**, ⌘K or **/**), which no page
   mentions on purpose. Type a page and what to show on it: `flow eth`,
   `funding binance risex`, `depth eth bybit`.
-* `templates/base.html`: how a link looks when shared on X, Discord and the like.
-  Every public page sets `heading` and `summary` for it. The picture,
+* `templates/base.html`: how a page looks in search results and when shared on X,
+  Discord and the like. Every public page sets its title, `heading` and `summary`,
+  plus a `description` where the summary says too little on its own. The picture,
   `img/share.png`, and the icons have the colours baked in, so redraw them if
   those change.
 

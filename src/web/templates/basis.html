@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}basis · overseer{% endblock %}
+{% block title %}Spot and perp price basis across exchanges · Overseer{% endblock %}
 {% set heading, summary = 'Spot–perpetual basis', 'Track price spread and funding carry for a selected pair.' %}
+{% set description = 'Chart the gap between a spot price and a perp price on the exchanges you choose, with the funding paid or earned for holding the two together.' %}
 {% block content %}
 {# Both legs open on BTC: the first market of each list need not be the same asset. #}
 {% macro leg_options(market_type) -%}

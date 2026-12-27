@@ -10,6 +10,7 @@ from flask import (Blueprint, abort, current_app, flash, redirect, render_templa
 from flask_login import current_user, login_required, login_user, logout_user
 
 from web.auth import verify_credentials
+from web.formats import usd_size
 from web.referrals import referral_links, referral_links_allowed, visitor_country
 from core.geoip import STALE_AFTER
 from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
@@ -174,11 +175,6 @@ def wallets():
 LIQUIDATION_SIZES = (10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000)
 
 
-def _usd_label(value: float) -> str:
-    """$100K, $2.5M: the short form the page's size filters use."""
-    return f"${value / 1e6:g}M" if value >= 1e6 else f"${value / 1e3:g}K"
-
-
 @bp.get("/large-trades")
 def large_trades():
     # Data comes client-side; nothing below the stored liquidation floor
@@ -186,7 +182,7 @@ def large_trades():
     floor = current_app.extensions.get("liquidation_floor") or LIQUIDATION_DEFAULT_USD
     sizes = [floor, *(size for size in LIQUIDATION_SIZES if size > floor)]
     return render_template("large_trades.html",
-                           liquidation_sizes=[(size, _usd_label(size)) for size in sizes])
+                           liquidation_sizes=[(size, usd_size(size)) for size in sizes])
 
 
 @bp.get("/positions")

@@ -722,6 +722,15 @@ class ReadStorage:
             (since, min_notional),
         )
 
+    def liquidation_totals(self, since: datetime) -> list[Row]:
+        """Every stored liquidation since `since`, counted and summed per
+        market and liquidated side."""
+        return self._fetch(
+            "SELECT exchange, symbol, side, count(*) AS count, sum(price * amount)::float8 AS notional "
+            "FROM liquidations WHERE ts >= %s GROUP BY exchange, symbol, side",
+            (since,),
+        )
+
     def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:
         """Latest daily-sweep total per exchange, keyed — the wallet-share
         denominator. A venue with no sweep yet is simply absent from the dict
@@ -746,6 +755,83 @@ class ReadStorage:
             (asset, sides, since),
         )
 
+    def round_trip_medians(self, assets: list[str], since: datetime) -> list[Row]:
+        """What opening and closing a position usually cost since `since`, per
+        asset, venue and size: the median gap in bps, before fees, between
+        what one capture's buy and sell filled at. `filled` of `captures`
+        priced both legs, and `problem` is the commonest reason they did not."""
+        return self._fetch(
+            """
+            WITH legs AS (
+                SELECT asset, venue, notional_usd, ts,
+                       max(average_price_usd) FILTER (WHERE side = 'buy')  AS bought,
+                       max(average_price_usd) FILTER (WHERE side = 'sell') AS sold,
+                       max(status) FILTER (WHERE status <> 'ok')           AS problem,
+                       max(fee_factor)                                     AS fee_factor
+                FROM execution_samples
+                WHERE asset = ANY(%s) AND ts >= %s
+                GROUP BY asset, venue, notional_usd, ts
+            )
+            SELECT asset, venue, notional_usd::int8 AS notional_usd,
+                   count(*)             AS captures,
+                   count(bought + sold) AS filled,
+                   percentile_cont(0.5) WITHIN GROUP (
+                       ORDER BY ((bought - sold) * 20000 / (bought + sold))::float8) AS spread_bps,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY fee_factor::float8)   AS fee_factor,
+                   mode() WITHIN GROUP (ORDER BY problem)                            AS problem
+            FROM legs
+            GROUP BY asset, venue, notional_usd
+            """,
+            (assets, since),
+        )
+
+    def latest_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
+        """Each asset's newest capture since `since`: what one order of
+        `notional_usd` bought and sold at on every venue, before fees."""
+        return self._fetch(
+            """
+            WITH newest AS (
+                SELECT asset, max(ts) AS ts
+                FROM execution_samples
+                WHERE asset = ANY(%s) AND ts >= %s
+                GROUP BY asset
+            )
+            SELECT asset, ts, venue, side, status, average_price_usd::float8 AS average_price_usd,
+                   fee_factor::float8 AS fee_factor
+            FROM execution_samples
+            JOIN newest USING (asset, ts)
+            WHERE ts >= %s AND notional_usd = %s
+            """,
+            (assets, since, since, notional_usd),
+        )
+
+    def usual_price_gaps(self, asset: str, notional_usd: int, since: datetime) -> list[Row]:
+        """How far each venue's price usually sat from the middle one since
+        `since`, in bps: a price is halfway between what one order bought and
+        sold at, and captures with fewer than two priced venues are left out."""
+        return self._fetch(
+            """
+            WITH mids AS (
+                SELECT ts, venue, avg(average_price_usd)::float8 AS mid
+                FROM execution_samples
+                WHERE asset = %s AND notional_usd = %s AND ts >= %s AND status = 'ok'
+                GROUP BY ts, venue
+                HAVING count(*) = 2
+            ),
+            middles AS (
+                SELECT ts, percentile_cont(0.5) WITHIN GROUP (ORDER BY mid) AS middle
+                FROM mids
+                GROUP BY ts
+                HAVING count(*) >= 2
+            )
+            SELECT venue, percentile_cont(0.5) WITHIN GROUP (ORDER BY (mid / middle - 1) * 10000) AS gap_bps
+            FROM mids
+            JOIN middles USING (ts)
+            GROUP BY venue
+            """,
+            (asset, notional_usd, since),
+        )
+
     def depth_snapshots(self, asset: str, venue: str, since: datetime, step_seconds: int) -> list[Row]:
         """The latest stored book in each step_seconds slot since `since`,
         oldest first: one real snapshot per heatmap column, never an average."""
@@ -761,4 +847,27 @@ class ReadStorage:
             ORDER BY slot, ts DESC
             """,
             (step_seconds, asset, venue, since),
+        )
+
+    def usual_depth(self, asset: str, bps: int, since: datetime) -> list[Row]:
+        """What usually rested within `bps` of the price since `since`, both
+        sides together, in USD per venue, and how far the shorter side of the
+        venue's book usually reached: less than `bps` makes the figure a
+        minimum. Buckets are 1 bp wide, nearest the price first."""
+        return self._fetch(
+            """
+            SELECT venue,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY resting_usd) AS usd,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY reach_bps)   AS reach_bps
+            FROM (
+                SELECT venue, least(bid_reach_bps, ask_reach_bps)::float8 AS reach_bps,
+                       (mid * usd_rate)::float8
+                           * (SELECT sum(size) FROM unnest(bids[1:%s] || asks[1:%s]) AS size) AS resting_usd
+                FROM depth_snapshots
+                WHERE asset = %s AND ts >= %s AND bucket_bps = 1
+            ) AS books
+            WHERE resting_usd IS NOT NULL
+            GROUP BY venue
+            """,
+            (bps, bps, asset, since),
         )

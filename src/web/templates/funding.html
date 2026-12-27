@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}funding · overseer{% endblock %}
+{% block title %}Perp funding rates compared across exchanges · Overseer{% endblock %}
 {% set heading, summary = 'Funding rates', 'Compare carry and liquidity across venues.' %}
+{% set description = 'Compare perp funding rates, open interest and volume across Hyperliquid, Binance, Bybit, Lighter and more, for crypto, stocks, gold and oil.' %}
 {% block content %}
 {% call ui.page_header(heading, summary) %}
   <div class="segmented segmented-view" role="tablist" aria-label="Funding view" aria-orientation="horizontal">

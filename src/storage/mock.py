@@ -385,6 +385,14 @@ _EXEC_PROFILES = (
 # History prices: the crypto bases, plus the traditional history assets.
 _HISTORY_BASES = {**_BASES, "XAU": 3_870.0, "NVDA": 154.0}
 
+
+def _mock_fee_factor(asset: str, venue: str) -> float | None:
+    """HIP-3 markets pay a tenth of the rates in growth mode, gold excepted."""
+    if venue not in ("hyperliquid_xyz", "hyperliquid_io"):
+        return None
+    return 1.0 if asset == "XAU" and venue == "hyperliquid_xyz" else 0.1
+
+
 # Depth-heatmap profiles from live captures: how far each venue's REST book
 # reached either side of the mid for BTC, ETH, SOL, XAU and NVDA, USD resting
 # in the 1-bp bucket next to the mid for BTC, the quote currency and levels per
@@ -1129,6 +1137,16 @@ class MockStorage:
     def liquidation_sides(self, since: datetime, min_notional: float) -> list[Row]:
         return _side_totals(self.liquidations(since, min_notional, 1_000_000))
 
+    def liquidation_totals(self, since: datetime) -> list[Row]:
+        totals: dict[tuple[str, str, str], Row] = {}
+        for row in self.liquidations(since, 0, 1_000_000):
+            key = (row["exchange"], row["symbol"], row["side"])
+            total = totals.setdefault(key, {"exchange": key[0], "symbol": key[1], "side": key[2],
+                                            "count": 0, "notional": 0.0})
+            total["count"] += 1
+            total["notional"] += float(row["notional"])
+        return list(totals.values())
+
     def execution_samples(self, asset: str, sides: list[str], since: datetime) -> list[Row]:
         """Five-minute pre-fee samples, as though collection began nine days ago."""
         now = datetime.now(UTC).replace(second=0, microsecond=0)
@@ -1139,8 +1157,6 @@ class MockStorage:
         compared = execution_listings(self._registry, asset)
         profiles = [profile for profile in _EXEC_PROFILES if profile[0] in compared]
         rows: list[Row] = []
-        # HIP-3 markets pay a tenth of the rates in growth mode, gold excepted.
-        factor = {"hyperliquid_xyz": 1.0 if asset == "XAU" else 0.1, "hyperliquid_io": 0.1}
         while start <= now:
             minute = int(start.timestamp() // 60)
             mid = _px(asset, base, minute)
@@ -1161,8 +1177,55 @@ class MockStorage:
                             price = mid * (1 + sign * cost_bps / 10_000)
                         rows.append({"ts": start, "side": side, "notional_usd": notional, "venue": venue,
                                      "status": status, "average_price_usd": price,
-                                     "fee_factor": factor.get(venue)})
+                                     "fee_factor": _mock_fee_factor(asset, venue)})
             start += timedelta(minutes=5)
+        return rows
+
+    def round_trip_medians(self, assets: list[str], since: datetime) -> list[Row]:
+        """What the SQL would make of execution_samples' books, worked out from
+        their profiles: a day of them for every asset is half a million rows."""
+        captures = max(1, int((datetime.now(UTC) - since).total_seconds() // 300))
+        rows: list[Row] = []
+        for asset in assets:
+            compared = execution_listings(self._registry, asset)
+            for venue, spread, impact, _stale, shallow_from, missing in _EXEC_PROFILES:
+                if venue not in compared:
+                    continue
+                wider = 1.3 + 0.6 * _u(f"trip:{asset}:{venue}", 0)
+                for notional in (10_000, 100_000, 1_000_000):
+                    shallow = shallow_from is not None and notional >= shallow_from
+                    rows.append({
+                        "asset": asset, "venue": venue, "notional_usd": notional, "captures": captures,
+                        "filled": round(captures * (1 - missing) * (0.1 if shallow else 1)),
+                        "spread_bps": 2 * wider * (spread + impact * notional / 1_000_000),
+                        "fee_factor": _mock_fee_factor(asset, venue),
+                        "problem": "insufficient_depth" if shallow else "unavailable",
+                    })
+        return rows
+
+    def latest_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
+        rows: list[Row] = []
+        for asset in assets:
+            samples = self.execution_samples(asset, ["buy", "sell"], since)
+            newest = max((row["ts"] for row in samples), default=None)
+            rows.extend({"asset": asset, **row} for row in samples
+                        if row["ts"] == newest and row["notional_usd"] == notional_usd)
+        return rows
+
+    def usual_price_gaps(self, asset: str, notional_usd: int, since: datetime) -> list[Row]:
+        return [{"venue": venue, "gap_bps": 4 * _u(f"gap:{asset}:{venue}", 0)}
+                for venue in execution_listings(self._registry, asset)]
+
+    def usual_depth(self, asset: str, bps: int, since: datetime) -> list[Row]:
+        """The newest book's, standing in for the median of the window."""
+        rows: list[Row] = []
+        for venue in execution_listings(self._registry, asset):
+            books = self.depth_snapshots(asset, venue, datetime.now(UTC), 300)
+            for book in books[-1:]:
+                rows.append({
+                    "venue": venue, "reach_bps": min(book["bid_reach_bps"], book["ask_reach_bps"]),
+                    "usd": book["mid"] * book["usd_rate"] * sum(book["bids"][:bps] + book["asks"][:bps]),
+                })
         return rows
 
     def depth_snapshots(self, asset: str, venue: str, since: datetime, step_seconds: int) -> list[Row]:

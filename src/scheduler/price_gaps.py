@@ -26,8 +26,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from core.symbols import SymbolRegistry
+from core.trade_links import trade_url
 from scheduler.jobs import _fmt_px
-from scheduler.notify import Channel, DiscordNotifier, trade_url
+from scheduler.notify import Channel, DiscordNotifier
 from storage.writers import Storage
 
 log = logging.getLogger("scheduler")

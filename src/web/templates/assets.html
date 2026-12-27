@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Perps compared across exchanges: costs, funding and prices · Overseer{% endblock %}
+{% set heading, summary = 'Assets', 'Every asset compared here, and where it is cheapest to trade. Pick one for its own page.' %}
+{% set description = 'Where each perp is cheapest to trade: Bitcoin, Ethereum, Solana, gold, oil, the S&P 500, NVIDIA and more, compared across Hyperliquid, Binance, Bybit, Lighter and others.' %}
+
+{% block content %}
+{{ ui.page_header(heading, summary) }}
+
+<section class="mb-6" aria-labelledby="assets-title">
+  <h2 id="assets-title" class="section-label">{{ assets | length }} assets
+    <span class="section-count">Usual cost to open and close on the cheapest exchange, fees included, past 24h</span></h2>
+  <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="assets-title" tabindex="0">
+    <table class="data-table asset-table">
+      <thead><tr>
+        <th scope="col" class="sticky-col">Asset</th>
+        <th scope="col" class="num hidden sm:table-cell">Price</th>
+        {% for size in sizes %}<th scope="col" class="num">{{ size | usd_size }}</th>{% endfor %}
+        <th scope="col" class="num">Funding, a year</th>
+        <th scope="col" class="num">Open interest</th>
+        <th scope="col" class="num"><span class="unit">24h</span> volume</th>
+        <th scope="col" class="num">Exchanges</th>
+      </tr></thead>
+      {% for asset_class, class_name in class_names.items() %}
+      {% set members = assets | selectattr('asset_class', 'equalto', asset_class) | list %}
+      {% if members %}
+      <tbody>
+        <tr>
+          <th scope="rowgroup" class="sticky-col font-mono text-label uppercase tracking-label text-faint">{{ class_name }}</th>
+          <td colspan="{{ sizes | length + 5 }}"></td>
+        </tr>
+        {% for asset in members %}
+        <tr>
+          <th scope="row" class="sticky-col whitespace-nowrap font-mono">
+            <a href="{{ url_for('assets.asset', slug=asset.id | lower) }}" class="block">
+              <span class="asset-link font-medium text-body">{{ asset.id }}</span>
+              {% if asset.label != asset.id %}<span class="mt-0.5 block max-w-[8.5rem] truncate text-label text-faint sm:max-w-[11rem]" title="{{ asset.label }}">{{ asset.label }}</span>{% endif %}
+            </a>
+          </th>
+          <td class="num hidden sm:table-cell">{{ asset.price | usd_price }}</td>
+          {% for size in sizes %}
+          {% set best = asset.cheapest[size] %}
+          <td class="num">
+            {%- if best %}{{ best.trips[size].usd | usd_cost }}<span class="mt-0.5 flex items-center justify-end gap-1.5 text-label text-faint"><span class="status-dot" data-venue="{{ best.key }}" aria-hidden="true"></span>{{ best.label }}</span>{% else %}—{% endif -%}
+          </td>
+          {% endfor %}
+          <td class="num">{% if asset.funding %}{{ asset.funding[0] | percent(0, true) }} to {{ asset.funding[1] | percent(0, true) }}{% else %}—{% endif %}</td>
+          <td class="num">{{ asset.open_interest | usd_compact }}</td>
+          <td class="num">{{ asset.volume_24h | usd_compact }}</td>
+          <td class="num">{{ asset.exchanges }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% endif %}
+      {% endfor %}
+    </table>
+  </div>
+  <p class="meta-line mt-2">
+    <span>Most traded first</span>
+    <span>Funding: the lowest and highest yearly rate across exchanges now; minus means longs are paid</span>
+    <span>Lighter's free accounts fill 300 ms late, which these costs leave out</span>
+  </p>
+</section>
+
+<details class="disclosure mb-6">
+  <summary>How this works</summary>
+  <div class="disclosure-body">
+    <p>Every five minutes we read each exchange's live order book and work out what a market order would buy and sell at. The cost to open and close is the gap between the two plus the taker fee twice, at the fee a new account pays, and the figure shown is the middle one of the past 24 hours on the cheapest exchange. Each asset's own page shows every exchange, along with how their prices differ.</p>
+    {{ ui.about_note() }}
+  </div>
+</details>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/venues.js') }}"></script>
+<script>
+  document.querySelectorAll('[data-venue]').forEach(dot => { dot.style.color = colorFor(dot.dataset.venue); });
+</script>
+{% endblock %}

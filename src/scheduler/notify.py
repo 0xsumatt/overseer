@@ -5,10 +5,11 @@ import contextlib
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from core.trade_links import trade_url
 from data_collection.http import HttpClient
 
 log = logging.getLogger("overseer.scheduler")
@@ -36,27 +37,6 @@ class Channel(StrEnum):
     ERRORS = "errors"        # job failures and recoveries, daily heartbeat, funding units
     FUNDING = "funding"      # current-funding dislocations
     LISTINGS = "listings"    # the daily listings check
-
-
-_TRADE_URLS: dict[str, Callable[[str], str]] = {
-    "binance":     lambda s: f"https://www.binance.com/en/futures/{s.replace('/', '')}",
-    "bybit":       lambda s: f"https://www.bybit.com/trade/usdt/{s.replace('/', '')}",
-    "hyperliquid": lambda s: f"https://app.hyperliquid.xyz/trade/{s}",
-    "lighter":     lambda s: f"https://app.lighter.xyz/trade/{s}",
-    "extended":    lambda s: f"https://app.extended.exchange/trade/{s}",
-    "rise":        lambda s: f"https://www.rise.trade/en/trade/{s.split('/')[0]}",
-    "bullet":      lambda s: f"https://app.bullet.xyz/trade/{s}",
-    "qfex":        lambda s: f"https://www.qfex.com/trade/{s}",
-    "phoenix":     lambda s: f"https://www.phoenix.trade/markets/{s}",
-    "backpack":    lambda s: f"https://backpack.exchange/trade/{s.replace('_USDC_', '_USD_')}",
-}
-
-
-def trade_url(exchange: str, symbol: str) -> str | None:
-    """Deep-link to a venue's trading UI for one symbol, or None if the venue
-    isn't in _TRADE_URLS yet."""
-    fn = _TRADE_URLS.get(exchange)
-    return fn(symbol) if fn else None
 
 
 def trade_link(exchange: str, symbol: str) -> str:

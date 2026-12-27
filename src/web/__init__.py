@@ -34,9 +34,10 @@ from data_collection.execution_reader import ExecutionReader
 from storage.queries import ReadStorage
 from web import auth as auth_module
 from web.cache import Memo, ResponseCache
+from web.formats import FILTERS
 from web.position_reader import PositionReader
 from web.referrals import load_referrals, referral_links
-from web.views import api, execution, margin, pages, positions
+from web.views import api, assets, crawlers, execution, margin, pages, positions
 from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
 
 
@@ -160,10 +161,12 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["response_cache"] = ResponseCache(
         _cache_directory(), ttl_seconds=30, generation=os.getenv("OVERSEER_CACHE_GENERATION", ""))
     app.extensions["fill_rollup"] = Memo(ttl_seconds=FILL_ROLLUP_TTL_SECONDS)
+    app.extensions["asset_pages"] = Memo(ttl_seconds=assets.ASSET_TTL_SECONDS)
     app.extensions["country_lookup"] = CountryLookup(settings.geoip_db)
     app.extensions["referrals"] = load_referrals(symbols.tables)
     # For ui.about_note, which ends every page's "How this works".
     app.add_template_global(referral_links)
+    app.jinja_env.filters.update(FILTERS)
 
     auth_module.init_auth(app, storage)
     app.register_blueprint(pages.bp)
@@ -171,6 +174,8 @@ def create_app(database_url: str | None = None) -> Flask:
     app.register_blueprint(positions.bp)
     app.register_blueprint(execution.bp)
     app.register_blueprint(margin.bp)
+    app.register_blueprint(assets.bp)
+    app.register_blueprint(crawlers.bp)
 
     # Errors keep the site's frame; API routes keep answering in JSON. Flask
     # hands an unhandled exception to the same handler, as a 500.
@@ -187,6 +192,13 @@ def create_app(database_url: str | None = None) -> Flask:
             return jsonify(error=message), error.code
         title, message = titles.get(error.code, (error.name, error.description))
         return render_template("error.html", code=error.code, title=title, message=message), error.code
+
+    @app.after_request
+    def keep_data_out_of_search(response):
+        """The pages belong in search results, not the JSON behind them."""
+        if request.path.startswith("/api/"):
+            response.headers["X-Robots-Tag"] = "noindex"
+        return response
 
     @app.get("/favicon.ico")
     def favicon():

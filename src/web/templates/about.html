@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}about · overseer{% endblock %}
+{% block title %}About Overseer: where the data comes from{% endblock %}
 {% set heading, summary = 'About', 'What Overseer is, where its data comes from and how it is paid for.' %}
 {% block content %}
 {{ ui.page_header(heading, summary) }}
@@ -43,7 +43,7 @@
     {% if referrals %}
     <p>Referral links help pay for the server. Open an account through one and the venue may pay us part of your
       trading fees; some venues also give you a fee discount. They never change the data, its order or which venues
-      are listed. The same links are on the Funding table's venue headers.</p>
+      are listed. The same links are on the Funding table's venue headers and the asset pages.</p>
     <ul class="referral-list">
       {% for referral in referrals %}
       <li><a href="{{ referral.url }}" target="_blank" rel="sponsored noopener" class="referral-link">

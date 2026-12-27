@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}execution · overseer{% endblock %}
+{% block title %}Perp trading costs compared: fees and slippage · Overseer{% endblock %}
 {% set heading, summary = 'Execution estimates', 'Compare estimated prices and trading costs across perpetual venues.' %}
+{% set description = 'What a perp trade of $10K to $10M costs on each exchange right now, from live order books, with taker fees by VIP tier and funding while you hold.' %}
 {% block status_bar %}
 {% call(slot) ui.status_bar('Order books') %}
   {%- if slot == 'value' %}<span id="execution-status" class="status-bar-value" role="status" aria-live="polite" aria-atomic="true" data-state="loading">Fetching…</span>

@@ -4,15 +4,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}overseer{% endblock %}</title>
-  {# How a link to this page looks when shared. Every public page sets `heading`
-     and `summary`; the image's address has to be absolute. #}
+  <title>{% block title %}Overseer{% endblock %}</title>
+  {# How search results and shared links describe this page. Every public page
+     sets `heading` and `summary`, and `description` where the summary under its
+     heading says too little on its own; the image's address has to be absolute. #}
   {% if summary %}
-  <meta name="description" content="{{ summary }}">
+  <link rel="canonical" href="{{ request.base_url }}">
+  <meta name="description" content="{{ description or summary }}">
   <meta property="og:site_name" content="Overseer">
   <meta property="og:type" content="website">
   <meta property="og:title" content="{{ heading }}">
-  <meta property="og:description" content="{{ summary }}">
+  <meta property="og:description" content="{{ description or summary }}">
   <meta property="og:url" content="{{ request.base_url }}">
   <meta property="og:image" content="{{ url_for('static', filename='img/share.png', _external=True) }}">
   <meta property="og:image:width" content="1200">
@@ -31,8 +33,8 @@
   <meta name="theme-color" content="#201D36">
 </head>
 <body class="flex min-h-full flex-col font-sans text-body antialiased">
-  {% set links = [('pages.dashboard','charts'), ('pages.basis','basis'),
-                  ('pages.funding','funding')] %}
+  {% set links = [('pages.dashboard','charts'), ('assets.index','assets'),
+                  ('pages.basis','basis'), ('pages.funding','funding')] %}
   {% set tools = [('pages.flow','Trade flow'), ('pages.large_trades','Large trades'),
                   ('pages.wallets','Tracked wallets'), ('pages.positions','Positions'),
                   ('pages.execution','Execution estimates'), ('pages.margin','Margin calculator'),
@@ -40,7 +42,8 @@
   {% set tools_active = request.endpoint in tools | map('first') | list %}
   {# What each page's go-to command takes after its name (command.js); the
      page applies them through Overseer.commandArgs(). #}
-  {% set command_args = {'pages.dashboard': 'assets venues', 'pages.basis': 'asset',
+  {% set command_args = {'pages.dashboard': 'assets venues', 'assets.index': 'asset',
+                         'pages.basis': 'asset',
                          'pages.funding': 'asset venues', 'pages.flow': 'asset venues',
                          'pages.wallets': 'asset', 'pages.execution': 'asset',
                          'pages.margin': 'asset', 'pages.depth': 'asset venue'} %}
@@ -67,7 +70,8 @@
         {% for endpoint, label in links %}
         <a href="{{ url_for(endpoint) }}" data-command="{{ label }}"
            data-command-args="{{ command_args.get(endpoint, '') }}"
-           {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
+           {% if request.endpoint == endpoint %}aria-current="page"
+           {%- elif endpoint == 'assets.index' and request.endpoint == 'assets.asset' %}data-active="true"{% endif %}
            class="nav-link">{{ label }}</a>
         {% endfor %}
         <div data-tools-nav class="relative flex">
@@ -104,7 +108,8 @@
       <div class="grid grid-cols-2 gap-1">
         {% for endpoint, label in links %}
         <a href="{{ url_for(endpoint) }}"
-           {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
+           {% if request.endpoint == endpoint %}aria-current="page"
+           {%- elif endpoint == 'assets.index' and request.endpoint == 'assets.asset' %}data-active="true"{% endif %}
            class="menu-item uppercase tracking-label">{{ label }}</a>
         {% endfor %}
         <div data-tools-nav class="contents">

@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}positions · overseer{% endblock %}
+{% block title %}Track perp positions by wallet address · Overseer{% endblock %}
 {% set heading, summary = 'Positions', 'Track read-only exposure, funding and P&L for wallets watched in this tab.' %}
+{% set description = 'Watch the open perp positions, funding and P&L of any Hyperliquid, Lighter, BULK or RISEx account in one table. Read-only, no sign-in, nothing stored.' %}
 {% block status_bar %}
 {% call(slot) ui.status_bar('Readings', {'role': 'group', 'aria-label': 'Exchange read freshness', 'title': 'Oldest successful exchange read among accounts with data; unread accounts are shown separately. Read age does not imply complete funding coverage. Manage shows timestamps and coverage.'}) %}
   {%- if slot == 'value' %}<span id="positions-positions-read-age" class="status-bar-value">No accounts</span>
