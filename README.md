@@ -8,8 +8,8 @@ TimescaleDB:
 * **scheduler** — async ingest: OHLCV bars, settled funding, OI/volume and
   top-of-book snapshots per `symbols.toml`; public trade streams (1-minute flow
   for configured markets, tracked wallets' fills and large trades from every
-  Hyperliquid and Lighter market); and five-minute execution samples for every asset,
-  with order-book depth for BTC, ETH, SOL, gold (XAU) and NVIDIA (NVDA).
+  Hyperliquid and Lighter market); and five-minute execution samples and order-book
+  depth for every asset.
 * **web** — Flask public analytics dashboard (price, bid–ask spread and
   volume/open-interest charts; spot-perp basis; funding; flow; wallets;
   order-book depth), execution-cost and margin calculators, an anonymous
@@ -170,9 +170,8 @@ months; every other venue's are read live.
 **Tools → Depth heatmap** (`/depth`) draws the scheduled Execution captures: how
 much was resting within 100 bps of the mid, per coin and venue. Exchanges send
 only part of their book (for BTC, Binance and Bybit about ±16–28 bps, Hyperliquid
-±2.4), which the chart shows differently from "nothing resting". It covers the
-assets in `DEPTH_ASSETS` (`src/core/depth.py`) and stores about 11.5 MB a day
-before compression.
+±2.4), which the chart shows differently from "nothing resting". Every captured
+asset is stored, except on Extended's quote-only markets, which have no order book.
 
 ## Positions
 

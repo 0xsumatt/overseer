@@ -191,13 +191,6 @@ async def test_capture_job_records_samples_and_depth_only_when_some_venue_answer
     assert outcome.new_rows == samples + depth_rows
 
 
-async def test_an_asset_without_a_heatmap_records_costs_but_no_books():
-    books = {"books": [live_book("binance_perp"), live_book("bybit_perp")], "errors": {}, "fx": {"rates": {"USD": "1"}}}
-    storage = Storage()
-    outcome = await capture_execution_history(Reader(books), storage, Registry(), "AAVE")
-    assert (outcome.status, len(storage.samples), storage.depth) == ("ok", 12, [])
-
-
 def test_captures_take_turns_through_the_interval():
     # All at once would ask every venue for all of its books in one go.
     registry = read_symbols("symbols.toml").registry

@@ -1,4 +1,5 @@
-"""Order-book depth near the mid, stored for historic heatmaps and backtests.
+"""Order-book depth near the mid, stored for historic heatmaps and backtests:
+every book captured for the cheapest-venue history (core/execution_history.py).
 
 Each stored book keeps resting base quantity in fixed buckets out to
 WINDOW_BPS either side of its own mid, plus how far the book itself reached.
@@ -19,10 +20,6 @@ from typing import Any, Mapping, Sequence
 
 from core.execution import BookLevel, book_status, usd_rate
 
-# Assets whose captured books are also kept for the heatmap, at some 2 MB a day
-# each: three crypto coins, and gold and NVIDIA so that venues listing only
-# traditional assets (QFEX) have one too.
-DEPTH_ASSETS = ("BTC", "ETH", "SOL", "XAU", "NVDA")
 BUCKET_BPS = 1
 WINDOW_BPS = 100
 SOURCE_REST = "rest"

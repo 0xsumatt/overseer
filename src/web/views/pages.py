@@ -12,7 +12,7 @@ from flask_login import current_user, login_required, login_user, logout_user
 from web.auth import verify_credentials
 from web.referrals import referral_links, referral_links_allowed, visitor_country
 from core.geoip import STALE_AFTER
-from core.depth import DEPTH_ASSETS, HEATMAP_WINDOWS, WINDOW_BPS
+from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution import MAX_BOOK_AGE_SECONDS, NOTIONALS
 from core.execution_fees import DISCOUNT_PROGRAMS, FEE_SCHEDULES, execution_listings
 from core.execution_funding import HOLDS
@@ -229,17 +229,16 @@ def margin():
 @bp.get("/depth")
 def depth():
     registry = current_app.extensions["symbols"]
-    offered = {asset["id"]: asset for asset in execution_assets(registry)}
+    captured = set(history_assets(registry))
     config = {
         "assets": [
-            {**offered[asset], "venues": [
+            {**asset, "venues": [
                 {"id": venue, "label": FEE_SCHEDULES[venue]["label"],
                  "identity": registry.venue_identity(REGISTRY[venue].exchange, symbol).key}
-                for venue, symbol in execution_listings(registry, asset).items()
+                for venue, symbol in execution_listings(registry, asset["id"]).items()
             ]}
-            for asset in DEPTH_ASSETS if asset in offered
+            for asset in execution_assets(registry) if asset["id"] in captured
         ],
-        "depth_assets": list(DEPTH_ASSETS),
         "windows": [[hours, label] for hours, _step, label in HEATMAP_WINDOWS],
         "window_bps": WINDOW_BPS,
         "endpoint": url_for("api.depth_heatmap"),

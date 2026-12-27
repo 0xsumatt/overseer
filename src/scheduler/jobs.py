@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from itertools import combinations
 
-from core.depth import DEPTH_ASSETS, depth_snapshots
+from core.depth import depth_snapshots
 from core.enums import Exchange, MarketType, QuoteCurrency
 from core.execution_fees import execution_listings
 from core.execution_history import history_samples
@@ -343,7 +343,7 @@ async def capture_execution_history(
     reader, storage: Storage, registry: SymbolRegistry, asset: str
 ) -> JobOutcome:
     """One scheduled capture of every compared venue for one asset: pre-fee
-    execution samples and, for DEPTH_ASSETS, each book's depth near the mid."""
+    execution samples and each book's depth near the mid."""
     job_id = f"execution:{asset}"
     ran_at = datetime.now(timezone.utc)
     listings = execution_listings(registry, asset)
@@ -358,8 +358,7 @@ async def capture_execution_history(
         captured_at = datetime.now(timezone.utc)
         samples = history_samples(asset, listings, snapshot, captured_at)
         new_rows = await storage.write_execution_samples(samples)
-        if asset in DEPTH_ASSETS:
-            new_rows += await storage.write_depth_snapshots(depth_snapshots(asset, snapshot, captured_at))
+        new_rows += await storage.write_depth_snapshots(depth_snapshots(asset, snapshot, captured_at))
     except Exception as exc:
         log.exception("execution history capture failed: %s", job_id)
         return JobOutcome(job_id, "fail", 0, 0, repr(exc), ran_at)

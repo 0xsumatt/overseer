@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from flask import current_app, jsonify, request
-from core.depth import DEPTH_ASSETS, HEATMAP_WINDOWS, WINDOW_BPS
+from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution_fees import (
     DISCOUNT_PROGRAMS, FEE_SCHEDULES, account_taker_bps, execution_listings, selected_discounts, selected_tiers,
 )
@@ -85,9 +85,9 @@ def depth_heatmap():
     real snapshot per column; longer windows use longer columns."""
     q = request.args
     asset = q.get("asset", "")
-    if asset not in DEPTH_ASSETS:
-        return jsonify(error=f"Depth is stored for {', '.join(DEPTH_ASSETS)}."), 400
     registry = current_app.extensions["symbols"]
+    if asset not in history_assets(registry):
+        return jsonify(error="Depth needs a configured asset that at least two compared venues list."), 400
     listings = execution_listings(registry, asset)
     venue = q.get("venue", "")
     if venue not in listings:

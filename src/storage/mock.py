@@ -404,6 +404,7 @@ _DEPTH_PROFILES = {
     "qfex": ((25, 25, 25, 46, 23), 300_000, "USD", 20),
     "backpack": ((99, 99, 95, 95, 91), 105_000, "USDC", 110),
 }
+# Other assets borrow SOL's figures, or NVIDIA's if they are traditional.
 _DEPTH_COINS = ("BTC", "ETH", "SOL", "XAU", "NVDA")
 _DEPTH_COIN_SCALE = {"BTC": 1.0, "ETH": 0.4, "SOL": 0.12, "XAU": 0.1, "NVDA": 0.05}
 # Round-number price steps where mock walls rest.
@@ -1167,11 +1168,15 @@ class MockStorage:
     def depth_snapshots(self, asset: str, venue: str, since: datetime, step_seconds: int) -> list[Row]:
         """One synthetic book per slot, as though collection began nine days ago."""
         profile = _DEPTH_PROFILES.get(venue)
-        if profile is None or asset not in _DEPTH_COINS:
+        if profile is None:
             return []
         reaches, near_usd, quote, levels = profile
-        reach = float(reaches[_DEPTH_COINS.index(asset)])
-        scale = near_usd * _DEPTH_COIN_SCALE[asset]
+        crypto = self._registry.metadata(asset).asset_class == "crypto"
+        like = asset if asset in _DEPTH_COINS else "SOL" if crypto else "NVDA"
+        reach = float(reaches[_DEPTH_COINS.index(like)])
+        scale = near_usd * _DEPTH_COIN_SCALE[like]
+        base = _HISTORY_BASES.get(asset, 100.0)
+        wall_step = _DEPTH_WALL_STEP.get(asset, base / 200)
         now = datetime.now(UTC)
         step = timedelta(seconds=step_seconds)
         origin = datetime(2000, 1, 1, tzinfo=UTC)
@@ -1179,16 +1184,16 @@ class MockStorage:
         rows: list[Row] = []
         while slot <= now:
             minute = int(slot.timestamp() // 60)
-            mid = _px(asset, _HISTORY_BASES[asset], minute)
+            mid = _px(asset, base, minute)
             ask_reach = round(reach * (0.85 + 0.15 * (_u(f"depth-reach:{venue}:{asset}", minute) + 1)), 3)
             rows.append({
                 "slot": slot, "ts": slot, "source": "rest", "bucket_bps": 1.0, "mid": mid,
                 "quote_currency": quote, "usd_rate": _DEPTH_QUOTE_RATES[quote], "book_age_seconds": 0.4,
                 "bid_reach_bps": reach, "ask_reach_bps": ask_reach, "bid_levels": levels, "ask_levels": levels,
                 "bids": _mock_depth_side(f"depth:{venue}:{asset}:bid", minute, mid, reach, scale,
-                                         _DEPTH_WALL_STEP[asset], below=True),
+                                         wall_step, below=True),
                 "asks": _mock_depth_side(f"depth:{venue}:{asset}:ask", minute, mid, ask_reach, scale,
-                                         _DEPTH_WALL_STEP[asset], below=False),
+                                         wall_step, below=False),
             })
             slot += step
         return rows
