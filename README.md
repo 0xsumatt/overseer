@@ -158,8 +158,9 @@ funding out. It adds about 505,000 rows a day, compressed after two days.
 and close over the past 24 hours, how far each price sits from the middle one now
 and usually, depth near the price, funding now and paid so far, open interest,
 volume and liquidations. The server writes the figures into the page, so search
-engines see them, and reads them at most every five minutes (`ASSET_TTL_SECONDS`,
-`web/views/assets.py`). An asset added to `symbols.toml` gets its page by itself.
+engines see them, and reads them at most every five minutes, or every half hour for
+the index's 24-hour costs, its one slow query (`web/views/assets.py`). An asset
+added to `symbols.toml` gets its page by itself.
 
 `/sitemap.xml` lists every public page for search engines and `/robots.txt` points
 to it. A new page needs adding to `PUBLIC_PAGES` in `web/views/crawlers.py`; asset

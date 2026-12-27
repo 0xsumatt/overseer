@@ -25,8 +25,12 @@ bp = Blueprint("assets", __name__)
 
 # Captures come every five minutes, so nothing here changes faster.
 ASSET_TTL_SECONDS = 300
+# A day's medians for every asset read a third of a million rows and hardly
+# move, so the index keeps them longer than its prices and funding.
+INDEX_MEDIANS_TTL_SECONDS = 1800
 
 SIZES = tuple(int(size) for size in HISTORY_NOTIONALS)
+INDEX_SIZES = SIZES[:2]
 QUOTE_SIZE = SIZES[0]                     # the order whose fills give each exchange's price
 TYPICAL = timedelta(days=1)               # what "usually" covers
 LATEST = timedelta(minutes=15)            # an older capture is not "now"
@@ -43,8 +47,8 @@ def asset_slugs(registry) -> dict[str, str]:
     return {asset.lower(): asset for asset in history_assets(registry)}
 
 
-def _memo(key: Hashable, compute: Callable[[], Any]) -> Any:
-    return current_app.extensions["asset_pages"].get(key, compute)
+def _memo(key: Hashable, compute: Callable[[], Any], ttl_seconds: float | None = None) -> Any:
+    return current_app.extensions["asset_pages"].get(key, compute, ttl_seconds)
 
 
 def _funding_now() -> dict[tuple[str, str], dict[str, Any]]:
@@ -116,7 +120,7 @@ def _asset_figures(asset: str) -> dict[str, Any]:
     """Everything one asset's page shows that is the same for every visitor."""
     registry, store, now = current_app.extensions["symbols"], _store(), datetime.now(UTC)
     day = now - TYPICAL
-    markets = _markets(registry, asset, store.round_trip_medians([asset], day))
+    markets = _markets(registry, asset, store.round_trip_medians([asset], list(SIZES), day))
     fills = store.latest_fills([asset], QUOTE_SIZE, now - LATEST)
     prices = quotes(fills, registry.metadata(asset).asset_class)
     usual_gaps = {row["venue"]: row["gap_bps"] for row in store.usual_price_gaps(asset, QUOTE_SIZE, day)}
@@ -159,7 +163,8 @@ def _index_rows() -> list[dict[str, Any]]:
     registry, store, now = current_app.extensions["symbols"], _store(), datetime.now(UTC)
     captured = history_assets(registry)
     medians, fills = defaultdict(list), defaultdict(list)
-    for row in store.round_trip_medians(captured, now - TYPICAL):
+    for row in _memo("medians", lambda: store.round_trip_medians(captured, list(INDEX_SIZES), now - TYPICAL),
+                     ttl_seconds=INDEX_MEDIANS_TTL_SECONDS):
         medians[row["asset"]].append(row)
     for row in store.latest_fills(captured, QUOTE_SIZE, now - LATEST):
         fills[row["asset"]].append(row)
@@ -174,7 +179,7 @@ def _index_rows() -> list[dict[str, Any]]:
         rows.append({
             **choice, "exchanges": len(markets),
             "price": _middle_price(quotes(fills[asset], choice["asset_class"])),
-            "cheapest": {size: next(iter(_by_cost(markets, size)), None) for size in SIZES[:2]},
+            "cheapest": {size: next(iter(_by_cost(markets, size)), None) for size in INDEX_SIZES},
             "funding": (min(aprs), max(aprs)) if aprs else None,
             "open_interest": _total(markets, "open_interest"), "volume_24h": _total(markets, "volume_24h"),
         })
@@ -199,7 +204,7 @@ def index():
     if wanted and wanted[0] in slugs:
         return redirect(url_for("assets.asset", slug=wanted[0]))
     return render_template("assets.html", assets=_memo("index", _index_rows), class_names=CLASS_NAMES,
-                           sizes=SIZES[:2])
+                           sizes=INDEX_SIZES)
 
 
 @bp.get("/perps/<slug>")

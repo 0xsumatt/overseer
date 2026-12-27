@@ -1181,7 +1181,7 @@ class MockStorage:
             start += timedelta(minutes=5)
         return rows
 
-    def round_trip_medians(self, assets: list[str], since: datetime) -> list[Row]:
+    def round_trip_medians(self, assets: list[str], sizes: list[int], since: datetime) -> list[Row]:
         """What the SQL would make of execution_samples' books, worked out from
         their profiles: a day of them for every asset is half a million rows."""
         captures = max(1, int((datetime.now(UTC) - since).total_seconds() // 300))
@@ -1192,7 +1192,7 @@ class MockStorage:
                 if venue not in compared:
                     continue
                 wider = 1.3 + 0.6 * _u(f"trip:{asset}:{venue}", 0)
-                for notional in (10_000, 100_000, 1_000_000):
+                for notional in sizes:
                     shallow = shallow_from is not None and notional >= shallow_from
                     rows.append({
                         "asset": asset, "venue": venue, "notional_usd": notional, "captures": captures,

@@ -755,34 +755,34 @@ class ReadStorage:
             (asset, sides, since),
         )
 
-    def round_trip_medians(self, assets: list[str], since: datetime) -> list[Row]:
+    def round_trip_medians(self, assets: list[str], sizes: list[int], since: datetime) -> list[Row]:
         """What opening and closing a position usually cost since `since`, per
         asset, venue and size: the median gap in bps, before fees, between
         what one capture's buy and sell filled at. `filled` of `captures`
-        priced both legs, and `problem` is the commonest reason they did not."""
+        priced both legs, and `problem` is the commonest reason they did not.
+
+        Both sides of the join carry every filter: Postgres does not pass
+        them across, and an unbounded side would read the whole history."""
         return self._fetch(
             """
-            WITH legs AS (
-                SELECT asset, venue, notional_usd, ts,
-                       max(average_price_usd) FILTER (WHERE side = 'buy')  AS bought,
-                       max(average_price_usd) FILTER (WHERE side = 'sell') AS sold,
-                       max(status) FILTER (WHERE status <> 'ok')           AS problem,
-                       max(fee_factor)                                     AS fee_factor
-                FROM execution_samples
-                WHERE asset = ANY(%s) AND ts >= %s
-                GROUP BY asset, venue, notional_usd, ts
-            )
             SELECT asset, venue, notional_usd::int8 AS notional_usd,
-                   count(*)             AS captures,
-                   count(bought + sold) AS filled,
-                   percentile_cont(0.5) WITHIN GROUP (
-                       ORDER BY ((bought - sold) * 20000 / (bought + sold))::float8) AS spread_bps,
-                   percentile_cont(0.5) WITHIN GROUP (ORDER BY fee_factor::float8)   AS fee_factor,
-                   mode() WITHIN GROUP (ORDER BY problem)                            AS problem
-            FROM legs
+                   count(*)                                                 AS captures,
+                   count(bought.average_price_usd + sold.average_price_usd) AS filled,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY
+                       (bought.average_price_usd::float8 - sold.average_price_usd::float8) * 20000
+                       / (bought.average_price_usd::float8 + sold.average_price_usd::float8)) AS spread_bps,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY bought.fee_factor::float8) AS fee_factor,
+                   mode() WITHIN GROUP (ORDER BY
+                       greatest(nullif(bought.status, 'ok'), nullif(sold.status, 'ok'))) AS problem
+            FROM execution_samples AS bought
+            JOIN execution_samples AS sold USING (asset, venue, notional_usd, ts)
+            WHERE bought.side = 'buy' AND bought.asset = ANY(%s)
+              AND bought.notional_usd = ANY(%s) AND bought.ts >= %s
+              AND sold.side = 'sell' AND sold.asset = ANY(%s)
+              AND sold.notional_usd = ANY(%s) AND sold.ts >= %s
             GROUP BY asset, venue, notional_usd
             """,
-            (assets, since),
+            (assets, sizes, since, assets, sizes, since),
         )
 
     def latest_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:

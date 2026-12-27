@@ -150,7 +150,8 @@ async def test_costs_and_prices_are_read_from_whole_captures_on_postgres(databas
 
     since = NOW - timedelta(days=1)
     medians = {(row["asset"], row["venue"], row["notional_usd"]): row
-               for row in store.round_trip_medians(["BTC", "NVDA"], since)}
+               for row in store.round_trip_medians(["BTC", "NVDA"], [10_000, 100_000], since)}
+    assert {row["notional_usd"] for row in store.round_trip_medians(["BTC"], [10_000], since)} == {10_000}
     # 6, 10 and 80 bps: the middle one, not an average the last would drag up.
     lighter = medians["BTC", "lighter", 10_000]
     assert (lighter["captures"], lighter["filled"], lighter["spread_bps"]) == (3, 3, pytest.approx(10.0))
@@ -261,8 +262,28 @@ def test_an_asset_nobody_has_captured_yet_still_has_a_page(client, monkeypatch) 
     page, index = client.get("/perps/btc"), client.get("/perps")
     assert (page.status_code, index.status_code) == (200, 200)
     text = _text(page.get_data(as_text=True))
-    assert "no price in the past 15 minutes" in text and "no book" in text
+    assert "no price in the past 15 minutes" in text and "unavailable" in text
     assert "None on" in text                    # exchanges that publish liquidations, none seen
+
+
+def test_the_index_refreshes_prices_far_more_often_than_a_days_medians(client, monkeypatch) -> None:
+    # Every asset's medians are the one slow read on the site; a visit after
+    # the prices expire must not pay for them again.
+    store = client.application.extensions["read_storage"]
+    reads = []
+    for name in ("round_trip_medians", "latest_fills"):
+        def counted(*args, name=name, real=getattr(store, name)):
+            reads.append(name)
+            return real(*args)
+        monkeypatch.setattr(store, name, counted)
+    clock = [1_000.0]
+    monkeypatch.setattr("web.cache.monotonic", lambda: clock[0])
+
+    for minutes in (0, 4, 6, 12, 31):
+        clock[0] = 1_000.0 + minutes * 60
+        assert client.get("/perps").status_code == 200
+
+    assert (reads.count("latest_fills"), reads.count("round_trip_medians")) == (4, 2)
 
 
 def test_each_asset_has_one_address_and_the_prompt_reaches_it(client) -> None:
