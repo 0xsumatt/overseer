@@ -22,9 +22,6 @@ from data_collection.execution_reader import ExecutionReader
 from scheduler.capture import SettlementCapture
 from scheduler.jobs import (
     POSITION_SNAPSHOT_SECONDS,
-    DislocationConfirmation,
-    UsdcUsdtQuoteCache,
-    check_dislocations,
     check_funding_units,
     post_digest,
     run_execution_history,
@@ -39,11 +36,14 @@ from scheduler.jobs import (
     scrape_ohlcv,
     scrape_orderbook,
 )
+from scheduler.funding_payments import check_funding_payments
 from scheduler.listings import run_listings
 from scheduler.notify import Channel, DiscordNotifier
 from scheduler.price_gaps import PriceGapMonitor, check_price_gaps
 from scheduler.streams import run_stream
 from scheduler.targets import load_liquidation_targets, load_stream_targets, load_targets
+from scheduler.telegram import AlertBot, Telegram
+from scheduler.telegram_alerts import PersonalAlerts
 from scheduler.wrong_prices import WrongPriceMonitor, check_wrong_prices
 from storage.writers import Storage
 
@@ -74,6 +74,7 @@ def build_scheduler(
     scrapers, storage, notifier, state,
     ohlcv_targets, funding_targets, liquidity_targets, orderbook_targets,
     registry: SymbolRegistry, execution_reader: ExecutionReader, tvl: DefiLlamaTvl,
+    personal: PersonalAlerts | None = None,
 ) -> AsyncIOScheduler:
     sched = AsyncIOScheduler(
         job_defaults={
@@ -125,13 +126,6 @@ def build_scheduler(
             tvl, tvl_exchanges, storage, notifier, state,
             settings.tvl_drop_pct, settings.tvl_drop_hours)
     if funding_targets:
-        # Current-funding dislocations must persist across fresh 5-minute snapshots
-        # before an alert fetches live books. This rejects one-tick funding spikes.
-        add("alert:dislocations", check_dislocations, IntervalTrigger(seconds=300),
-            storage, notifier, state, registry,
-            settings.spread_alert_apr, settings.spread_alert_min_oi_usd, scrapers,
-            UsdcUsdtQuoteCache(scrapers.get("binance_spot")),
-            DislocationConfirmation(timedelta(minutes=settings.spread_confirm_minutes)))
         # A venue whose resting crypto funding rate sits a whole factor from the
         # other venues' has a unit error, not a market (core/funding_units.py).
         add("alert:funding-units", check_funding_units, IntervalTrigger(seconds=300),
@@ -153,7 +147,18 @@ def build_scheduler(
         add(f"execution:{asset}", run_execution_history, IntervalTrigger(
                 seconds=HISTORY_INTERVAL_SECONDS,
                 start_date=now + timedelta(seconds=60 + turn * HISTORY_INTERVAL_SECONDS / len(compared))),
-            execution_reader, storage, notifier, state, registry, asset)
+            execution_reader, storage, notifier, state, registry, asset,
+            personal.prices_read if personal else None)
+    # Is the coming hour's funding worth more, anywhere, than the trade that
+    # collects it (scheduler/funding_payments.py)? Reading every venue's rates
+    # first takes most of a minute, so people hear five minutes before.
+    if liquidity_targets:
+        read_rates = [partial(run_poll, scrape_liquidity, scrapers[t.venue], storage, notifier, state, t)
+                      for t in liquidity_targets]
+        add("alert:funding-payments", check_funding_payments,
+            CronTrigger(minute=54, second=0, timezone="UTC"),
+            storage, notifier, state, registry, execution_reader, read_rates,
+            settings.funding_alert_bps, personal.payments_found if personal else None)
     # What those captures usually cost, worked out hourly so that no visitor to
     # the asset pages waits for it, and first soon after a start.
     add("usual_costs:hourly", run_usual_costs,
@@ -209,8 +214,14 @@ async def main() -> None:
     # market list is kept that long rather than read again for every few.
     execution_reader = ExecutionReader(metadata_ttl=HISTORY_INTERVAL_SECONDS)
     tvl = DefiLlamaTvl()
+    # People's own alerts, where a Telegram bot is set up to take and send them.
+    telegram = bot = personal = None
+    if settings.telegram_bot_token:
+        telegram = Telegram(settings.telegram_bot_token)
+        bot = AlertBot(telegram, storage, symbols.registry)
+        personal = PersonalAlerts(bot, storage, notifier, state, symbols.registry)
     sched = build_scheduler(
-        scrapers, storage, notifier, state, *targets, symbols.registry, execution_reader, tvl)
+        scrapers, storage, notifier, state, *targets, symbols.registry, execution_reader, tvl, personal)
     # Jobs hold heartbeats and alerts; these write and post them in batches.
     flushers_stop = asyncio.Event()
     flushers = [
@@ -219,6 +230,8 @@ async def main() -> None:
     ]
     sched.start()
     log.info("scheduler started with %d job(s)", len(sched.get_jobs()))
+    log.info("personal alerts: %s", "on" if bot else "off, as TELEGRAM_BOT_TOKEN is not set")
+    answering = asyncio.create_task(bot.run(notifier, state), name="telegram:bot") if bot else None
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -301,6 +314,9 @@ async def main() -> None:
     finally:
         log.info("shutting down…")
         sched.shutdown(wait=False)
+        if answering is not None:
+            answering.cancel()       # Telegram repeats whatever it was in the middle of
+            await asyncio.gather(answering, return_exceptions=True)
         # Streams flush their buffers on stop, so give them a moment to land
         # rather than cancelling straight into a closing database pool.
         if stream_tasks:
@@ -324,6 +340,8 @@ async def main() -> None:
         await asyncio.to_thread(execution_reader.close)
         await tvl.aclose()
         await notifier.aclose()
+        if telegram is not None:
+            await telegram.aclose()
         await storage.close()
 
 

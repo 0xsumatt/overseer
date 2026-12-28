@@ -3,6 +3,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+# Where alerts link to. deploy/nginx/overseer.conf names the same address.
+SITE_URL = "https://dashboard.overseer.so"
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -37,6 +40,12 @@ class Settings:
         default_factory=lambda: os.getenv("OVERSEER_LIGHTER_TOKEN") or None
     )
 
+    # The bot people set their own alerts with (scheduler/telegram.py), from
+    # @BotFather. Only the scheduler uses it; without one there are no such alerts.
+    telegram_bot_token: str | None = field(
+        default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN") or None
+    )
+
     # DB-IP's free IP-to-country database, refreshed monthly by
     # deploy/systemd/overseer-geoip.timer (`python -m core.geoip`).
     geoip_db: str = field(
@@ -45,23 +54,10 @@ class Settings:
         )
     )
 
-    # Discord ping when a coin's cross-venue funding spread exceeds this (% APR).
-    spread_alert_apr: float = field(
-        default_factory=lambda: float(os.getenv("OVERSEER_SPREAD_ALERT_APR", "25"))
-    )
-
-    # Spread alerts ignore markets with less open interest than this (USD).
-    spread_alert_min_oi_usd: float = field(
-        default_factory=lambda: float(
-            os.getenv("OVERSEER_SPREAD_ALERT_MIN_OI", "1000000")
-        )
-    )
-
-    # A spread must persist across fresh snapshots for this long before alerting.
-    spread_confirm_minutes: float = field(
-        default_factory=lambda: float(
-            os.getenv("OVERSEER_SPREAD_CONFIRM_MINUTES", "10")
-        )
+    # Discord is told of a funding payment that leaves at least this much, in bps,
+    # after opening and closing on both exchanges at a new account's fees.
+    funding_alert_bps: float = field(
+        default_factory=lambda: float(os.getenv("OVERSEER_FUNDING_ALERT_BPS", "5"))
     )
 
     # Discord ping when a venue's TVL falls this far (%) below its high of the

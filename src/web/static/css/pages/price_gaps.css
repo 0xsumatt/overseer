@@ -1,0 +1,22 @@
+@layer components {
+  /* Price gaps. Each side of the trade is one line, its figures in step with
+     every other row's. */
+  .gap-leg {
+    grid-template-columns: 2rem 8rem 4.75rem 4.75rem;
+    @apply grid items-center gap-x-2 leading-6;
+  }
+
+  /* Each exchange a dot on one scale, its usual price in the middle. The server
+     places the dots (left:%); venues.js has their colours. */
+  .gap-strip-cell { min-width: 8.5rem; width: 100%; }
+  .gap-strip { @apply relative h-5; }
+  .gap-strip::before { content: ''; @apply absolute inset-x-0 top-1/2 h-px bg-line; }
+  .gap-strip::after { content: ''; @apply absolute bottom-0.5 left-1/2 top-0.5 w-px bg-line-strong; }
+  .gap-dot {
+    @apply absolute top-1/2 z-[1] h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current opacity-60 ring-2 ring-panel;
+  }
+  /* The pair to trade, and a price beyond the scale: pinned to its end, square. */
+  .gap-dot[data-picked] { @apply z-[2] h-2.5 w-2.5 opacity-100; }
+  .gap-dot[data-off] { @apply rounded-none; }
+  .gap-scale { @apply flex justify-between gap-2; }
+}

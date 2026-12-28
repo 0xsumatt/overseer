@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from functools import cache
@@ -301,39 +302,72 @@ class Storage:
             "execution_samples", ("asset", "side", "notional_usd", "venue", "ts"), records)
 
     async def refresh_usual_costs(self, asset: str, since: datetime) -> int:
-        """Rewrite one asset's usual_costs from its captures since `since`: per
-        venue and size, the median gap in bps, before fees, between what one
-        capture's buy and sell filled at. `filled` of `captures` priced both,
-        and `problem` is the commonest reason the others did not. Returns how
-        many rows it wrote."""
+        """Rewrite one asset's usual_costs from its captures since `since`. Per
+        venue and size: the median gap in bps, before fees, between what one
+        capture's buy and sell filled at, and the median distance of the price
+        halfway between them from the middle venue's. `filled` of `captures`
+        priced both sides, and `problem` is the commonest reason the others
+        did not. Returns how many rows it wrote."""
         rows = await self.pool.fetch(
             """
-            INSERT INTO usual_costs (asset, venue, notional_usd, updated_at, captures, filled,
-                                     spread_bps, fee_factor, problem)
-            SELECT asset, venue, notional_usd, now(), count(*), count(bought + sold),
-                   percentile_cont(0.5) WITHIN GROUP (
-                       ORDER BY ((bought - sold) * 20000 / (bought + sold))::float8),
-                   percentile_cont(0.5) WITHIN GROUP (ORDER BY fee_factor::float8),
-                   mode() WITHIN GROUP (ORDER BY problem)
-            FROM (
-                SELECT asset, venue, notional_usd, ts,
+            WITH captured AS (
+                SELECT venue, notional_usd, ts,
                        max(average_price_usd) FILTER (WHERE side = 'buy')  AS bought,
                        max(average_price_usd) FILTER (WHERE side = 'sell') AS sold,
                        max(status) FILTER (WHERE status <> 'ok')           AS problem,
                        max(fee_factor)                                     AS fee_factor
                 FROM execution_samples
                 WHERE asset = $1 AND ts >= $2
-                GROUP BY asset, venue, notional_usd, ts
-            ) AS captured
-            GROUP BY asset, venue, notional_usd
+                GROUP BY venue, notional_usd, ts
+            ),
+            middles AS (
+                SELECT notional_usd, ts,
+                       percentile_cont(0.5) WITHIN GROUP (ORDER BY ((bought + sold) / 2)::float8) AS middle
+                FROM captured
+                WHERE bought + sold IS NOT NULL
+                GROUP BY notional_usd, ts
+                HAVING count(*) >= 2
+            )
+            INSERT INTO usual_costs (asset, venue, notional_usd, updated_at, captures, filled,
+                                     spread_bps, gap_bps, fee_factor, problem)
+            SELECT $1, venue, notional_usd, now(), count(*), count(bought + sold),
+                   percentile_cont(0.5) WITHIN GROUP (
+                       ORDER BY ((bought - sold) * 20000 / (bought + sold))::float8),
+                   percentile_cont(0.5) WITHIN GROUP (
+                       ORDER BY (((bought + sold) / 2)::float8 / middle - 1) * 10000),
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY fee_factor::float8),
+                   mode() WITHIN GROUP (ORDER BY problem)
+            FROM captured
+            LEFT JOIN middles USING (notional_usd, ts)
+            GROUP BY venue, notional_usd
             ON CONFLICT (asset, venue, notional_usd) DO UPDATE SET
                 updated_at = EXCLUDED.updated_at, captures = EXCLUDED.captures, filled = EXCLUDED.filled,
-                spread_bps = EXCLUDED.spread_bps, fee_factor = EXCLUDED.fee_factor, problem = EXCLUDED.problem
+                spread_bps = EXCLUDED.spread_bps, gap_bps = EXCLUDED.gap_bps,
+                fee_factor = EXCLUDED.fee_factor, problem = EXCLUDED.problem
             RETURNING TRUE
             """,
             asset, since,
         )
         return len(rows)
+
+    async def usual_costs(self, asset: str) -> list[asyncpg.Record]:
+        """Where each venue's price of one asset usually sits, and how often it had
+        one (refresh_usual_costs), unless that describes another day."""
+        return await self.pool.fetch(
+            "SELECT venue, notional_usd::int8 AS notional_usd, captures, filled, gap_bps FROM usual_costs "
+            "WHERE asset = $1 AND updated_at > now() - interval '1 day'",
+            asset,
+        )
+
+    async def recent_fills(self, asset: str, notional_usd: int, since: datetime) -> list[asyncpg.Record]:
+        """What one order bought and sold at on every venue, before fees, in each
+        of an asset's captures since `since`."""
+        return await self.pool.fetch(
+            "SELECT ts, venue, side, status, average_price_usd::float8 AS average_price_usd, "
+            "fee_factor::float8 AS fee_factor FROM execution_samples "
+            "WHERE asset = $1 AND side IN ('buy', 'sell') AND notional_usd = $2 AND ts >= $3",
+            asset, notional_usd, since,
+        )
 
     async def write_depth_snapshots(self, records: Sequence[DepthSnapshot]) -> int:
         """Array columns cannot ride the unnest() bulk path, which would
@@ -395,6 +429,54 @@ class Storage:
             "SELECT max(ts) FROM funding_rates WHERE exchange=$1 AND symbol=$2",
             exchange.value, symbol,
         )
+
+    # -- personal alerts (scheduler/telegram.py) ----------------------------------
+
+    async def telegram_alerts(self, kind: str, assets: Sequence[str]) -> list[dict[str, Any]]:
+        """Everyone's alerts of one kind on any of `assets`, or on every asset ('')."""
+        rows = await self.pool.fetch(
+            "SELECT chat_id, asset, level, told FROM telegram_alerts "
+            "WHERE kind = $1 AND (asset = '' OR asset = ANY($2::text[]))",
+            kind, list(assets),
+        )
+        return [{**row, "told": json.loads(row["told"])} for row in rows]
+
+    async def chat_alerts(self, chat_id: int) -> list[asyncpg.Record]:
+        return await self.pool.fetch(
+            "SELECT kind, asset, level FROM telegram_alerts WHERE chat_id = $1 ORDER BY kind DESC, asset",
+            chat_id,
+        )
+
+    async def save_chat_alert(self, chat_id: int, kind: str, asset: str, level: float, most: int) -> bool:
+        """Set an alert, or give it a new level to be reported afresh. False, and
+        nothing saved, where the chat would then have more than `most`."""
+        return bool(await self.pool.fetchval(
+            """
+            INSERT INTO telegram_alerts (chat_id, kind, asset, level)
+            SELECT $1::int8, $2::text, $3::text, $4::float8
+            WHERE (SELECT count(*) FROM telegram_alerts
+                   WHERE chat_id = $1::int8 AND (kind, asset) <> ($2::text, $3::text)) < $5::int
+            ON CONFLICT (chat_id, kind, asset) DO UPDATE SET level = EXCLUDED.level, told = '{}'
+            RETURNING TRUE
+            """,
+            chat_id, kind, asset, level, most,
+        ))
+
+    async def delete_chat_alert(self, chat_id: int, kind: str, asset: str) -> None:
+        await self.pool.execute(
+            "DELETE FROM telegram_alerts WHERE chat_id = $1 AND kind = $2 AND asset = $3", chat_id, kind, asset)
+
+    async def mark_told(self, chat_id: int, kind: str, told: Mapping[str, Mapping[str, Sequence[float]]]) -> None:
+        """Remember what each of a chat's alerts has just said: asset -> when, in
+        epoch seconds, and what it left after costs. Other assets' stay as they are."""
+        await self.pool.executemany(
+            "UPDATE telegram_alerts SET told = told || $4::jsonb WHERE chat_id = $1 AND kind = $2 AND asset = $3",
+            [(chat_id, kind, asset, json.dumps(said)) for asset, said in told.items()],
+        )
+
+    async def forget_chat(self, chat_id: int) -> None:
+        """Everything kept about a person is their alerts, so this is all of it."""
+        await self.pool.execute("DELETE FROM telegram_alerts WHERE chat_id = $1", chat_id)
 
     # -- heartbeat (job health) ---------------------------------------------------
 

@@ -28,16 +28,16 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from core.config import settings
+from core.formats import FILTERS
 from core.geoip import CountryLookup
 from core.symbols import read_symbols
 from data_collection.execution_reader import ExecutionReader
 from storage.queries import ReadStorage
 from web import auth as auth_module
 from web.cache import Memo, ResponseCache
-from web.formats import FILTERS
 from web.position_reader import PositionReader
 from web.referrals import load_referrals, referral_links
-from web.views import api, assets, crawlers, execution, margin, pages, positions
+from web.views import api, assets, crawlers, execution, margin, pages, positions, price_gaps
 from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
 from web.visits import count_visits
 
@@ -163,11 +163,21 @@ def create_app(database_url: str | None = None) -> Flask:
         _cache_directory(), ttl_seconds=30, generation=os.getenv("OVERSEER_CACHE_GENERATION", ""))
     app.extensions["fill_rollup"] = Memo(ttl_seconds=FILL_ROLLUP_TTL_SECONDS)
     app.extensions["asset_pages"] = Memo(ttl_seconds=assets.ASSET_TTL_SECONDS)
+    app.extensions["price_gaps"] = Memo(ttl_seconds=price_gaps.TABLE_TTL_SECONDS)
+    app.extensions["live_price_gaps"] = Memo(ttl_seconds=price_gaps.LIVE_TTL_SECONDS)
     app.extensions["country_lookup"] = CountryLookup(settings.geoip_db)
     app.extensions["referrals"] = load_referrals(symbols.tables)
     # For ui.about_note, which ends every page's "How this works".
     app.add_template_global(referral_links)
     app.jinja_env.filters.update(FILTERS)
+    # Our Telegram bot, which the scheduler runs (scheduler/telegram.py); pages say
+    # nothing of it where none is set up.
+    bot = os.getenv("TELEGRAM_BOT_NAME", "").strip().lstrip("@")
+
+    @app.template_global()
+    def telegram_link(start: str) -> str | None:
+        """Opens the bot on a kind of alert or an asset, in words it understands."""
+        return f"https://t.me/{bot}?start={start}" if bot else None
 
     auth_module.init_auth(app, storage)
     app.register_blueprint(pages.bp)
@@ -177,6 +187,7 @@ def create_app(database_url: str | None = None) -> Flask:
     app.register_blueprint(margin.bp)
     app.register_blueprint(assets.bp)
     app.register_blueprint(crawlers.bp)
+    app.register_blueprint(price_gaps.bp)
 
     # Errors keep the site's frame; API routes keep answering in JSON. Flask
     # hands an unhandled exception to the same handler, as a 500.

@@ -10,8 +10,8 @@ from flask import (Blueprint, abort, current_app, flash, redirect, render_templa
 from flask_login import current_user, login_required, login_user, logout_user
 
 from web.auth import verify_credentials
-from web.formats import usd_size
 from web.referrals import referral_links, referral_links_allowed, visitor_country
+from core.formats import usd_size
 from core.geoip import STALE_AFTER
 from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution import MAX_BOOK_AGE_SECONDS, NOTIONALS

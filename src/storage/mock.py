@@ -393,6 +393,11 @@ def _mock_fee_factor(asset: str, venue: str) -> float | None:
     return 1.0 if asset == "XAU" and venue == "hyperliquid_xyz" else 0.1
 
 
+def _mock_usual_gap(asset: str, venue: str) -> float:
+    """How far, in bps, a venue's price usually sits from the others'."""
+    return 4 * _u(f"gap:{asset}:{venue}", 0)
+
+
 # Depth-heatmap profiles from live captures: how far each venue's REST book
 # reached either side of the mid for BTC, ETH, SOL, XAU and NVDA, USD resting
 # in the 1-bp bucket next to the mid for BTC, the quote currency and levels per
@@ -1216,23 +1221,25 @@ class MockStorage:
                         "asset": asset, "venue": venue, "notional_usd": notional, "captures": captures,
                         "filled": round(captures * (1 - missing) * (0.1 if shallow else 1)),
                         "spread_bps": 2 * wider * (spread + impact * notional / 1_000_000),
+                        "gap_bps": _mock_usual_gap(asset, venue),
                         "fee_factor": _mock_fee_factor(asset, venue),
                         "problem": "insufficient_depth" if shallow else "unavailable",
                     })
         return rows
 
-    def latest_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
+    def recent_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
+        """execution_samples' fills, each venue at its usual distance from the
+        others; a few have wandered from it."""
+        wandered = {("NVDA", "rise"): 34, ("NVDA", "hyperliquid_xyz"): -22, ("SOL", "phoenix"): -31, ("XAU", "qfex"): 12}
         rows: list[Row] = []
         for asset in assets:
-            samples = self.execution_samples(asset, ["buy", "sell"], since)
-            newest = max((row["ts"] for row in samples), default=None)
-            rows.extend({"asset": asset, **row} for row in samples
-                        if row["ts"] == newest and row["notional_usd"] == notional_usd)
+            for row in self.execution_samples(asset, ["buy", "sell"], since):
+                if row["notional_usd"] == notional_usd:
+                    away = _mock_usual_gap(asset, row["venue"]) + wandered.get((asset, row["venue"]), 0)
+                    price = row["average_price_usd"]
+                    rows.append({"asset": asset, **row,
+                                 "average_price_usd": None if price is None else price * (1 + away / 10_000)})
         return rows
-
-    def usual_price_gaps(self, asset: str, notional_usd: int, since: datetime) -> list[Row]:
-        return [{"venue": venue, "gap_bps": 4 * _u(f"gap:{asset}:{venue}", 0)}
-                for venue in execution_listings(self._registry, asset)]
 
     def usual_depth(self, asset: str, bps: int, since: datetime) -> list[Row]:
         """The newest book's, standing in for the median of the window."""

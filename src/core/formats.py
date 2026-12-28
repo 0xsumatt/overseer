@@ -1,5 +1,5 @@
-"""Display formats for figures the server writes into a page: the same rules as
-Fmt (static/js/format.js), so a value reads alike whichever side printed it."""
+"""Display formats for figures the server writes, into a page or an alert: the same
+rules as Fmt (web/static/js/format.js), so a value reads alike whoever printed it."""
 
 from __future__ import annotations
 
@@ -81,5 +81,5 @@ def utc_minute(value: datetime) -> str:
     return f"{value.astimezone(UTC):%H:%M} UTC"
 
 
-FILTERS = {"percent": percent, "bps": bps, "usd": usd, "usd_cost": usd_cost, "usd_compact": usd_compact,
+FILTERS = {"number": number, "percent": percent, "bps": bps, "usd": usd, "usd_cost": usd_cost, "usd_compact": usd_compact,
            "usd_size": usd_size, "usd_price": usd_price, "utc_minute": utc_minute}

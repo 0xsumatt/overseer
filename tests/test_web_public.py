@@ -12,6 +12,7 @@ from flask import Response, request, url_for
 from web import create_app
 from web.cache import ResponseCache
 from web.views.api.market import _candle_bucket
+from web.views.crawlers import COUNTED_PAGES
 
 
 def test_analytics_are_public_but_health_remains_internal(client) -> None:
@@ -283,12 +284,10 @@ def test_every_public_page_has_a_link_preview_that_crawlers_can_use(monkeypatch)
 
     previews = {}
     for rule in app.url_map.iter_rules():
-        if (rule.endpoint.split(".")[0] not in ("pages", "assets") or rule.endpoint == "pages.login"
-                or "GET" not in rule.methods):
-            continue
-        path = rule.rule.replace("<slug>", "nvda")
-        page = crawler.get(path, headers=nginx)
-        if page.status_code == 200:              # the rest need a login
+        if rule.endpoint in COUNTED_PAGES:
+            path = rule.rule.replace("<slug>", "nvda")
+            page = crawler.get(path, headers=nginx)
+            assert page.status_code == 200
             previews[path] = dict(re.findall(
                 r'<meta property="og:([^"]+)" content="([^"]+)">', page.get_data(as_text=True)))
             assert f'<link rel="canonical" href="https://overseer.example{path}">' in page.get_data(as_text=True)

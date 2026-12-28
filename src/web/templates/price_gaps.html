@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Perp price gaps between exchanges, after costs · Overseer{% endblock %}
+{% set heading, summary = 'Price gaps', 'Which exchanges are out of line with their usual price, and what is left of the difference after costs.' %}
+{% set description = 'Live price differences between exchanges for each perp, measured against how far apart they usually are, with fees, slippage and funding taken into account.' %}
+
+{% block content %}
+{% call ui.page_header(heading, summary) %}{{ ui.telegram_alerts('gap') }}{% endcall %}
+
+{% if rows %}
+<section class="mb-6" aria-labelledby="gaps-title">
+  <h2 id="gaps-title" class="section-label">{{ rows | length }} assets
+    <span id="gap-count" class="section-count">{{ rows | selectattr('pair.left_bps', 'gt', 0) | list | length }} with something left after costs</span></h2>
+  <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="gaps-title" tabindex="0">
+    <table class="data-table asset-table">
+      <thead><tr>
+        <th scope="col" class="sticky-col">Asset</th>
+        <th scope="col" class="num"><span class="sm:hidden">Left</span><span class="hidden sm:inline">Left after costs</span></th>
+        <th scope="col">Buy and sell, against usual price</th>
+        <th scope="col" class="gap-strip-cell">
+          <span class="gap-scale"><span>−{{ scale_bps }}</span><span>usual</span><span>+{{ scale_bps }}</span></span></th>
+        <th scope="col" class="num">Furthest apart</th>
+        <th scope="col" class="num">Read at</th>
+      </tr></thead>
+      <tbody id="gap-rows" data-page="{{ url_for('price_gaps.table') }}">
+        {% for row in rows %}{% include "_price_gap_row.html" %}{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="meta-line mt-2">
+    <span>Most left after costs first, for {{ size | usd_size }} on each side: 10 bps is $10</span>
+    <span>Each dot is an exchange, in bps: left is cheaper than its usual price, right is dearer</span>
+    <span>Rows with something left are read live while this page is open</span>
+  </p>
+</section>
+{% else %}
+<p class="notice">No prices have been read in the past few minutes. Try again shortly.</p>
+{% endif %}
+
+<details class="disclosure mb-6">
+  <summary>How this works</summary>
+  <div class="disclosure-body">
+    <p>Exchanges rarely agree on a price, and mostly for lasting reasons: each has its own index, some quote in Tether, and funding differs. That part is no bargain, because an exchange that is always cheaper to buy from is always cheaper to sell to. So each price is compared with that exchange's own usual place among the others, the middle of the past 24 hours, and only what is beyond it counts as a gap.</p>
+    <p>For each asset we pick the two exchanges with most left if their gap went back to usual: buy {{ size | usd_size }} where it is unusually cheap and sell the same where it is unusually dear. Costs are opening and closing on both, with the order book's slippage and a new account's taker fees. Below zero, the trade would lose money even if the gap closed.</p>
+    <p>A gap can widen, or never close. Both orders have to fill, one exchange can be slower than the other, and funding is paid while you wait: the daily figure is what the pair would receive, minus when it would pay. A price that has not moved for {{ still_minutes }} minutes is marked, as its market may be shut.</p>
+    <p>Every exchange's order book for an asset is read at the same moment, every five minutes. “Check now” reads them again on the spot.</p>
+    {{ ui.about_note() }}
+  </div>
+</details>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/venues.js') }}"></script>
+<script src="{{ url_for('static', filename='js/price_gaps.js') }}"></script>
+{% endblock %}

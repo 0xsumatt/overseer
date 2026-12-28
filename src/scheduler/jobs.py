@@ -2,22 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from itertools import combinations
 
 from core.depth import depth_snapshots
-from core.enums import Exchange, MarketType, QuoteCurrency
+from core.enums import Exchange
 from core.execution_fees import execution_listings
 from core.execution_history import history_samples
 from core.funding_units import resting_rates
-from core.models import OrderBookSnapshot, TopOfBook, VenueTvl, VenueVolume, WalletAccount, WalletPosition
+from core.models import OrderBookSnapshot, VenueTvl, VenueVolume, WalletAccount, WalletPosition
 from core.symbols import VENUE_NAMES, SymbolRegistry
 from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
-from scheduler.notify import Channel, DiscordNotifier, trade_link
+from scheduler.notify import Channel, DiscordNotifier
 from scheduler.targets import (
     FundingTarget,
     LiquidityTarget,
@@ -366,10 +365,14 @@ async def capture_execution_history(
 
 
 async def run_execution_history(
-    reader, storage, notifier, state, registry: SymbolRegistry, asset: str
+    reader, storage, notifier, state, registry: SymbolRegistry, asset: str,
+    prices_read: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
+    """One capture, then `prices_read` for whoever waits on the asset's prices."""
     outcome = await capture_execution_history(reader, storage, registry, asset)
     _record_and_alert(outcome, storage, notifier, state)
+    if prices_read is not None and outcome.status == "ok":
+        await prices_read(asset)
 
 
 # What "usual" covers on the asset pages.
@@ -404,10 +407,6 @@ def _fmt_px(value: Decimal) -> str:
     return f"{value:.6f}"
 
 
-def _fmt_size(value: Decimal) -> str:
-    return f"{value:,.0f}" if value >= 1000 else _fmt_px(value)
-
-
 def _fmt_usd(value: float) -> str:
     """$129.34B, $580.1M, $500k: two, one and no decimals, trailing zeros dropped."""
     for unit, scale, places in (("B", 1e9, 2), ("M", 1e6, 1), ("k", 1e3, 0)):
@@ -415,315 +414,6 @@ def _fmt_usd(value: float) -> str:
             text = f"{value / scale:.{places}f}"
             return f"${text.rstrip('0').rstrip('.') if '.' in text else text}{unit}"
     return f"${value:.0f}"
-
-
-@dataclass(frozen=True)
-class FundingLeg:
-    exchange: str
-    venue: str | None
-    symbol: str
-    apr: float
-    ts: datetime
-    next_funding_at: datetime | None
-    oi_notional: float
-
-
-@dataclass
-class _PendingDislocation:
-    pair: tuple[str, str, str, str, datetime | None, datetime | None]
-    first_seen: datetime
-    last_seen: datetime
-    observations: int = 1
-
-
-class DislocationConfirmation:
-    """Require a spread to survive distinct fresh snapshots before alerting."""
-
-    MIN_OBSERVATIONS = 3
-
-    def __init__(self, confirm_for: timedelta) -> None:
-        if confirm_for <= timedelta(0):
-            raise ValueError("spread confirmation duration must be positive")
-        self.confirm_for = confirm_for
-        self._pending: dict[str, _PendingDislocation] = {}
-
-    def observe(self, asset: str, hi: FundingLeg, lo: FundingLeg) -> bool:
-        pair = (
-            hi.exchange,
-            hi.symbol,
-            lo.exchange,
-            lo.symbol,
-            hi.next_funding_at,
-            lo.next_funding_at,
-        )
-        observed_at = min(hi.ts, lo.ts)
-        pending = self._pending.get(asset)
-        if pending is None or pending.pair != pair:
-            self._pending[asset] = _PendingDislocation(pair, observed_at, observed_at)
-            return False
-        if observed_at <= pending.last_seen:
-            return False
-        pending.last_seen = observed_at
-        pending.observations += 1
-        if (pending.observations < self.MIN_OBSERVATIONS
-                or observed_at - pending.first_seen < self.confirm_for):
-            return False
-        del self._pending[asset]
-        return True
-
-    def retain(self, assets: set[str]) -> None:
-        """Forget every other asset: its spread closed, so it starts again."""
-        for asset in self._pending.keys() - assets:
-            del self._pending[asset]
-
-
-class UsdcUsdtQuoteCache:
-    """One shared, side-aware USDC/USDT quote for event-driven alerts."""
-
-    def __init__(
-        self,
-        binance_spot: BaseExchangeScraper | None,
-        *,
-        fresh_for: timedelta = timedelta(minutes=1),
-        fallback_for: timedelta = timedelta(minutes=5),
-    ) -> None:
-        self._scraper = binance_spot
-        self._fresh_for = fresh_for
-        self._fallback_for = fallback_for
-        self._book: TopOfBook | None = None
-
-    async def get(self) -> tuple[TopOfBook, bool]:
-        now = datetime.now(timezone.utc)
-        if self._book is not None and now - self._book.ts <= self._fresh_for:
-            return self._book, False
-        try:
-            if self._scraper is None or Capability.BBO not in self._scraper.capabilities:
-                raise RuntimeError("binance spot BBO is unavailable")
-            self._book = await asyncio.wait_for(
-                self._scraper.fetch_bbo("USDC/USDT"), timeout=5
-            )
-            return self._book, False
-        except Exception:
-            if self._book is not None and now - self._book.ts <= self._fallback_for:
-                log.warning("USDC/USDT refresh failed; using cached quote", exc_info=True)
-                return self._book, True
-            raise
-
-
-def _venue_for_leg(
-    registry: SymbolRegistry,
-    scrapers: dict[str, BaseExchangeScraper],
-    asset: str,
-    exchange: str,
-    symbol: str,
-) -> str | None:
-    for venue, configured_symbol in registry.listings(asset).items():
-        scraper = scrapers.get(venue)
-        if (
-            scraper is not None
-            and configured_symbol == symbol
-            and scraper.exchange.value == exchange
-            and scraper.market_type_for(symbol) is MarketType.PERP
-        ):
-            return venue
-    return None
-
-
-async def _safe_bbo(
-    leg: FundingLeg, scrapers: dict[str, BaseExchangeScraper]
-) -> TopOfBook | None:
-    scraper = scrapers.get(leg.venue or "")
-    if scraper is None or Capability.BBO not in scraper.capabilities:
-        log.warning("no BBO adapter for %s %s", leg.exchange, leg.symbol)
-        return None
-    try:
-        book = await asyncio.wait_for(scraper.fetch_bbo(leg.symbol), timeout=5)
-        if (
-            book.bid_price <= 0
-            or book.ask_price <= 0
-            or book.bid_size <= 0
-            or book.ask_size <= 0
-            or book.bid_price > book.ask_price
-        ):
-            raise ValueError(f"invalid BBO: {book!r}")
-        return book
-    except Exception:
-        log.warning("BBO fetch failed for %s %s", leg.exchange, leg.symbol, exc_info=True)
-        return None
-
-
-async def _safe_fx(cache: UsdcUsdtQuoteCache) -> tuple[TopOfBook | None, bool]:
-    try:
-        return await cache.get()
-    except Exception:
-        log.warning("USDC/USDT quote unavailable", exc_info=True)
-        return None, False
-
-
-def _usdt_prices(book: TopOfBook, fx: TopOfBook | None) -> tuple[Decimal, Decimal] | None:
-    """Bid and ask in USDT, or None without a rate to convert them at."""
-    if book.quote_currency is QuoteCurrency.USDT:
-        return book.bid_price, book.ask_price
-    if fx is None:
-        return None
-    return book.bid_price * fx.bid_price, book.ask_price * fx.ask_price
-
-
-def _book_line(
-    side: str,
-    leg: FundingLeg,
-    book: TopOfBook | None,
-    fx: TopOfBook | None,
-) -> str:
-    header = f"**{side}** {trade_link(leg.exchange, leg.symbol)} {leg.apr:+.1f}% APR"
-    if book is None:
-        return header + "\nbook unavailable"
-    converted = _usdt_prices(book, fx)
-    bid, ask = converted or (book.bid_price, book.ask_price)
-    quote = QuoteCurrency.USDT if converted else book.quote_currency
-    return (
-        f"{header}\n"
-        f"bid {_fmt_px(bid)} × {_fmt_size(book.bid_size)} | "
-        f"ask {_fmt_px(ask)} × {_fmt_size(book.ask_size)} {quote}"
-    )
-
-
-async def _execution_details(
-    hi: FundingLeg,
-    lo: FundingLeg,
-    scrapers: dict[str, BaseExchangeScraper],
-    fx_cache: UsdcUsdtQuoteCache,
-) -> str:
-    needs_fx = any(
-        getattr(scrapers.get(leg.venue or ""), "quote_currency", None) is QuoteCurrency.USDC
-        for leg in (hi, lo)
-    )
-    hi_book, lo_book, *rate = await asyncio.gather(
-        _safe_bbo(hi, scrapers), _safe_bbo(lo, scrapers), *([_safe_fx(fx_cache)] if needs_fx else [])
-    )
-    fx, fx_cached = rate[0] if rate else (None, False)
-
-    lines = [
-        _book_line("SHORT", hi, hi_book, fx),
-        _book_line("LONG", lo, lo_book, fx),
-    ]
-    hi_usdt = _usdt_prices(hi_book, fx) if hi_book is not None else None
-    lo_usdt = _usdt_prices(lo_book, fx) if lo_book is not None else None
-    if fx is not None:
-        cached = " · cached" if fx_cached else ""
-        lines.append(
-            f"USDC/USDT {fx.bid_price:.6f} / {fx.ask_price:.6f}{cached}"
-        )
-    if hi_usdt is not None and lo_usdt is not None:
-        short_bid, long_ask = hi_usdt[0], lo_usdt[1]
-        edge_bps = (short_bid - long_ask) / ((short_bid + long_ask) / 2) * Decimal(10_000)
-        label = "entry edge" if edge_bps >= 0 else "entry cost"
-        lines.append(f"Gross {label}: {edge_bps:+.1f} bps")
-    books = [book for book in (hi_book, lo_book) if book is not None]
-    if books:
-        captured = max(book.ts for book in books)
-        lines.append(f"Books captured {captured:%H:%M:%S} UTC")
-    lines.append("Fees and slippage beyond displayed size excluded")
-    return "\n\n" + "\n\n".join(lines)
-
-
-def _best_aligned_dislocation(
-    venues: list[FundingLeg], now: datetime
-) -> tuple[FundingLeg, FundingLeg, float] | None:
-    """Highest funding spread whose two next payments occur together."""
-    upcoming = [leg for leg in venues if leg.next_funding_at is not None and leg.next_funding_at > now]
-    best = None
-    for first, second in combinations(upcoming, 2):
-        if abs(first.next_funding_at - second.next_funding_at) > timedelta(minutes=1):
-            continue
-        hi, lo = (first, second) if first.apr >= second.apr else (second, first)
-        if best is None or hi.apr - lo.apr > best[2]:
-            best = hi, lo, hi.apr - lo.apr
-    return best
-
-
-async def check_dislocations(
-    storage: Storage,
-    notifier: DiscordNotifier,
-    state: dict[str, str],
-    registry: SymbolRegistry,
-    threshold_apr: float,
-    min_oi_usd: float,
-    scrapers: dict[str, BaseExchangeScraper],
-    fx_cache: UsdcUsdtQuoteCache,
-    confirmation: DislocationConfirmation,
-) -> None:
-    """Alert only after current funding stays wide across fresh snapshots,
-    between markets holding at least `min_oi_usd` of open interest: a wide
-    rate on a thin book cannot take size."""
-    now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(minutes=30)
-    try:
-        rows = await storage.latest_current_funding_rows(cutoff)
-    except Exception:
-        log.exception("current funding dislocation check failed")
-        return
-
-    legs: dict[str, list[FundingLeg]] = {}
-    for row in rows:
-        asset = registry.asset_for(row["symbol"]) or row["symbol"]
-        apr = float(row["rate"]) * (8760 / row["interval_hours"]) * 100
-        venue = _venue_for_leg(
-            registry, scrapers, asset, row["exchange"], row["symbol"]
-        )
-        legs.setdefault(asset, []).append(
-            FundingLeg(
-                row["exchange"],
-                venue,
-                row["symbol"],
-                apr,
-                row["ts"],
-                row["next_funding_at"],
-                float(row["oi_notional"]),
-            )
-        )
-
-    pending_assets: set[str] = set()
-    for asset, venues in sorted(legs.items()):
-        key = f"dislocation:{asset}"
-        liquid = [leg for leg in venues if leg.oi_notional >= min_oi_usd]
-        aligned = _best_aligned_dislocation(liquid, now)
-        if aligned is None:
-            if state.get(key) == "wide":
-                state[key] = "ok"
-                reason = (
-                    f"a leg's open interest fell below {_fmt_usd(min_oi_usd)}"
-                    if _best_aligned_dislocation(venues, now) is not None
-                    else "next settlements no longer align"
-                )
-                await notifier.digest(
-                    f"↩️ **{asset}** funding opportunity ended: {reason}", Channel.FUNDING
-                )
-            continue
-        hi, lo, spread = aligned
-        prev = state.get(key, "ok")
-        if spread >= threshold_apr and prev != "wide":
-            pending_assets.add(asset)
-            if not confirmation.observe(asset, hi, lo):
-                continue
-            state[key] = "wide"
-            execution = await _execution_details(hi, lo, scrapers, fx_cache)
-            settlement = max(hi.next_funding_at, lo.next_funding_at)
-            await notifier.digest(
-                f"📈 **{asset}** current funding spread {spread:.1f}% APR "
-                f"confirmed for {confirmation.confirm_for / timedelta(minutes=1):g}m · "
-                f"settles {settlement:%d %b %H:%M UTC}"
-                + execution,
-                Channel.FUNDING,
-            )
-        elif spread < threshold_apr * 0.8 and prev == "wide":
-            state[key] = "ok"
-            await notifier.digest(
-                f"↩️ **{asset}** current funding spread narrowed to "
-                f"{spread:.1f}% APR",
-                Channel.FUNDING,
-            )
-    confirmation.retain(pending_assets)
 
 
 async def check_funding_units(

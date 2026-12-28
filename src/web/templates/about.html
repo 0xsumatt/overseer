@@ -28,8 +28,8 @@
         <tbody>
           <tr><th scope="row">Trades and liquidations</th><td>Live</td></tr>
           <tr><th scope="row">Prices and spreads</th><td>Every minute</td></tr>
-          <tr><th scope="row">Funding rates, open interest, order-book depth, cheapest venue history, wallet positions</th><td>Every 5 minutes</td></tr>
-          <tr><th scope="row">Settled funding, usual trading costs on the asset pages</th><td>Every hour</td></tr>
+          <tr><th scope="row">Funding rates, open interest, order-book depth, cheapest venue history, price gaps, wallet positions</th><td>Every 5 minutes</td></tr>
+          <tr><th scope="row">Settled funding, usual trading costs and price gaps</th><td>Every hour</td></tr>
           <tr><th scope="row">Venue volume</th><td>Once a day</td></tr>
           <tr><th scope="row">Execution and Margin</th><td>Live, on each refresh</td></tr>
         </tbody>
@@ -67,6 +67,11 @@
     <p>We count how many times each page is opened a day and which sites people come from, and keep nothing that says
       who opened it. Your country is looked up from your address to decide whether referral links may be shown, and is
       not kept. The web server's own log, used to deal with faults and abuse, does record addresses.</p>
+    {% if telegram_link('gap') %}
+    <p>Telegram alerts are optional. If you set one up, we keep your Telegram chat ID and the alerts you chose, so
+      our bot can write to you, and nothing else: not your name, username or messages. Sending it /stop, or blocking
+      it, deletes them at once, and our encrypted backups drop them within six months.</p>
+    {% endif %}
   </section>
 
   <section class="about-section" aria-labelledby="about-contact">

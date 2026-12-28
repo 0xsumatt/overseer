@@ -7,9 +7,124 @@ from types import SimpleNamespace
 from core.enums import Exchange, MarketType, QuoteCurrency
 from core.models import TopOfBook
 from core.symbols import read_symbols
-from fakes import FakeNotifier
+from data_collection.exchanges.binance import BinanceFuturesScraper
+from data_collection.exchanges.bullet import BulletScraper
+from data_collection.exchanges.bybit import BybitPerpScraper
+from data_collection.exchanges.hyperliquid import HyperliquidScraper
+from data_collection.exchanges.lighter import LighterScraper
+from data_collection.exchanges.risex import RiseScraper
+from fakes import FakeHTTP, FakeNotifier
 from scheduler.jobs import run_poll, scrape_orderbook
 from scheduler.targets import OrderBookTarget, load_targets
+
+
+async def test_enabled_perp_adapters_parse_executable_top_of_book() -> None:
+    binance = BinanceFuturesScraper(
+        FakeHTTP(
+            {
+                "/bookTicker": {
+                    "bidPrice": "100.1",
+                    "bidQty": "2.1",
+                    "askPrice": "100.2",
+                    "askQty": "3.2",
+                }
+            }
+        )
+    )
+    bybit = BybitPerpScraper(
+        FakeHTTP(
+            {
+                "/tickers": {
+                    "retCode": 0,
+                    "result": {
+                        "list": [
+                            {
+                                "bid1Price": "100.1",
+                                "bid1Size": "2.1",
+                                "ask1Price": "100.2",
+                                "ask1Size": "3.2",
+                            }
+                        ]
+                    },
+                }
+            }
+        )
+    )
+    hyperliquid = HyperliquidScraper(
+        FakeHTTP(
+            {
+                "/info": {
+                    "levels": [
+                        [{"px": "100.1", "sz": "2.1"}],
+                        [{"px": "100.2", "sz": "3.2"}],
+                    ]
+                }
+            }
+        )
+    )
+    lighter = LighterScraper(
+        FakeHTTP(
+            {
+                "/orderBookDetails": {
+                    "order_book_details": [{"symbol": "BTC", "market_id": 1}],
+                    "spot_order_book_details": [],
+                },
+                "/orderBookOrders": {
+                    "bids": [{"price": "100.1", "remaining_base_amount": "2.1"}],
+                    "asks": [{"price": "100.2", "remaining_base_amount": "3.2"}],
+                },
+            }
+        )
+    )
+    rise = RiseScraper(
+        FakeHTTP(
+            {
+                "/v1/markets": {
+                    "data": {
+                        "markets": [
+                            {
+                                "market_id": "1",
+                                "active": True,
+                                "config": {"name": "BTC/USDC", "unlocked": True},
+                            }
+                        ]
+                    }
+                },
+                "/v1/orderbook": {
+                    "data": {
+                        "bids": [{"price": "100.1", "quantity": "2.1"}],
+                        "asks": [{"price": "100.2", "quantity": "3.2"}],
+                    }
+                },
+            }
+        )
+    )
+    bullet = BulletScraper(
+        FakeHTTP(
+            {
+                "/depth": {
+                    "bids": [["100.1", "2.1"]],
+                    "asks": [["100.2", "3.2"]],
+                }
+            }
+        )
+    )
+
+    books = [
+        await binance.fetch_bbo("BTC/USDT"),
+        await bybit.fetch_bbo("BTC/USDT"),
+        await hyperliquid.fetch_bbo("BTC"),
+        await lighter.fetch_bbo("BTC"),
+        await rise.fetch_bbo("BTC/USDC"),
+        await bullet.fetch_bbo("BTC-USD"),
+    ]
+
+    assert all(book.bid_price == Decimal("100.1") for book in books)
+    assert all(book.bid_size == Decimal("2.1") for book in books)
+    assert all(book.ask_price == Decimal("100.2") for book in books)
+    assert all(book.ask_size == Decimal("3.2") for book in books)
+    assert books[0].quote_currency is QuoteCurrency.USDT
+    assert all(book.quote_currency is QuoteCurrency.USDC for book in books[2:])
 
 
 async def test_orderbook_poll_stores_the_book_and_records_a_failure_without_raising() -> None:

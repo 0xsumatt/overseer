@@ -9,12 +9,12 @@ from types import SimpleNamespace
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from core.asset_summary import funding_paid, quotes, round_trip
+from core import formats
+from core.asset_summary import funding_paid, newest_capture, quotes, round_trip
 from core.execution_history import history_assets
 from fakes import FakeNotifier
 from scheduler.jobs import run_usual_costs
 from storage.queries import ReadStorage
-from web import formats
 
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
 
@@ -124,7 +124,8 @@ async def store(database):
             exchange text, symbol text, ts timestamptz, side text, price numeric, amount numeric);
         """
     )
-    await database.execute(Path("migrations/024_usual_costs.sql").read_text())
+    for migration in ("024_usual_costs", "026_usual_gaps"):
+        await database.execute(Path(f"migrations/{migration}.sql").read_text())
     schema = await database.fetchval("SELECT current_schema")
     store = ReadStorage(make_conninfo(os.environ["TEST_DATABASE_URL"], options=f"-csearch_path={schema}"), max_size=1)
     yield store
@@ -164,16 +165,16 @@ async def test_costs_and_prices_are_read_from_whole_captures_on_postgres(databas
         1, 0, None, "insufficient_depth")
     assert costs["NVDA", "hyperliquid_xyz", 10_000]["fee_factor"] == pytest.approx(0.1)
 
-    newest = store.latest_fills(["BTC"], 10_000, since)
+    newest = newest_capture(store.recent_fills(["BTC"], 10_000, since))
     assert {row["ts"] for row in newest} == {at[2]}
     assert {(row["venue"], row["side"]): row["average_price_usd"] for row in newest} == {
         ("lighter", "buy"): 100.4, ("lighter", "sell"): 99.6, ("rise", "buy"): 100.12, ("rise", "sell"): 100.08}
     # Two exchanges sit half their difference, about 5 bps, either side of the
     # middle; BULK, with only a buy price, neither has a place nor moves it.
-    gaps = {row["venue"]: row["gap_bps"] for row in store.usual_price_gaps("BTC", 10_000, since)}
-    assert gaps == {"lighter": pytest.approx(-4.9975, abs=1e-3), "rise": pytest.approx(4.9975, abs=1e-3)}
+    gaps = {venue: row["gap_bps"] for (asset, venue, size), row in costs.items() if (asset, size) == ("BTC", 10_000)}
+    assert gaps == {"lighter": pytest.approx(-4.9975, abs=1e-3), "rise": pytest.approx(4.9975, abs=1e-3), "bulk": None}
     # Alone on its market, an exchange has nothing to be away from.
-    assert store.usual_price_gaps("NVDA", 10_000, since) == []
+    assert costs["NVDA", "hyperliquid_xyz", 10_000]["gap_bps"] is None
 
 
 async def test_usual_costs_follow_the_last_day_and_are_never_shown_from_another_on_postgres(
@@ -303,7 +304,7 @@ def test_asset_pages_offer_sign_up_links_only_outside_the_uk(client, country, sh
 
 def test_an_asset_nobody_has_captured_yet_still_has_a_page(client, monkeypatch) -> None:
     store = client.application.extensions["read_storage"]
-    for read in ("usual_costs", "latest_fills", "usual_price_gaps", "usual_depth", "funding_table",
+    for read in ("usual_costs", "recent_fills", "usual_depth", "funding_table",
                  "settled_funding_rates", "liquidation_totals"):
         monkeypatch.setattr(store, read, lambda *args: [])
     page, index = client.get("/perps/btc"), client.get("/perps")
@@ -333,8 +334,9 @@ def test_search_engines_are_given_every_public_page_and_kept_off_the_data(client
     # Every page a signed-out visitor can open is listed, and each says it is
     # the address to index, whatever a link to it carries.
     public = {rule.rule for rule in client.application.url_map.iter_rules()
-              if rule.endpoint.split(".")[0] in ("pages", "assets") and rule.endpoint != "pages.login"
-              and not rule.arguments and client.get(rule.rule).status_code == 200}
+              if "GET" in rule.methods and not rule.arguments and not rule.rule.startswith("/api/")
+              and rule.endpoint != "pages.login" and (page := client.get(rule.rule)).status_code == 200
+              and page.mimetype == "text/html"}
     assert public <= set(listed)
     titles = set()
     for path in [*public, "/perps/btc", "/perps/xau", "/perps/nvda"]:

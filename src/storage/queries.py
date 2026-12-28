@@ -777,61 +777,30 @@ class ReadStorage:
         )
 
     def usual_costs(self, assets: list[str]) -> list[Row]:
-        """What opening and closing a position usually costs, before fees, per
-        asset, venue and size, as the scheduler last worked it out (hourly:
+        """What opening and closing a position usually costs, before fees, and
+        how far the price usually sits from the middle venue's, per asset,
+        venue and size, as the scheduler last worked them out (hourly:
         Storage.refresh_usual_costs). Rows it has not touched for a day are left
         out: they describe another day."""
         return self._fetch(
-            "SELECT asset, venue, notional_usd::int8 AS notional_usd, captures, filled, spread_bps, fee_factor, problem "
+            "SELECT asset, venue, notional_usd::int8 AS notional_usd, captures, filled, spread_bps, gap_bps, "
+            "fee_factor, problem "
             "FROM usual_costs WHERE asset = ANY(%s) AND updated_at > now() - interval '1 day'",
             (assets,),
         )
 
-    def latest_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
-        """Each asset's newest capture since `since`: what one order of
-        `notional_usd` bought and sold at on every venue, before fees."""
+    def recent_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
+        """What one order of `notional_usd` bought and sold at on every venue in
+        each capture since `since`, before fees. Rows of one asset sharing a
+        `ts` were read at the same moment."""
         return self._fetch(
             """
-            WITH newest AS (
-                SELECT asset, max(ts) AS ts
-                FROM execution_samples
-                WHERE asset = ANY(%s) AND ts >= %s
-                GROUP BY asset
-            )
             SELECT asset, ts, venue, side, status, average_price_usd::float8 AS average_price_usd,
                    fee_factor::float8 AS fee_factor
             FROM execution_samples
-            JOIN newest USING (asset, ts)
-            WHERE ts >= %s AND notional_usd = %s
+            WHERE asset = ANY(%s) AND notional_usd = %s AND ts >= %s
             """,
-            (assets, since, since, notional_usd),
-        )
-
-    def usual_price_gaps(self, asset: str, notional_usd: int, since: datetime) -> list[Row]:
-        """How far each venue's price usually sat from the middle one since
-        `since`, in bps: a price is halfway between what one order bought and
-        sold at, and captures with fewer than two priced venues are left out."""
-        return self._fetch(
-            """
-            WITH mids AS (
-                SELECT ts, venue, avg(average_price_usd)::float8 AS mid
-                FROM execution_samples
-                WHERE asset = %s AND notional_usd = %s AND ts >= %s AND status = 'ok'
-                GROUP BY ts, venue
-                HAVING count(*) = 2
-            ),
-            middles AS (
-                SELECT ts, percentile_cont(0.5) WITHIN GROUP (ORDER BY mid) AS middle
-                FROM mids
-                GROUP BY ts
-                HAVING count(*) >= 2
-            )
-            SELECT venue, percentile_cont(0.5) WITHIN GROUP (ORDER BY (mid / middle - 1) * 10000) AS gap_bps
-            FROM mids
-            JOIN middles USING (ts)
-            GROUP BY venue
-            """,
-            (asset, notional_usd, since),
+            (assets, notional_usd, since),
         )
 
     def depth_snapshots(self, asset: str, venue: str, since: datetime, step_seconds: int) -> list[Row]:

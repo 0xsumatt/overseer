@@ -15,8 +15,9 @@
     <p{% if subtitle_id %} id="{{ subtitle_id }}"{% endif %} class="page-subtitle">{{ subtitle }}</p>
     {%- endif %}
   </div>
-  {%- if caller is defined %}
-  <div class="page-actions">{{ caller() }}</div>
+  {%- set actions = caller() if caller is defined else '' %}
+  {%- if actions | trim %}
+  <div class="page-actions">{{ actions }}</div>
   {%- endif %}
 </header>
 {%- endmacro %}
@@ -38,6 +39,14 @@
   href="{{ url_for('pages.about') }}">About page</a>
   {%- if referral_links() %}, along with our <a class="text-body underline underline-offset-4"
   href="{{ url_for('pages.about') }}#referrals">referral links</a>, which help pay for the server{% endif %}.</p>
+{%- endmacro %}
+
+{#- Opens our Telegram bot on what the page is about: a kind of alert or an
+    asset. Nothing where no bot is set up (TELEGRAM_BOT_NAME). -#}
+{% macro telegram_alerts(start) -%}
+{%- if telegram_link(start) -%}
+<a href="{{ telegram_link(start) }}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Telegram alerts</a>
+{%- endif %}
 {%- endmacro %}
 
 {#- Folds a page's filters behind one summary line on phones; from 640px the

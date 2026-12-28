@@ -17,10 +17,13 @@ from statistics import median
 from typing import Any
 
 from core.execution_fees import funding_spread, market_taker_bps, selected_discounts, selected_tiers
+from core.execution_history import HISTORY_NOTIONALS
 
 _BASE_TIERS = selected_tiers({})
 _NO_DISCOUNTS = selected_discounts({})
 
+# The order whose fills give each exchange's price, in USD.
+QUOTE_SIZE = int(HISTORY_NOTIONALS[0])
 # An exchange that filled a size in a smaller share of the captures has no
 # typical cost for it: the median would describe only its better moments.
 MIN_FILLED_SHARE = 0.5
@@ -67,10 +70,22 @@ class Quote:
     buy: float | None        # what the order bought at, its taker fee included
     sell: float | None
 
+    @property
+    def round_trip_bps(self) -> float:
+        """What opening and closing at these prices costs, where fees are known."""
+        return (self.buy - self.sell) / self.mid * 10_000
+
+
+def newest_capture(rows: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """One asset's latest fills among several captures' (ReadStorage.recent_fills)."""
+    rows = list(rows)
+    newest = max((row["ts"] for row in rows), default=None)
+    return [row for row in rows if row["ts"] == newest]
+
 
 def quotes(rows: Iterable[Mapping[str, Any]], asset_class: str) -> dict[str, Quote]:
-    """Venue -> its price, from one capture's fills (ReadStorage.latest_fills)
-    of the exchanges that filled both sides."""
+    """Venue -> its price, from one capture's fills, for the exchanges that
+    filled both sides."""
     legs: dict[str, dict[str, Mapping[str, Any]]] = defaultdict(dict)
     for row in rows:
         if row["status"] == "ok":

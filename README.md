@@ -36,13 +36,13 @@ file; export the vars or use `uv run --env-file .env`):
 | `FLASK_SECRET_KEY` | web session signing; set for any non-dev deploy |
 | `DISCORD_WEBHOOK_URL` | default Discord webhook: every post without its own channel below, and venue TVL drops (optional) |
 | `DISCORD_ERRORS_WEBHOOK_URL` | job failures and recoveries, the daily heartbeat, funding-unit warnings (optional) |
-| `DISCORD_FUNDING_WEBHOOK_URL` | funding spreads and cross-venue price gaps (optional) |
+| `DISCORD_FUNDING_WEBHOOK_URL` | funding payments worth collecting and cross-venue price gaps (optional) |
 | `DISCORD_LISTINGS_WEBHOOK_URL` | the daily listings check (optional) |
 | `OVERSEER_LIGHTER_TOKEN` | a Lighter read-only token (`ro:…`, made at app.lighter.xyz/read-only-tokens), never a trading key (optional; see below) |
+| `TELEGRAM_BOT_TOKEN` | the bot people set their own alerts with; only the scheduler uses it (optional; see Telegram alerts) |
+| `TELEGRAM_BOT_NAME` | that bot's username, for the links to it on the site; only the web app uses it (optional) |
 | `OVERSEER_SYMBOLS_FILE` | path to symbols.toml (default: ./symbols.toml, cwd-relative) |
-| `OVERSEER_SPREAD_ALERT_APR` | APR spread threshold that starts confirmation (default: 25) |
-| `OVERSEER_SPREAD_ALERT_MIN_OI` | open interest in USD each market in a spread alert must hold (default: 1000000) |
-| `OVERSEER_SPREAD_CONFIRM_MINUTES` | minutes a spread must stay wide before alerting (default: 10) |
+| `OVERSEER_FUNDING_ALERT_BPS` | bps a funding payment must leave after costs for Discord to hear of it (default: 5) |
 | `OVERSEER_TVL_DROP_PCT` | how far (%) a venue's TVL must fall below its trailing high to alert (default: 10) |
 | `OVERSEER_TVL_DROP_HOURS` | hours of TVL history that high covers (default: 6) |
 
@@ -162,13 +162,83 @@ engines see them, and reads them at most every five minutes (`ASSET_TTL_SECONDS`
 `web/views/assets.py`). An asset added to `symbols.toml` gets its page by itself.
 
 A day of captures is half a million rows, too slow to read while a visitor waits. So
-the scheduler works the usual costs out once an hour (`usual_costs:hourly`) and
-keeps only the latest in `usual_costs`; the captures themselves are all kept.
+the scheduler works the usual costs and price gaps out once an hour
+(`usual_costs:hourly`) and keeps only the latest in `usual_costs`; the captures
+themselves are all kept.
 
 `/sitemap.xml` lists every public page for search engines and `/robots.txt` points
 to it. A new page needs adding to `PUBLIC_PAGES` in `web/views/crawlers.py`; asset
 pages add themselves. `/api/` stays open to crawlers, because the live tools are
 blank without it, but its answers are marked `noindex`.
+
+## Price gaps
+
+**Tools → Price gaps** (`/price-gaps`) ranks the assets by what a price difference
+leaves after the cost of trading it. Exchanges sit at steady distances from one
+another, and a steady distance saves nothing: always cheaper to buy from is always
+cheaper to sell to. So each price is compared with that exchange's own usual place
+(`usual_costs.gap_bps`, worked out hourly), as the Discord alert does, and each row
+is the pair of exchanges with most left after opening and closing $10K on both
+(`core/price_gaps.py`).
+
+The table comes from the five-minute captures, which read every exchange for an
+asset at the same moment. The stored best bids and asks are newer but up to a minute
+apart, enough to invent a gap. While the page is open the first three rows with
+something left are read live each minute, and **[check now]** reads any row; a live
+reading is shared for 15 seconds. The server draws every row and `price_gaps.js`
+fetches that markup, so there is one way to draw one.
+
+## Funding payments
+
+Funding goes to whoever holds a position at one moment, on the hour, so a few minutes
+can earn a whole payment. But opening and closing on two exchanges costs far more than
+most payments bring: 25% a year is 0.3 bps an hour, against about 19 bps of costs. So
+an alert never goes by the rate, only by what one payment leaves after costs
+(`core/funding_payments.py`). In the week to 28 December 2026 ten did, on two assets.
+
+`scheduler/funding_payments.py` looks five minutes before each hour, when a rate has
+all but settled, and first reads every rate again and the books of any asset that could
+pay enough. Markets need $1M of open interest. Costs are for $10K on each side at a new
+account's fees, so if yours are lower, lower `OVERSEER_FUNDING_ALERT_BPS`. Phoenix's
+funding builds up between payments and QFEX does not say whether its does, so what they
+would pay for a few minutes is not counted on, though what they would charge is.
+
+Prices usually move against whoever collects: by 5.5 bps in the middle case, over 14
+payments of 10 bps or more. The alert cannot know that, so a level needs some room.
+
+## Telegram alerts
+
+People set their own alerts with a Telegram bot: a price gap, or a single funding
+payment, that leaves so many bps after costs, on one asset or on all of them. It is
+off until it is set up:
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather). It asks for a
+   name and a username, and answers with a token. The token is a password: whoever
+   has it can read what people send the bot and write to all of them.
+2. Send it `/setjoingroups` and choose Disable, then `/setprivacypolicy` with
+   `https://dashboard.overseer.so/about#privacy`. Telegram requires a policy.
+3. Put the token and the username in `.env` as `TELEGRAM_BOT_TOKEN` and
+   `TELEGRAM_BOT_NAME`, recreate the scheduler's container and **restart** the web app:
+   a reload keeps the old environment.
+
+The scheduler does the rest. `scheduler/telegram.py` asks Telegram for messages, so
+nothing is open to the internet, and answers them. `scheduler/telegram_alerts.py`
+checks an asset's price gap as soon as its prices are captured, with the page's own
+sums but leaving out a price that has stopped, and passes on the funding payments
+above. Alerts are kept rare so that nobody mutes them: a chat hears about an asset
+once a day at most, unless what it would leave after costs has doubled.
+
+`telegram_alerts` keeps a chat ID and that chat's alerts, and nothing else is stored
+or logged about anyone. `/stop`, or blocking the bot, deletes the rows. Messages link
+only to this site: referral links may not be shown in the UK, and a chat does not say
+where it is. To see what people use:
+
+```sql
+SELECT kind, nullif(asset, '') AS asset, count(*) FROM telegram_alerts GROUP BY 1, 2 ORDER BY 3 DESC;
+```
+
+Use a second bot for testing. Two schedulers on one token each get only some of the
+messages.
 
 ## Margin calculator
 
@@ -255,8 +325,8 @@ with the rules they enforce, so look there before adding something new:
   follows; the footer's colour-blind mode swaps two of them.
 * `css/components.css`: buttons, tables, cards, labels, and when the accent and
   yellow are used.
-* `js/format.js`: every number, amount, time and age goes through it. `web/formats.py`
-  follows the same rules for figures the server writes into a page.
+* `js/format.js`: every number, amount, time and age goes through it.
+  `core/formats.py` follows the same rules for figures the server writes.
 * `js/venues.js`: venue colours and names, and the look of every chart.
 * `js/reliability.js`: loading and error states, refreshes and saved filters.
 * `js/command.js`: the go-to prompt (**Ctrl+K**, ⌘K or **/**), which no page
@@ -325,7 +395,8 @@ Gunicorn listens only on `127.0.0.1:8000`.
    ```
 
 4. Get a certificate, which Certbot then renews on its own. `overseer.conf`
-   names `dashboard.overseer.so`: change it there too for another address.
+   names `dashboard.overseer.so`: change it there and in `core/config.py`
+   (`SITE_URL`, where alerts link to) for another address.
 
    ```sh
    sudo apt-get install nginx certbot python3-certbot-nginx
@@ -417,9 +488,8 @@ What Discord posts:
 * **Jobs** failing and recovering, one post per venue. The first change waits 90
   seconds for the rest to join it, and one that recovers meanwhile is not posted.
   A daily digest comes at 08:00 UTC.
-* **Funding spreads** above `OVERSEER_SPREAD_ALERT_APR` for the whole confirmation
-  window, between markets that settle together and each hold
-  `OVERSEER_SPREAD_ALERT_MIN_OI`.
+* **Funding payments**, five minutes before one that leaves `OVERSEER_FUNDING_ALERT_BPS`
+  after the cost of opening and closing on both exchanges. Most days have none.
 * **Price gaps**: a venue trading 25 bps or more (50 for traditional assets) from
   its own usual place among the others for 10 minutes. "Has not moved" means its
   market may be closed or its feed stale.
@@ -440,6 +510,8 @@ Where to look:
 
 * `/health` lists every job and series, marks the stale ones and shows the country
   database's age. It catches a job that succeeds while its venue returns nothing.
+  `telegram:bot`, `telegram:gaps` and `telegram:funding` are people's own alerts.
+  `alert:funding-payments` runs at 54 minutes past each hour.
 * `SELECT * FROM job_runs WHERE last_status='fail'` says the same in SQL, up to 30
   seconds behind.
 * `docker compose logs scheduler`, or `journalctl -u overseer-scheduler`, has

@@ -87,6 +87,16 @@ def history_samples(
     return samples
 
 
+def captured_fills(asset: str, listings: Mapping[str, str], snapshot: Mapping[str, Any],
+                   notional_usd: int) -> list[dict[str, Any]]:
+    """A capture just read, as recent_fills returns one that has been stored."""
+    return [{"ts": sample.ts, "venue": sample.venue, "side": sample.side, "status": sample.status,
+             "average_price_usd": None if sample.average_price_usd is None else float(sample.average_price_usd),
+             "fee_factor": None if sample.fee_factor is None else float(sample.fee_factor)}
+            for sample in history_samples(asset, listings, snapshot, snapshot["completed_at"])
+            if sample.notional_usd == notional_usd]
+
+
 @dataclass
 class _VenueTally:
     samples: int = 0

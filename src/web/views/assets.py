@@ -12,9 +12,12 @@ from typing import Any
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 
-from core.asset_summary import Quote, RoundTrip, funding_paid, quotes, round_trip
+from core.asset_summary import (
+    QUOTE_SIZE, Quote, RoundTrip, funding_paid, newest_capture, quotes, round_trip,
+)
 from core.execution_fees import execution_listings
 from core.execution_history import HISTORY_NOTIONALS, history_assets
+from core.price_gaps import usual_gaps
 from core.trade_links import trade_url
 from data_collection.exchanges.registry import REGISTRY
 from web.referrals import referral_links
@@ -28,7 +31,6 @@ ASSET_TTL_SECONDS = 300
 
 SIZES = tuple(int(size) for size in HISTORY_NOTIONALS)
 INDEX_SIZES = SIZES[:2]
-QUOTE_SIZE = SIZES[0]                     # the order whose fills give each exchange's price
 TYPICAL = timedelta(days=1)               # what "usually" covers
 LATEST = timedelta(minutes=15)            # an older capture is not "now"
 DEPTH_BPS = 25
@@ -48,7 +50,7 @@ def _memo(key: Hashable, compute: Callable[[], Any]) -> Any:
     return current_app.extensions["asset_pages"].get(key, compute)
 
 
-def _funding_now() -> dict[tuple[str, str], dict[str, Any]]:
+def funding_now() -> dict[tuple[str, str], dict[str, Any]]:
     """(exchange, symbol) -> its newest funding, open interest and volume."""
     def read() -> dict[tuple[str, str], dict[str, Any]]:
         return {(row["exchange"], row["symbol"]): {
@@ -59,12 +61,15 @@ def _funding_now() -> dict[tuple[str, str], dict[str, Any]]:
     return _memo("funding", read)
 
 
-def _markets(registry, asset: str, costs: Iterable[Mapping[str, Any]]) -> list[Market]:
+def asset_markets(registry, asset: str, costs: Iterable[Mapping[str, Any]]) -> list[Market]:
     """The asset's market on each compared exchange, with its newest funding
-    and, from its ReadStorage.usual_costs rows, what it usually costs."""
+    and, from its ReadStorage.usual_costs rows, what it usually costs and how
+    far its price usually sits from the middle exchange's."""
     asset_class = registry.metadata(asset).asset_class
     trips: dict[str, dict[int, RoundTrip]] = defaultdict(
         lambda: dict.fromkeys(SIZES, RoundTrip(None, problem="unavailable")))
+    costs = list(costs)
+    usual = usual_gaps(costs)
     for row in costs:
         trips[row["venue"]][row["notional_usd"]] = round_trip(row, asset_class)
     markets = []
@@ -73,8 +78,8 @@ def _markets(registry, asset: str, costs: Iterable[Mapping[str, Any]]) -> list[M
         identity = registry.venue_identity(exchange, symbol)
         markets.append({
             "venue": venue, "exchange": exchange, "symbol": symbol, "key": identity.key,
-            "label": identity.label, "url": trade_url(exchange, symbol),
-            "trips": trips[venue], "now": _funding_now().get((exchange, symbol)),
+            "label": identity.label, "url": trade_url(exchange, symbol), "trips": trips[venue],
+            "usual_gap_bps": usual.get(venue), "now": funding_now().get((exchange, symbol)),
         })
     return markets
 
@@ -117,10 +122,9 @@ def _asset_figures(asset: str) -> dict[str, Any]:
     """Everything one asset's page shows that is the same for every visitor."""
     registry, store, now = current_app.extensions["symbols"], _store(), datetime.now(UTC)
     day = now - TYPICAL
-    markets = _markets(registry, asset, store.usual_costs([asset]))
-    fills = store.latest_fills([asset], QUOTE_SIZE, now - LATEST)
+    markets = asset_markets(registry, asset, store.usual_costs([asset]))
+    fills = newest_capture(store.recent_fills([asset], QUOTE_SIZE, now - LATEST))
     prices = quotes(fills, registry.metadata(asset).asset_class)
-    usual_gaps = {row["venue"]: row["gap_bps"] for row in store.usual_price_gaps(asset, QUOTE_SIZE, day)}
     depth = {row["venue"]: row for row in store.usual_depth(asset, DEPTH_BPS, day)}
     settled = defaultdict(list)
     for rate in store.settled_funding_rates(
@@ -131,7 +135,6 @@ def _asset_figures(asset: str) -> dict[str, Any]:
     for market in markets:
         venue = market["venue"]
         market["price"] = prices.get(venue)
-        market["usual_gap_bps"] = usual_gaps.get(venue)
         market["depth"] = depth.get(venue)
         market["paid"] = funding_paid(settled[market["exchange"], market["symbol"]], venue, FUNDING_DAYS, now)
 
@@ -162,7 +165,7 @@ def _index_rows() -> list[dict[str, Any]]:
     costs, fills = defaultdict(list), defaultdict(list)
     for row in store.usual_costs(captured):
         costs[row["asset"]].append(row)
-    for row in store.latest_fills(captured, QUOTE_SIZE, datetime.now(UTC) - LATEST):
+    for row in store.recent_fills(captured, QUOTE_SIZE, datetime.now(UTC) - LATEST):
         fills[row["asset"]].append(row)
 
     rows = []
@@ -170,11 +173,11 @@ def _index_rows() -> list[dict[str, Any]]:
         asset = choice["id"]
         if asset not in captured:
             continue
-        markets = _markets(registry, asset, costs[asset])
+        markets = asset_markets(registry, asset, costs[asset])
         aprs = [market["now"]["apr_pct"] for market in markets if market["now"]]
         rows.append({
             **choice, "exchanges": len(markets),
-            "price": _middle_price(quotes(fills[asset], choice["asset_class"])),
+            "price": _middle_price(quotes(newest_capture(fills[asset]), choice["asset_class"])),
             "cheapest": {size: next(iter(_by_cost(markets, size)), None) for size in INDEX_SIZES},
             "funding": (min(aprs), max(aprs)) if aprs else None,
             "open_interest": _total(markets, "open_interest"), "volume_24h": _total(markets, "volume_24h"),

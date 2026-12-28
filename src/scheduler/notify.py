@@ -35,7 +35,7 @@ class Channel(StrEnum):
     the default webhook, as does anything not in a channel (TVL drops)."""
 
     ERRORS = "errors"        # job failures and recoveries, daily heartbeat, funding units
-    FUNDING = "funding"      # current-funding dislocations
+    FUNDING = "funding"      # funding payments worth collecting, price gaps
     LISTINGS = "listings"    # the daily listings check
 
 
@@ -87,11 +87,11 @@ def _errors(failing: dict[str, _Change]) -> str:
     return "```\n" + "\n".join(lines) + "\n```"
 
 
-def _pack(blocks: list[str]) -> list[str]:
-    """Blocks joined into as few posts as Discord's length limit allows."""
+def pack(blocks: list[str], limit: int = _DISCORD_LIMIT) -> list[str]:
+    """Blocks joined into as few posts as the length limit allows."""
     posts: list[str] = []
     for block in blocks:
-        if posts and len(posts[-1]) + 2 + len(block) <= _DISCORD_LIMIT:
+        if posts and len(posts[-1]) + 2 + len(block) <= limit:
             posts[-1] += "\n\n" + block
         else:
             posts.append(block)
@@ -175,7 +175,7 @@ class DiscordNotifier:
         cutoff = time.monotonic() - self._group_seconds
         due = sorted(g for g, held in self._held.items() if everything or held.since <= cutoff)
         blocks = [self._describe(group, self._held.pop(group).changes) for group in due]
-        for post in _pack([block for block in blocks if block]):
+        for post in pack([block for block in blocks if block]):
             await self._send(post, Channel.ERRORS)
 
     async def run(self, stop: asyncio.Event, tick: float = 5.0) -> None:
