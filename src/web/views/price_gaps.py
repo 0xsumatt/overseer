@@ -16,12 +16,13 @@ from typing import Any
 from flask import Blueprint, abort, current_app, render_template
 
 from core.asset_summary import QUOTE_SIZE
+from core.dividends import PAID_BPS, REMEMBERED, is_stock
 from core.execution_fees import execution_listings
 from core.execution_history import captured_fills, history_assets
 from core.price_gaps import HISTORY, STILL_FOR, newest_gap
 from data_collection.execution_reader import ReaderFailure
 from web.views.api.common import _store
-from web.views.assets import LATEST, asset_markets, asset_slugs
+from web.views.assets import LATEST, asset_markets, asset_slugs, likely_dividends
 
 bp = Blueprint("price_gaps", __name__)
 
@@ -46,8 +47,12 @@ def _row(asset: str, fills: Iterable[Mapping[str, Any]], costs: Iterable[Mapping
     low, high = (pick(beyond, key=lambda venue: prices[venue].mid) for pick in (min, max))
     buy, sell = markets[pair.buy], markets[pair.sell]
     funded = buy["now"] and sell["now"]
+    paid_longs = likely_dividends().get(asset) if pair.left_bps > 0 else None
     return {
         "asset": asset, "label": metadata.label, "at": gap.at, "live": live, "pair": pair,
+        # A gap that is really a dividend leaves nothing, so none is counted.
+        "left_bps": 0.0 if paid_longs else pair.left_bps, "paid_longs_bps": paid_longs,
+        "stock": is_stock(registry, asset),
         "legs": [{"market": market, "price": price, "beyond": beyond[market["venue"]],
                   "stopped": market["venue"] in gap.stopped}
                  for market, price in ((buy, prices[pair.buy].buy), (sell, prices[pair.sell].sell))],
@@ -75,7 +80,7 @@ def _table() -> list[dict[str, Any]]:
         costs[row["asset"]].append(row)
     rows = [_row(asset, fills[asset], costs[asset]) for asset in captured]
     return sorted((row for row in rows if row and row["at"] >= now - LATEST),
-                  key=lambda row: -row["pair"].left_bps)
+                  key=lambda row: -row["left_bps"])
 
 
 def _live_fills(asset: str) -> list[dict[str, Any]]:
@@ -88,7 +93,8 @@ def _live_fills(asset: str) -> list[dict[str, Any]]:
 def table():
     rows = current_app.extensions["price_gaps"].get("table", _table)
     return render_template("price_gaps.html", rows=rows, scale_bps=SCALE_BPS, size=QUOTE_SIZE,
-                           still_minutes=int(STILL_FOR.total_seconds() // 60))
+                           still_minutes=int(STILL_FOR.total_seconds() // 60),
+                           dividend_bps=PAID_BPS, dividend_days=REMEMBERED.days)
 
 
 @bp.get("/price-gaps/<slug>/now")

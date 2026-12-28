@@ -58,13 +58,14 @@ KINDS = {
         "price gap",
         "How much should be left after the cost of trading it?",
         "You'll get a message when that much is left after costs. Prices are read every five minutes, so a gap "
-        "can be gone before you act on it.",
+        "can be gone before you act on it. Stocks that look to be paying a dividend are left out.",
     ),
     "funding": Kind(
         "funding payment",
         "How much should one payment leave after the cost of opening and closing the trade?",
-        "You'll get a message five minutes before a payment that big, so you need only hold for a few minutes. "
-        "Most days have none. Prices often move a few bps against the trade around a payment, so leave room.",
+        "You'll get a message five minutes before a payment that big. Most days have none. Prices soon give a "
+        "payment back, so close within a couple of minutes, and leave some room. Stocks that look to be paying "
+        "a dividend are left out.",
     ),
 }
 

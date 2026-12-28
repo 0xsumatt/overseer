@@ -78,6 +78,7 @@ def _cells(html: str) -> dict[str, list[str]]:
 def test_the_table_leads_with_what_is_left_after_costs_and_names_the_exchanges(client) -> None:
     page = client.get("/price-gaps")
     rows = _cells(page.get_data(as_text=True))
+    assert rows.pop("koru")[1].startswith("likely dividend")
     left = [float(cells[1].split(" bps")[0].replace("\u2212", "-")) for cells in rows.values()]
 
     assert page.status_code == 200 and len(rows) > 30
@@ -85,6 +86,36 @@ def test_the_table_leads_with_what_is_left_after_costs_and_names_the_exchanges(c
     assert left[0] > 0                          # the demo keeps a few exchanges out of line
     side = r"[\w:]+ \$[\d.,]+ [+\u2212]?[\d.]+ bps( .+ has stopped moving)?"
     assert all(re.fullmatch(f"buy {side} sell {side}", cells[2]) for cells in rows.values())
+
+
+def test_a_likely_dividend_shows_no_profit_and_nobody_is_told_to_trade_it(client, monkeypatch) -> None:
+    def read() -> tuple[list[str], dict[str, list[str]], int]:
+        html = client.get("/price-gaps").get_data(as_text=True)
+        return re.findall(r'<tr data-asset="(\w+)"', html), _cells(html), int(re.search(r'id="gap-count"[^>]*>(\d+)', html)[1])
+
+    order, rows, count = read()
+    assert re.fullmatch(r"likely dividend longs were paid \d+ bps in a day", rows["koru"][1])
+    assert rows["koru"][2].startswith("low ") and " high " in rows["koru"][2] and "buy" not in rows["koru"][2]
+    # It comes after the real gaps, of which it is not one.
+    assert order.index("koru") == count and all(rows[asset][1].startswith("+") for asset in order[:count])
+    assert "before any dividend" in rows["nvda"][1] and "dividend" not in rows["sol"][1]
+    # What is lost anyway needs no warning.
+    assert not any("dividend" in rows[asset][1] for asset in order[count + 1:])
+
+    # The same gap without the funding is a gap.
+    app = client.application
+    monkeypatch.setattr(app.extensions["read_storage"], "funding_series_multi", lambda symbols, hours: [])
+    for memo in ("price_gaps", "asset_pages"):
+        app.extensions[memo]._entries.clear()
+    order, rows, count = read()
+    assert order.index("koru") < count and "before any dividend" in rows["koru"][1]
+
+    # Where nothing is left there is no profit to take back.
+    monkeypatch.setattr(app.extensions["read_storage"], "funding_series_multi", lambda symbols, hours: [
+        {"exchange": "bybit", "symbol": "AAPL/USDT", "ts": datetime.now(timezone.utc), "rate": Decimal("-0.02")}])
+    for memo in ("price_gaps", "asset_pages"):
+        app.extensions[memo]._entries.clear()
+    assert re.match(r"\u2212[\d.]+ bps", read()[1]["aapl"][1])
 
 
 def test_an_asset_not_read_lately_is_left_out_rather_than_shown_as_current(client, monkeypatch) -> None:

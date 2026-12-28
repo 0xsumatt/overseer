@@ -724,6 +724,8 @@ class MockStorage:
             ts = now - timedelta(hours=k * fh)
             i = int(ts.timestamp() // 3600)
             apr = 12.0 + 14.0 * math.sin(i / 40) + 9.0 * _u(seed, i)
+            if self._registry.asset_for(symbol) == "KORU":     # with a dividend coming, as in recent_fills
+                apr -= 600.0
             rate = Decimal(f"{apr / 100 / (8760 / fh):.10f}")
             out.append({"ts": ts, "rate": rate, "interval_hours": fh,
                         "apr_pct": Decimal(f"{apr:.4f}")})
@@ -1229,8 +1231,9 @@ class MockStorage:
 
     def recent_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
         """execution_samples' fills, each venue at its usual distance from the
-        others; a few have wandered from it."""
-        wandered = {("NVDA", "rise"): 34, ("NVDA", "hyperliquid_xyz"): -22, ("SOL", "phoenix"): -31, ("XAU", "qfex"): 12}
+        others; a few have wandered from it, KORU's with a dividend coming."""
+        wandered = {("NVDA", "rise"): 34, ("NVDA", "hyperliquid_xyz"): -22, ("SOL", "phoenix"): -31, ("XAU", "qfex"): 12,
+                    ("KORU", "rise"): 90}
         rows: list[Row] = []
         for asset in assets:
             for row in self.execution_samples(asset, ["buy", "sell"], since):

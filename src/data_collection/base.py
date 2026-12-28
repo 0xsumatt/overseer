@@ -4,7 +4,8 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
-from typing import ClassVar
+from itertools import pairwise
+from typing import Any, ClassVar
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import (
@@ -17,6 +18,8 @@ from core.models import (
 )
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
+
+_SCHEDULES = frozenset({1, 2, 4, 8})     # hours between funding payments
 
 
 class Capability(StrEnum):
@@ -135,6 +138,16 @@ class BaseExchangeScraper:
 
     def _funding(self, symbol: str, ts: datetime, rate, hours: int) -> FundingRate:
         return FundingRate(self.exchange, symbol, ts, self._dec(rate), hours)
+
+    def _payments(self, symbol: str, paid: Sequence[tuple[datetime, Any]], hours: int) -> list[FundingRate]:
+        """Settled funding, oldest first, where a market's schedule can change: an
+        exchange pays more often while one runs hot, and less again after. So each
+        payment covers the hours since the one before. The present schedule,
+        `hours`, stands in where that is unknown or fits none."""
+        since = [round((ts - before) / timedelta(hours=1)) for (before, _), (ts, _) in pairwise(paid)]
+        covered = [gap if gap in _SCHEDULES else hours for gap in since]
+        return [self._funding(symbol, ts, rate, each)
+                for (ts, rate), each in zip(paid, [covered[0] if covered else hours, *covered])]
 
     def _top_of_book(self, symbol: str, bids: Sequence, asks: Sequence,
                      ts: datetime | None = None) -> TopOfBook:

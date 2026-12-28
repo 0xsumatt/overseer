@@ -183,12 +183,10 @@ class BybitPerpScraper(BybitSpotScraper):
                 "limit": "200",
             },
         ))["list"]
-        hours = await self._funding_interval(native)
-        canonical = self.to_symbol(native)
-        return [
-            self._funding(canonical, self._from_ms(int(r["fundingRateTimestamp"])), r["fundingRate"], hours)
-            for r in reversed(rows)
-        ]
+        return self._payments(
+            self.to_symbol(native),
+            [(self._from_ms(int(r["fundingRateTimestamp"])), r["fundingRate"]) for r in reversed(rows)],
+            await self._funding_interval(native))
 
     async def fetch_liquidity(
         self, symbols: Sequence[str]

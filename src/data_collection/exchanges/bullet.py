@@ -75,10 +75,11 @@ class BulletScraper(BinanceFuturesScraper):
     async def fetch_funding(
         self, symbol: str, since: datetime
     ) -> Sequence[FundingRate]:
-        rows = await super().fetch_funding(symbol, since)
+        # Each settlement charges an hour's worth, whatever came before it.
+        hours = await self._funding_interval(symbol)
         return [
-            replace(row, rate=self._settlement_rate(row.rate, row.interval_hours))
-            for row in rows
+            replace(row, rate=self._settlement_rate(row.rate, hours), interval_hours=hours)
+            for row in await super().fetch_funding(symbol, since)
         ]
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:

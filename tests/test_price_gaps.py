@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from core.symbols import AssetMetadata
-from scheduler.price_gaps import MIN_HISTORY, PriceGapMonitor, Quote
+from core.symbols import AssetMetadata, read_symbols
+from fakes import FakeNotifier
+from scheduler.price_gaps import MIN_HISTORY, PriceGapMonitor, Quote, check_price_gaps
 
 T0 = datetime(2026, 11, 28, tzinfo=timezone.utc)
 # Steady offsets from the median, in bps: these are each venue's usual place.
@@ -100,3 +101,30 @@ async def test_a_restart_rebuilds_usual_places_from_stored_quotes() -> None:
     assert [(minute - start, gap.quote.exchange, gap.side) for minute, gap in gaps] == [
         (10, "hyperliquid", "cheap"),
     ]
+
+
+async def test_a_stock_paying_a_dividend_is_not_posted(monkeypatch) -> None:
+    registry = read_symbols("symbols.toml").registry
+    now = datetime.now(timezone.utc)
+    markets = [("binance", "KORU/USDT"), ("bybit", "KORU/USDT"), ("hyperliquid", "xyz:KORU"), ("lighter", "KORU")]
+
+    def quotes(minute: int) -> list[Quote]:
+        """All agree until ten minutes ago, when Binance rose 2%."""
+        return [Quote(exchange, symbol, now + timedelta(minutes=minute), price * 0.9999, price * 1.0001)
+                for exchange, symbol in markets
+                for price in [6.12 if exchange == "binance" and minute >= -10 else 6.0]]
+
+    class Store(QuoteStorage):
+        paid = 0.0
+
+        async def settled_funding(self, symbols: list[str], since: datetime) -> list[dict[str, object]]:
+            assert ("xyz:KORU" in symbols) and since < now - timedelta(days=3)
+            return [{"exchange": "hyperliquid", "symbol": "xyz:KORU", "ts": now - timedelta(hours=3), "rate": -self.paid / 1e4}]
+
+    for paid, posts in ((39, 1), (41, 0)):
+        monitor, notifier, store = PriceGapMonitor(registry), FakeNotifier(), Store(quotes(0))
+        for minute in range(-MIN_HISTORY - 10, 0):
+            monitor.observe(quotes(minute), now + timedelta(minutes=minute))
+        monitor.warmed, store.paid = True, paid
+        await check_price_gaps(store, notifier, monitor)  # type: ignore[arg-type]
+        assert len(notifier.messages) == posts, paid

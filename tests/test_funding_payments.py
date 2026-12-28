@@ -68,6 +68,7 @@ class World:
         self.now = datetime.now(timezone.utc)
         self.hour = (self.now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
         self.rates: list[dict] = []
+        self.settled: list[dict] = []
         self.stored: dict[str, list[dict]] = defaultdict(list)
         self.spreads: dict[str, float] = defaultdict(lambda: 1.0)     # venue -> its live book's, in bps
         self.reads: list[list[str]] = []
@@ -82,6 +83,9 @@ class World:
 
     async def recent_fills(self, asset: str, notional_usd: int, since: datetime) -> list[dict]:
         return [row for row in self.stored[asset] if row["ts"] >= since]
+
+    async def settled_funding(self, symbols: list[str], since: datetime) -> list[dict]:
+        return [row for row in self.settled if row["symbol"] in symbols and row["ts"] >= since]
 
     def record_job_run(self, *run) -> None:
         self.runs.append(run)
@@ -113,6 +117,12 @@ class World:
             "interval_hours": hours, "oi_notional": open_interest,
             "next_funding_at": (due or self.hour) if says_when else None})
 
+    def paid(self, asset: str, venue: str, bps: float, *, hours_ago: float) -> None:
+        """A payment a venue has made to those long."""
+        self.settled.append({"exchange": REGISTRY[venue].exchange.value,
+                             "symbol": execution_listings(self.registry, asset)[venue],
+                             "ts": self.now - timedelta(hours=hours_ago), "rate": Decimal(str(-bps)) / 10_000})
+
     def captured(self, asset: str, *venues: str, minutes_ago: float, price: float = 100.0, spread: float = 1.0) -> None:
         self.stored[asset] += [
             {"ts": self.now - timedelta(minutes=minutes_ago), "venue": venue, "side": side, "status": "ok",
@@ -130,20 +140,20 @@ class World:
 
 async def test_a_payment_worth_more_than_its_trade_is_told_with_what_it_leaves() -> None:
     world = World()
-    world.rate("SAMSUNG", "binance_perp", 0, hours=4)
-    world.rate("SAMSUNG", "bybit_perp", -101, hours=4)
+    world.rate("SOL", "binance_perp", 0, hours=4)
+    world.rate("SOL", "bybit_perp", -101, hours=4)
     world.spreads |= {"binance_perp": 2.0, "bybit_perp": 3.0}
     (post,) = await world.check()
-    fees = 2 * (base_taker_bps("binance_perp", "equity", 1) + base_taker_bps("bybit_perp", "equity", 1))
+    fees = 2 * (base_taker_bps("binance_perp", "crypto", 1) + base_taker_bps("bybit_perp", "crypto", 1))
     costs = 5 + fees
     assert post.split("\n") == [
-        f"📈 **SAMSUNG funding at {world.hour:%H:%M} UTC: {101 - costs:.1f} bps left after costs**",
-        "Short on [binance](https://www.binance.com/en/futures/SAMSUNGUSDT), "
-        "long on [bybit](https://www.bybit.com/trade/usdt/SAMSUNGUSDT): pays 101.0 bps",
-        f"Costs of {costs:.1f} bps are taken off."]
+        f"📈 **SOL funding at {world.hour:%H:%M} UTC: {101 - costs:.1f} bps left after costs**",
+        "Short on [binance](https://www.binance.com/en/futures/SOLUSDT), "
+        "long on [bybit](https://www.bybit.com/trade/usdt/SOLUSDT): pays 101.0 bps",
+        f"Costs of {costs:.1f} bps are taken off. Close within a couple of minutes: prices soon give it back."]
     assert world.notifier.channels == [Channel.FUNDING]
     ((payments, at),) = world.people
-    assert at == world.hour and payments["SAMSUNG"].left_bps == pytest.approx(101 - costs, abs=0.01)
+    assert at == world.hour and payments["SOL"].left_bps == pytest.approx(101 - costs, abs=0.01)
     assert world.runs[0][:4] == ("alert:funding-payments", "ok", 1, 1)
 
 
@@ -162,63 +172,82 @@ async def test_only_payments_landing_at_the_coming_hour_count() -> None:
 
 async def test_rates_are_read_again_first_and_books_only_where_a_payment_could_be_worth_it() -> None:
     world = World()
-    for asset in ("BTC", "ETH", "SAMSUNG"):
+    for asset in ("BTC", "ETH", "SOL"):
         world.rate(asset, "lighter", 0)
         world.rate(asset, "bybit_perp", -2)
 
-    async def samsung_has_moved() -> None:
+    async def sol_has_moved() -> None:
         world.rates[-1]["rate"] = Decimal("-0.0080")
 
-    (post,) = await world.check(samsung_has_moved)
-    assert post.startswith("📈 **SAMSUNG") and "pays 80.0 bps" in post
-    assert world.reads == [list(execution_listings(world.registry, "SAMSUNG"))]
+    (post,) = await world.check(sol_has_moved)
+    assert post.startswith("📈 **SOL") and "pays 80.0 bps" in post
+    assert world.reads == [list(execution_listings(world.registry, "SOL"))]
 
 
 async def test_an_exchange_that_hangs_does_not_hold_the_alert_up(monkeypatch) -> None:
     monkeypatch.setattr(payments_module, "READ_SECONDS", 0.05)
     world = World()
-    world.rate("SAMSUNG", "lighter", 0)
-    world.rate("SAMSUNG", "bybit_perp", -80)
+    world.rate("SOL", "lighter", 0)
+    world.rate("SOL", "bybit_perp", -80)
     assert len(await asyncio.wait_for(world.check(asyncio.Event().wait), 5)) == 1
 
 
 async def test_costs_are_those_of_the_moment_or_else_of_the_last_capture() -> None:
     world = World()
-    world.rate("SAMSUNG", "lighter", 0)
-    world.rate("SAMSUNG", "bybit_perp", -40)
-    world.captured("SAMSUNG", "lighter", "bybit_perp", minutes_ago=3)
+    world.rate("SOL", "lighter", 0)
+    world.rate("SOL", "bybit_perp", -40)
+    world.captured("SOL", "lighter", "bybit_perp", minutes_ago=3)
     world.spreads["bybit_perp"] = 60.0                  # its book has just emptied
     assert await world.check() == []
     world.reachable = False
     assert len(await world.check()) == 1                # three minutes old is better than silence
     world.stored.clear()
-    world.captured("SAMSUNG", "lighter", "bybit_perp", minutes_ago=12)
+    world.captured("SOL", "lighter", "bybit_perp", minutes_ago=12)
     assert len(await world.check()) == 1                # twelve is not
 
 
 async def test_a_market_that_is_shut_cannot_be_traded_on() -> None:
     world = World()
-    world.rate("SAMSUNG", "lighter", 0)
-    world.rate("SAMSUNG", "bybit_perp", -80)
+    world.rate("SOL", "lighter", 0)
+    world.rate("SOL", "bybit_perp", -80)
     for step in range(7):
-        world.captured("SAMSUNG", "bybit_perp", minutes_ago=5 * step + 2)
-        world.captured("SAMSUNG", "lighter", minutes_ago=5 * step + 2, price=100 + step)
+        world.captured("SOL", "bybit_perp", minutes_ago=5 * step + 2)
+        world.captured("SOL", "lighter", minutes_ago=5 * step + 2, price=100 + step)
     assert await world.check() == []
+
+
+async def test_a_dividend_is_not_a_payment_to_collect() -> None:
+    world = World()
+    # Its own dividend: this payment is the first sign of it.
+    world.rate("SAMSUNG", "binance_perp", 0, hours=4)
+    world.rate("SAMSUNG", "bybit_perp", -101, hours=8)
+    # Longs were paid a dividend's worth two days ago, and it is still to come.
+    world.rate("KORU", "lighter", 0)
+    world.rate("KORU", "bybit_perp", 60)
+    world.paid("KORU", "bybit_perp", 55, hours_ago=50)
+    assert await world.check() == [] and world.people == [({}, world.hour)]
+    assert world.reads == [] and world.runs[0][:4] == ("alert:funding-payments", "ok", 2, 0)
+
+    # Other stocks can be worth it, with a warning.
+    world.rate("NVDA", "lighter", 0)
+    world.rate("NVDA", "bybit_perp", 60)
+    (post,) = await world.check()
+    assert post.startswith("📈 **NVDA") and post.endswith("\nCheck for a dividend first: whoever is short pays it.")
 
 
 async def test_a_payment_that_leaves_too_little_is_for_the_people_who_asked_and_not_discord() -> None:
     world = World()
-    world.rate("SAMSUNG", "lighter", 0)
-    world.rate("SAMSUNG", "bybit_perp", -30)
+    world.rate("SOL", "lighter", 0)
+    world.rate("SOL", "bybit_perp", -30)
     assert await world.check(discord_bps=25) == []
     ((payments, _),) = world.people
-    assert 5 < payments["SAMSUNG"].left_bps < 25
+    assert 5 < payments["SOL"].left_bps < 25
 
 
 async def test_a_check_that_fails_says_so_and_recovers() -> None:
     world = World()
-    world.rate("SAMSUNG", "lighter", 0)
-    world.rate("SAMSUNG", "bybit_perp", -80)
+    world.rate("SOL", "lighter", 0)
+    world.rate("SOL", "bybit_perp", -80)
     working, world.recent_fills = world.recent_fills, None
     assert await world.check() == []
     assert world.notifier.failures == ["alert:funding-payments"] and world.people == [({}, world.hour)]

@@ -188,13 +188,33 @@ something left are read live each minute, and **[check now]** reads any row; a l
 reading is shared for 15 seconds. The server draws every row and `price_gaps.js`
 fetches that markup, so there is one way to draw one.
 
+## Dividends
+
+A perp falls with its stock when a dividend is paid, and the exchanges make up for it
+through funding, charged to whoever is short: some in one go, some over the hours
+before. Until then they price the stock far apart, which looks like a gap and is only
+the dividend about to change hands. On 14 December 2026 EWY was 5% dearer on Binance
+than on Hyperliquid; hours later Binance charged everyone short there 11.6%.
+
+No exchange publishes the dates for programs to read, so `core/dividends.py` goes by
+the funding. Once any exchange has paid a stock's longs 40 bps or more within a day, it
+counts as a likely dividend for three days: **Price gaps** shows no profit on it, and no
+alert about its price or its funding goes out. That can be hours late, so any other
+stock with something left carries a warning.
+
+Over the 30 days to 28 December 2026 this marked EWY, KORU and SAMSUNG, and by mistake
+MSTR and NET for three or four days. On 17 days of last prices from Binance, Bybit and
+Hyperliquid it held back 19 of 30 price gap alerts on those three, among them 11 of the
+16 that would have lost money, and none of 191 on other stocks.
+
 ## Funding payments
 
 Funding goes to whoever holds a position at one moment, on the hour, so a few minutes
 can earn a whole payment. But opening and closing on two exchanges costs far more than
 most payments bring: 25% a year is 0.3 bps an hour, against about 19 bps of costs. So
 an alert never goes by the rate, only by what one payment leaves after costs
-(`core/funding_payments.py`). In the week to 28 December 2026 ten did, on two assets.
+(`core/funding_payments.py`). In the week to 28 December 2026 ten did, on two stocks
+with a dividend coming, which are now left out (see Dividends).
 
 `scheduler/funding_payments.py` looks five minutes before each hour, when a rate has
 all but settled, and first reads every rate again and the books of any asset that could
@@ -203,8 +223,9 @@ account's fees, so if yours are lower, lower `OVERSEER_FUNDING_ALERT_BPS`. Phoen
 funding builds up between payments and QFEX does not say whether its does, so what they
 would pay for a few minutes is not counted on, though what they would charge is.
 
-Prices usually move against whoever collects: by 5.5 bps in the middle case, over 14
-payments of 10 bps or more. The alert cannot know that, so a level needs some room.
+Prices soon give a payment back. KORU's at 16:00 UTC on 28 December collected 118 bps,
+and within four minutes Bybit's price had fallen 112 bps against Hyperliquid's. So
+messages say to close within a couple of minutes, and a level needs some room.
 
 ## Telegram alerts
 
@@ -492,7 +513,8 @@ What Discord posts:
   after the cost of opening and closing on both exchanges. Most days have none.
 * **Price gaps**: a venue trading 25 bps or more (50 for traditional assets) from
   its own usual place among the others for 10 minutes. "Has not moved" means its
-  market may be closed or its feed stale.
+  market may be closed or its feed stale. A stock that looks to be paying a dividend
+  is left out of this and of funding payments.
 * **Wrong prices**: a candle, best bid and ask or mark price over 15% from the middle
   of the same asset's prices that minute, about three minutes after it is stored, and
   an all-clear after ten without one. A mistake of ours or the exchange's, or a ticker

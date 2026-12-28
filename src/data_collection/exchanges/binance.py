@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import ClassVar
@@ -142,14 +143,19 @@ class BinanceFuturesScraper(BinanceSpotScraper):
             and super()._is_listed_market(info)
         )
 
-    _funding_intervals: dict[str, int] | None = None 
+    # Read again for each round of snapshots: Binance moves a market that runs hot
+    # to hourly payments within the day, and back.
+    _INTERVALS_TTL: ClassVar[float] = 240.0
+    _funding_intervals: dict[str, int] | None = None
+    _intervals_at: float = 0.0
 
     async def _funding_interval(self, native: str) -> int:
-        if self._funding_intervals is None:
+        if self._funding_intervals is None or time.monotonic() - self._intervals_at > self._INTERVALS_TTL:
             info = await self.http.get_json(f"{self.base_url}/fapi/v1/fundingInfo")
             self._funding_intervals = {
                 i["symbol"]: int(i["fundingIntervalHours"]) for i in info
             }
+            self._intervals_at = time.monotonic()
         return self._funding_intervals.get(native, 8)
 
     async def fetch_funding(
@@ -164,12 +170,8 @@ class BinanceFuturesScraper(BinanceSpotScraper):
                 "limit": "1000",
             },
         )
-        hours = await self._funding_interval(native)
-        canonical = self.to_symbol(native)
-        return [
-            self._funding(canonical, self._from_ms(r["fundingTime"]), r["fundingRate"], hours)
-            for r in rows
-        ]
+        return self._payments(self.to_symbol(native), [(self._from_ms(r["fundingTime"]), r["fundingRate"]) for r in rows],
+                              await self._funding_interval(native))
 
     async def fetch_liquidity(
         self, symbols: Sequence[str]

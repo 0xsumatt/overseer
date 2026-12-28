@@ -12,6 +12,7 @@ from typing import Any
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 
+from core import dividends
 from core.asset_summary import (
     QUOTE_SIZE, Quote, RoundTrip, funding_paid, newest_capture, quotes, round_trip,
 )
@@ -59,6 +60,18 @@ def funding_now() -> dict[tuple[str, str], dict[str, Any]]:
             "volume_24h": None if row["volume_24h"] is None else float(row["volume_24h"]),
         } for row in _store().funding_table()}
     return _memo("funding", read)
+
+
+def likely_dividends() -> dict[str, float]:
+    """Asset -> what its longs were paid within a day, for the stocks that look to be
+    paying a dividend (core/dividends.py)."""
+    def read() -> dict[str, float]:
+        registry = current_app.extensions["symbols"]
+        payments = _store().funding_series_multi(
+            dividends.stock_symbols(registry, history_assets(registry)),
+            int(dividends.PAYMENTS_FOR.total_seconds() // 3600))
+        return dividends.likely_dividends(registry, payments, datetime.now(UTC))
+    return _memo("dividends", read)
 
 
 def asset_markets(registry, asset: str, costs: Iterable[Mapping[str, Any]]) -> list[Market]:

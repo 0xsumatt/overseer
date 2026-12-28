@@ -407,6 +407,13 @@ class Storage:
             since,
         )
 
+    async def settled_funding(self, symbols: Sequence[str], since: datetime) -> list[asyncpg.Record]:
+        """Every settled payment of the given native symbols since `since`."""
+        return await self.pool.fetch(
+            "SELECT exchange, symbol, ts, rate FROM funding_rates WHERE symbol = ANY($1::text[]) AND ts >= $2",
+            list(symbols), since,
+        )
+
     async def latest_current_funding_rows(self, since: datetime) -> list[asyncpg.Record]:
         """Newest venue-published funding rate per market since `since`, with
         its open interest in USD, for live alerts."""

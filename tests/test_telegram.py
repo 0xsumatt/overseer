@@ -96,6 +96,8 @@ async def store(database):
         CREATE TABLE liquidity (
             exchange text, symbol text, ts timestamptz, open_interest numeric, mark_price numeric,
             current_funding_rate numeric, funding_interval_hours int, next_funding_at timestamptz);
+        CREATE TABLE funding_rates (
+            exchange text, symbol text, ts timestamptz, rate numeric, interval_hours int);
         """)
     for migration in ("024_usual_costs", "026_usual_gaps", "027_telegram_alerts"):
         await database.execute(Path(f"migrations/{migration}.sql").read_text())
@@ -243,7 +245,9 @@ async def test_the_bot_carries_on_after_an_outage_and_after_an_update_it_cannot_
 # -- telling people ----------------------------------------------------------------------
 
 class Market:
-    """BTC on three venues that usually agree, as the captures store them."""
+    """An asset on three venues that usually agree, as the captures store them."""
+
+    asset = "BTC"
 
     def __init__(self, database) -> None:
         self.database = database
@@ -255,7 +259,7 @@ class Market:
         with the others'."""
         await self.database.executemany(
             "INSERT INTO usual_costs (asset, venue, notional_usd, updated_at, captures, filled, gap_bps) "
-            "VALUES ('BTC', $1, 10000, now(), 288, 288, 0)", [("lighter",), ("rise",), ("bullet",)])
+            "VALUES ($1, $2, 10000, now(), 288, 288, 0)", [(self.asset, venue) for venue in ("lighter", "rise", "bullet")])
         for step in range(7):
             await self._store(self.now - timedelta(minutes=5 * (7 - step)), 50_000 + step * 20, stuck_bps)
 
@@ -263,8 +267,8 @@ class Market:
         bullet = price if bullet_bps is None else 50_000 * (1 + bullet_bps / 10_000)
         await self.database.executemany(
             "INSERT INTO execution_samples (ts, asset, side, notional_usd, venue, status, average_price_usd) "
-            "VALUES ($1, 'BTC', $2, 10000, $3, 'ok', $4)",
-            [(at, side, venue, mid + (1 if side == "buy" else -1))
+            "VALUES ($1, $2, $3, 10000, $4, 'ok', $5)",
+            [(at, self.asset, side, venue, mid + (1 if side == "buy" else -1))
              for venue, mid in (("lighter", price), ("rise", price), ("bullet", bullet)) for side in ("buy", "sell")])
 
     async def capture(self, bullet_bps: float) -> None:
@@ -330,6 +334,25 @@ async def test_a_price_that_has_stopped_moving_is_not_a_gap(market, start, teleg
     assert telegram.sent_to(ANNA) == []
 
 
+async def test_a_stocks_gap_carries_a_warning_and_a_likely_dividend_is_left_out(
+        market, start, telegram, store, database) -> None:
+    market.asset = "NVDA"
+    await market.start()
+    await store.save_chat_alert(ANNA, "gap", "", 5, MAX_ALERTS)
+    await market.capture(200)
+    await start().prices_read("NVDA")
+    (alert,) = telegram.sent_to(ANNA)
+    assert alert["text"].split("\n")[-2] == "Check for a dividend first: whoever is short pays it."
+
+    # Twice as much would be news again, were Extended not paying longs so much.
+    await database.executemany(
+        "INSERT INTO funding_rates (exchange, symbol, ts, rate, interval_hours) VALUES ('extended', 'NVDA_24_5-USD', $1, $2, 1)",
+        [(market.now - timedelta(hours=hour), -0.0009) for hour in range(5)])
+    await market.capture(500)
+    await start().prices_read("NVDA")
+    assert len(telegram.sent_to(ANNA)) == 1
+
+
 async def test_an_assets_own_alert_is_used_instead_of_the_one_for_every_asset(market, start, telegram, store) -> None:
     await market.start()
     for chat_id, asset, level in ((ANNA, "", 5), (ANNA, "BTC", 40), (BEN, "", 5), (CAT, "ETH", 5)):
@@ -368,15 +391,19 @@ async def test_funding_payments_go_to_whoever_asked_for_that_much_best_first(mar
     samsung, koru = Payment("binance_perp", "bybit_perp", 101.0, 20.8), Payment("hyperliquid_xyz", "bybit_perp", 48.9, 28.1)
     await start().payments_found({"KORU": koru, "SAMSUNG": samsung, "BTC": Payment("lighter", "bullet", 5.5, 1.7)}, at)
     (everything,), (both,) = telegram.sent_to(ANNA), telegram.sent_to(BEN)
+    advice = "Close within a couple of minutes: prices soon give it back."
+    warning = "Check for a dividend first: whoever is short pays it."
     assert everything["text"].split("\n") == [
         "<b>SAMSUNG funding at 08:00 UTC: 80.2 bps left after costs</b>",
         "Short on Binance, long on Bybit: pays 101.0 bps",
-        "Costs of 20.8 bps are taken off.",
+        f"Costs of 20.8 bps are taken off. {advice}",
+        warning,
         f'<a href="{SITE_URL}/perps/samsung">See both exchanges</a>',
         "",
         "<b>KORU funding at 08:00 UTC: 20.8 bps left after costs</b>",
         "Short on hip3:tradexyz, long on Bybit: pays 48.9 bps",
-        "Costs of 28.1 bps are taken off.",
+        f"Costs of 28.1 bps are taken off. {advice}",
+        warning,
         f'<a href="{SITE_URL}/perps/koru">See both exchanges</a>']
     assert re.findall(r"<b>(\w+) funding", both["text"]) == ["SAMSUNG", "KORU"]
     assert telegram.sent_to(CAT) == []

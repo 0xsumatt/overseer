@@ -1,7 +1,7 @@
 {#- One asset's row on the price gaps page. The page renders every row with it,
     and price_gaps.js swaps in the ones it fetches. -#}
-{%- set worth = row.pair.left_bps > 0 -%}
-<tr data-asset="{{ row.asset | lower }}" data-at="{{ (row.at.timestamp() * 1000) | int }}" data-left="{{ '%.3f' | format(row.pair.left_bps) }}">
+{%- set worth = row.left_bps > 0 -%}
+<tr data-asset="{{ row.asset | lower }}" data-at="{{ (row.at.timestamp() * 1000) | int }}" data-left="{{ '%.3f' | format(row.left_bps) }}">
   <th scope="row" class="sticky-col whitespace-nowrap font-mono">
     <a href="{{ url_for('assets.asset', slug=row.asset | lower) }}" class="block">
       <span class="asset-link font-medium text-body">{{ row.asset }}</span>
@@ -9,14 +9,20 @@
     </a>
   </th>
   <td class="num"{% if worth %} data-best="true"{% endif %}>
+    {% if row.paid_longs_bps %}
+    <span class="text-warn">likely dividend</span>
+    <span class="mt-0.5 hidden text-label text-faint sm:block">longs were paid {{ row.paid_longs_bps | bps(0) }} in a day</span>
+    {% else %}
     <span class="{{ 'text-body' if worth else 'text-dim' }}">{{ row.pair.left_bps | bps(1, true) }}</span>
     <span class="mt-0.5 hidden text-label text-faint sm:block">{{ row.pair.unusual_bps | number(1) }} less {{ row.pair.cost_bps | number(1) }} costs</span>
     {% if worth and row.funding_bps_a_day is not none %}<span class="mt-0.5 hidden text-label text-faint sm:block">funding {{ row.funding_bps_a_day | number(1, true) }} a day</span>{% endif %}
+    {% if worth and row.stock %}<span class="mt-0.5 block text-label text-warn">before any dividend</span>{% endif %}
+    {% endif %}
   </td>
   <td class="font-mono">
     {% for leg in row.legs %}
     <div class="gap-leg">
-      <span class="text-label text-faint">{{ 'buy' if loop.first else 'sell' }}</span>
+      <span class="text-label text-faint">{{ ('low' if row.paid_longs_bps else 'buy') if loop.first else ('high' if row.paid_longs_bps else 'sell') }}</span>
       <span class="venue-heading"><span class="status-dot" data-venue="{{ leg.market.key }}" aria-hidden="true"></span>
         {%- if leg.market.url %}<a href="{{ leg.market.url }}" target="_blank" rel="noopener" class="asset-link venue-name">{{ leg.market.label }}</a>{% else %}<span class="venue-name">{{ leg.market.label }}</span>{% endif %}</span>
       <span class="num text-label text-dim">{{ leg.price | usd_price }}</span>

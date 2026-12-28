@@ -27,6 +27,7 @@ from typing import Any
 
 from core.symbols import SymbolRegistry
 from core.trade_links import trade_url
+from scheduler.dividends import likely_dividends
 from scheduler.jobs import _fmt_px
 from scheduler.notify import Channel, DiscordNotifier
 from storage.writers import Storage
@@ -92,7 +93,7 @@ def _quote(row: Any) -> Quote | None:
 
 class PriceGapMonitor:
     def __init__(self, registry: SymbolRegistry) -> None:
-        self._registry = registry
+        self.registry = registry
         self._offsets: dict[Key, deque[tuple[datetime, float]]] = defaultdict(deque)
         self._last: dict[Key, Quote] = {}
         self._unchanged_since: dict[Key, datetime] = {}
@@ -123,7 +124,7 @@ class PriceGapMonitor:
     def _observe(self, quotes: Iterable[Quote], now: datetime, *, alert: bool) -> list[Gap]:
         by_asset: dict[str, list[Quote]] = defaultdict(list)
         for quote in quotes:
-            asset = self._registry.asset_for(quote.symbol)
+            asset = self.registry.asset_for(quote.symbol)
             if asset is not None:
                 by_asset[asset].append(quote)
         gaps: list[Gap] = []
@@ -131,7 +132,7 @@ class PriceGapMonitor:
             if len(venues) < MIN_VENUES:
                 continue
             median = statistics.median(quote.mid for quote in venues)
-            family = self._registry.metadata(asset).family
+            family = self.registry.metadata(asset).family
             floor = THRESHOLD_BPS.get(family, THRESHOLD_BPS["crypto"])
             for quote in venues:
                 gap = self._judge(asset, quote, median, len(venues), floor, now, alert)
@@ -187,7 +188,7 @@ class PriceGapMonitor:
 
     def message(self, gap: Gap) -> str:
         quote = gap.quote
-        label = self._registry.venue_identity(quote.exchange, quote.symbol).label
+        label = self.registry.venue_identity(quote.exchange, quote.symbol).label
         url = trade_url(quote.exchange, quote.symbol)
         venue = f"[{label}]({url})" if url else f"**{label}**"
         if not gap.opened:
@@ -217,5 +218,9 @@ async def check_price_gaps(
         quote = _quote(row)
         if quote is not None:
             latest[(quote.exchange, quote.symbol)] = quote
-    for gap in monitor.observe(latest.values(), now):
-        await notifier.digest(monitor.message(gap), Channel.FUNDING)
+    gaps = monitor.observe(latest.values(), now)
+    # A stock about to pay a dividend is far apart between venues with nothing to be had.
+    paying = await likely_dividends(storage, monitor.registry, {gap.asset for gap in gaps}, now)
+    for gap in gaps:
+        if gap.asset not in paying:
+            await notifier.digest(monitor.message(gap), Channel.FUNDING)

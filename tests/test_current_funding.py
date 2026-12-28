@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -320,6 +320,54 @@ async def test_bullet_funding_defaults_to_hourly_when_info_is_empty() -> None:
     # Settled history is quoted per 8 hours too.
     assert row.rate == Decimal("0.000006")
     assert row.interval_hours == 1
+
+
+async def test_each_settled_payment_covers_the_hours_since_the_one_before() -> None:
+    # KORU on Binance, 26 December 2026: every eight hours, then hourly while it
+    # ran hot, and here back to four and eight. The hourly schedule of the moment
+    # must not be read into the payments before it.
+    hours_ago = [48, 40, 39, 38, 34, 26, 23]
+    paid = [datetime(2026, 12, 28, tzinfo=timezone.utc) - timedelta(hours=ago) for ago in hours_ago]
+    covered = [8, 8, 1, 1, 4, 8, 1]     # the first as the second; three hours is no schedule, so today's
+    since = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    binance = await BinanceFuturesScraper(FakeHTTP({
+        "/fundingRate": [{"symbol": "KORUUSDT", "fundingTime": int(at.timestamp() * 1000) + 1, "fundingRate": "-0.002"} for at in paid],
+        "/fundingInfo": [{"symbol": "KORUUSDT", "fundingIntervalHours": 1}],
+    })).fetch_funding("KORU/USDT", since)
+    assert [row.interval_hours for row in binance] == covered
+
+    # Bybit answers newest first.
+    bybit = await BybitPerpScraper(FakeHTTP({
+        "/v5/market/funding/history": {"retCode": 0, "result": {"list": [
+            {"symbol": "KORUUSDT", "fundingRateTimestamp": str(int(at.timestamp() * 1000)), "fundingRate": "-0.002"} for at in reversed(paid)]}},
+        "/v5/market/instruments-info": {"retCode": 0, "result": {"list": [{"fundingInterval": 60}]}},
+    })).fetch_funding("KORU/USDT", since)
+    assert [(row.ts, row.interval_hours) for row in bybit] == list(zip(paid, covered))
+
+    # Bullet charges an hour's worth each time, even after an hour went missing.
+    bullet = await BulletScraper(FakeHTTP({
+        "/fundingRate": [{"symbol": "BTC-USD", "fundingTime": int(at.timestamp() * 1_000_000), "fundingRate": "0.000048"} for at in paid],
+        "/fundingInfo": [],
+    })).fetch_funding("BTC-USD", since)
+    assert {(row.rate, row.interval_hours) for row in bullet} == {(Decimal("0.000006"), 1)}
+
+
+async def test_a_market_moved_to_hourly_funding_is_noticed_by_the_next_round(monkeypatch) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr("data_collection.exchanges.binance.time.monotonic", lambda: clock[0])
+    schedule = [{"symbol": "KORUUSDT", "fundingIntervalHours": 8}]
+    http = FakeHTTP({
+        "/openInterest": {"openInterest": "10"}, "/ticker/24hr": {"quoteVolume": "1000"},
+        "/premiumIndex": {"markPrice": "6.1", "indexPrice": "6.1", "lastFundingRate": "-0.002", "nextFundingTime": 1_700_000_000_000},
+        "/fundingInfo": schedule,
+    })
+    scraper = BinanceFuturesScraper(http)
+    assert [row.funding_interval_hours for row in await scraper.fetch_liquidity(["KORU/USDT", "BTC/USDT"])] == [8, 8]
+    schedule[0]["fundingIntervalHours"] = 1
+    clock[0] += 300
+    assert [row.funding_interval_hours for row in await scraper.fetch_liquidity(["KORU/USDT", "BTC/USDT"])] == [1, 8]
+    assert sum("/fundingInfo" in str(call) for call in http.calls) == 2     # once a round, not once a market
 
 
 async def test_bulk_best_bid_and_ask_come_from_a_one_level_book() -> None:
