@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,8 @@ from psycopg.conninfo import make_conninfo
 
 from core.asset_summary import funding_paid, quotes, round_trip
 from core.execution_history import history_assets
+from fakes import FakeNotifier
+from scheduler.jobs import run_usual_costs
 from storage.queries import ReadStorage
 from web import formats
 
@@ -121,13 +124,14 @@ async def store(database):
             exchange text, symbol text, ts timestamptz, side text, price numeric, amount numeric);
         """
     )
+    await database.execute(Path("migrations/024_usual_costs.sql").read_text())
     schema = await database.fetchval("SELECT current_schema")
     store = ReadStorage(make_conninfo(os.environ["TEST_DATABASE_URL"], options=f"-csearch_path={schema}"), max_size=1)
     yield store
     store._pool.close()
 
 
-async def test_costs_and_prices_are_read_from_whole_captures_on_postgres(database, store) -> None:
+async def test_costs_and_prices_are_read_from_whole_captures_on_postgres(database, storage, store) -> None:
     at = [NOW - timedelta(minutes=minutes) for minutes in (15, 10, 5)]
     rows = []
     for ts, bought, sold in zip(at, (100.03, 100.05, 100.4), (99.97, 99.95, 99.6)):
@@ -149,17 +153,16 @@ async def test_costs_and_prices_are_read_from_whole_captures_on_postgres(databas
         "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", rows)
 
     since = NOW - timedelta(days=1)
-    medians = {(row["asset"], row["venue"], row["notional_usd"]): row
-               for row in store.round_trip_medians(["BTC", "NVDA"], [10_000, 100_000], since)}
-    assert {row["notional_usd"] for row in store.round_trip_medians(["BTC"], [10_000], since)} == {10_000}
+    assert (await storage.refresh_usual_costs("BTC", since), await storage.refresh_usual_costs("NVDA", since)) == (4, 1)
+    costs = {(row["asset"], row["venue"], row["notional_usd"]): row for row in store.usual_costs(["BTC", "NVDA"])}
+    assert len(costs) == 5
     # 6, 10 and 80 bps: the middle one, not an average the last would drag up.
-    lighter = medians["BTC", "lighter", 10_000]
+    lighter = costs["BTC", "lighter", 10_000]
     assert (lighter["captures"], lighter["filled"], lighter["spread_bps"]) == (3, 3, pytest.approx(10.0))
-    broken = medians["BTC", "rise", 100_000]
+    broken = costs["BTC", "rise", 100_000]
     assert (broken["captures"], broken["filled"], broken["spread_bps"], broken["problem"]) == (
         1, 0, None, "insufficient_depth")
-    assert medians["NVDA", "hyperliquid_xyz", 10_000]["fee_factor"] == pytest.approx(0.1)
-    assert {asset for asset, _, _ in medians} == {"BTC", "NVDA"}
+    assert costs["NVDA", "hyperliquid_xyz", 10_000]["fee_factor"] == pytest.approx(0.1)
 
     newest = store.latest_fills(["BTC"], 10_000, since)
     assert {row["ts"] for row in newest} == {at[2]}
@@ -171,6 +174,50 @@ async def test_costs_and_prices_are_read_from_whole_captures_on_postgres(databas
     assert gaps == {"lighter": pytest.approx(-4.9975, abs=1e-3), "rise": pytest.approx(4.9975, abs=1e-3)}
     # Alone on its market, an exchange has nothing to be away from.
     assert store.usual_price_gaps("NVDA", 10_000, since) == []
+
+
+async def test_usual_costs_follow_the_last_day_and_are_never_shown_from_another_on_postgres(
+        database, storage, store) -> None:
+    capture = ("INSERT INTO execution_samples (ts, asset, side, notional_usd, venue, status, average_price_usd) "
+               "VALUES ($1, 'BTC', 'buy', 10000, 'lighter', 'ok', $2), ($1, 'BTC', 'sell', 10000, 'lighter', 'ok', $3)")
+
+    async def usual_spread(now: datetime) -> list[float]:
+        await storage.refresh_usual_costs("BTC", now - timedelta(days=1))
+        return [round(row["spread_bps"], 2) for row in store.usual_costs(["BTC"])]
+
+    await database.execute(capture, NOW, 100.05, 99.95)
+    assert await usual_spread(NOW) == [10.0]
+    await database.execute(capture, NOW + timedelta(hours=20), 100.2, 99.8)
+    assert await usual_spread(NOW + timedelta(hours=20)) == [25.0]      # between the two
+    assert await usual_spread(NOW + timedelta(hours=30)) == [40.0]      # the first has left the day
+    # With no captures for a day there is nothing to rewrite, and the last
+    # figures must not go on passing for today's.
+    assert await storage.refresh_usual_costs("BTC", NOW + timedelta(days=3)) == 0
+    await database.execute("UPDATE usual_costs SET updated_at = now() - interval '25 hours'")
+    assert store.usual_costs(["BTC"]) == []
+
+
+async def test_a_failed_hourly_refresh_is_reported_and_so_is_the_next_good_one() -> None:
+    class Database:
+        down = True
+        runs: list[tuple] = []
+
+        async def refresh_usual_costs(self, asset: str, since: datetime) -> int:
+            if self.down and asset == "ETH":
+                raise ConnectionError("database restarting")
+            return 30
+
+        def record_job_run(self, *run) -> None:
+            self.runs.append(run[:3])
+
+    database, notifier, state = Database(), FakeNotifier(), {}
+    await run_usual_costs(database, notifier, state, ["BTC", "ETH", "SOL"])
+    database.down = False
+    await run_usual_costs(database, notifier, state, ["BTC", "ETH", "SOL"])
+
+    job = "usual_costs:hourly"
+    assert database.runs == [(job, "fail", 30), (job, "ok", 90)]
+    assert (notifier.failures, notifier.messages) == ([job], [f"recovered {job}"])
 
 
 async def test_usual_depth_counts_both_sides_near_the_price_in_dollars_on_postgres(database, store) -> None:
@@ -256,7 +303,7 @@ def test_asset_pages_offer_sign_up_links_only_outside_the_uk(client, country, sh
 
 def test_an_asset_nobody_has_captured_yet_still_has_a_page(client, monkeypatch) -> None:
     store = client.application.extensions["read_storage"]
-    for read in ("round_trip_medians", "latest_fills", "usual_price_gaps", "usual_depth", "funding_table",
+    for read in ("usual_costs", "latest_fills", "usual_price_gaps", "usual_depth", "funding_table",
                  "settled_funding_rates", "liquidation_totals"):
         monkeypatch.setattr(store, read, lambda *args: [])
     page, index = client.get("/perps/btc"), client.get("/perps")
@@ -264,26 +311,6 @@ def test_an_asset_nobody_has_captured_yet_still_has_a_page(client, monkeypatch) 
     text = _text(page.get_data(as_text=True))
     assert "no price in the past 15 minutes" in text and "unavailable" in text
     assert "None on" in text                    # exchanges that publish liquidations, none seen
-
-
-def test_the_index_refreshes_prices_far_more_often_than_a_days_medians(client, monkeypatch) -> None:
-    # Every asset's medians are the one slow read on the site; a visit after
-    # the prices expire must not pay for them again.
-    store = client.application.extensions["read_storage"]
-    reads = []
-    for name in ("round_trip_medians", "latest_fills"):
-        def counted(*args, name=name, real=getattr(store, name)):
-            reads.append(name)
-            return real(*args)
-        monkeypatch.setattr(store, name, counted)
-    clock = [1_000.0]
-    monkeypatch.setattr("web.cache.monotonic", lambda: clock[0])
-
-    for minutes in (0, 4, 6, 12, 31):
-        clock[0] = 1_000.0 + minutes * 60
-        assert client.get("/perps").status_code == 200
-
-    assert (reads.count("latest_fills"), reads.count("round_trip_medians")) == (4, 2)
 
 
 def test_each_asset_has_one_address_and_the_prompt_reaches_it(client) -> None:
@@ -303,11 +330,11 @@ def test_search_engines_are_given_every_public_page_and_kept_off_the_data(client
     listed = re.findall(r"<loc>http://localhost([^<]+)</loc>", client.get("/sitemap.xml").get_data(as_text=True))
     registry = client.application.extensions["symbols"]
     assert {f"/perps/{asset.lower()}" for asset in history_assets(registry)} <= set(listed)
-    # Every page the site shows to anyone is listed, and each says it is the
-    # address to index, whatever a link to it carries.
+    # Every page a signed-out visitor can open is listed, and each says it is
+    # the address to index, whatever a link to it carries.
     public = {rule.rule for rule in client.application.url_map.iter_rules()
-              if rule.endpoint.split(".")[0] in ("pages", "assets") and not rule.arguments
-              and rule.endpoint not in ("pages.login", "pages.logout", "pages.health")}
+              if rule.endpoint.split(".")[0] in ("pages", "assets") and rule.endpoint != "pages.login"
+              and not rule.arguments and client.get(rule.rule).status_code == 200}
     assert public <= set(listed)
     titles = set()
     for path in [*public, "/perps/btc", "/perps/xau", "/perps/nvda"]:

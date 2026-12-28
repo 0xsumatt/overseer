@@ -109,7 +109,7 @@ uv run gunicorn --config deploy/gunicorn.conf.py "web:create_app()"  # prod smok
 
 # Optional dashboard login (not needed for Positions or public analytics):
 uv run flask --app web:create_app create-user you@example.com
-# Add --internal only if the account also needs /health access.
+# Add --internal only if the account also needs /health and /visits.
 ```
 
 ## Execution estimator
@@ -158,9 +158,12 @@ funding out. It adds about 505,000 rows a day, compressed after two days.
 and close over the past 24 hours, how far each price sits from the middle one now
 and usually, depth near the price, funding now and paid so far, open interest,
 volume and liquidations. The server writes the figures into the page, so search
-engines see them, and reads them at most every five minutes, or every half hour for
-the index's 24-hour costs, its one slow query (`web/views/assets.py`). An asset
-added to `symbols.toml` gets its page by itself.
+engines see them, and reads them at most every five minutes (`ASSET_TTL_SECONDS`,
+`web/views/assets.py`). An asset added to `symbols.toml` gets its page by itself.
+
+A day of captures is half a million rows, too slow to read while a visitor waits. So
+the scheduler works the usual costs out once an hour (`usual_costs:hourly`) and
+keeps only the latest in `usual_costs`; the captures themselves are all kept.
 
 `/sitemap.xml` lists every public page for search engines and `/robots.txt` points
 to it. A new page needs adding to `PUBLIC_PAGES` in `web/views/crawlers.py`; asset
@@ -441,3 +444,19 @@ Where to look:
   seconds behind.
 * `docker compose logs scheduler`, or `journalctl -u overseer-scheduler`, has
   failures and skipped runs. Successful runs are not logged.
+
+## Visitor counts
+
+`/visits`, for accounts made with `--internal`, shows how often each page is opened
+and which sites people come from. `web/visits.py` adds one to a daily tally
+(`page_views`) per page and source, and that is all it keeps: no cookie, script,
+address, browser, country or time of day. So it counts visits, not people: someone
+who comes twice counts twice.
+
+It counts a request only when the browser marks it as someone opening a page (the
+`Sec-Fetch` headers), which leaves out scripts, frames, link previews and reloads,
+and it skips crawlers and anyone signed in. Browsers from before about 2023 do not
+send those headers, so they are missed.
+
+The app's request log leaves out visitors' addresses. Nginx's own logs still have
+them. The Privacy section of `/about` promises all of this: change them together.

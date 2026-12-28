@@ -13,13 +13,15 @@ PUBLIC_PAGES = (
     "pages.dashboard", "assets.index", "pages.funding", "pages.execution", "pages.depth", "pages.margin",
     "pages.basis", "pages.flow", "pages.large_trades", "pages.wallets", "pages.positions", "pages.about",
 )
+# What web/visits.py tallies.
+COUNTED_PAGES = frozenset({*PUBLIC_PAGES, "assets.asset"})
 
 
 @bp.get("/robots.txt")
 def robots():
     # /api/ stays open to crawlers: the live tools are blank to one that may
     # not load their data. Its answers are marked noindex instead (web app).
-    rules = ["User-agent: *", "Disallow: /login", "Disallow: /logout", "Disallow: /health", "",
+    rules = ["User-agent: *", "Disallow: /login", "Disallow: /logout", "Disallow: /health", "Disallow: /visits", "",
              f"Sitemap: {url_for('crawlers.sitemap', _external=True)}", ""]
     return Response("\n".join(rules), mimetype="text/plain")
 

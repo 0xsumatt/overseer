@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}visits · overseer{% endblock %}
+
+{% set source_names = {'direct': 'Typed, bookmarked or from an app', 'unnamed': 'A site that hides its name',
+                       'other': 'More than could be listed', 't.co': 'X (t.co)'} %}
+
+{% macro day_name(day) -%}
+{{ day.strftime('%a') }} {{ day.day }} {{ day.strftime('%b') }}
+{%- endmacro %}
+
+{% block content %}
+{{ ui.page_header('Visits', 'How often each page is opened and where people come from, with nothing kept about who they are.') }}
+
+<section class="mb-6" aria-labelledby="visits-totals-title">
+  <h2 id="visits-totals-title" class="section-label">Visits
+    <span class="section-count">Counting since {{ day_name(since) }}, days in UTC</span></h2>
+  <div class="kpi-grid kpi-grid-3">
+    {% for label, total in (('Today', totals.today), ('Past 7 days', totals.week), ('Past 30 days', totals.month)) %}
+    <article class="kpi">
+      <h3 class="kpi-label">{{ label }}</h3>
+      <p class="kpi-value">{{ '{:,}'.format(total.visits) }}</p>
+      <p class="kpi-meta">{{ '{:,}'.format(total.opened) }} pages opened</p>
+    </article>
+    {% endfor %}
+  </div>
+  <p class="caption mt-2">A visit is someone arriving: from another site, a typed address, a bookmark or an app. Someone who comes twice counts twice, because nothing is kept to tell. Crawlers, link previews, reloads and anyone signed in are left out.</p>
+</section>
+
+<div class="grid gap-x-6 lg:grid-cols-2">
+  <section class="mb-6 min-w-0" aria-labelledby="visits-pages-title">
+    <h2 id="visits-pages-title" class="section-label">Pages <span class="section-count">Times opened</span></h2>
+    <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="visits-pages-title" tabindex="0">
+      <table class="data-table">
+        <thead><tr>
+          <th scope="col">Page</th><th scope="col" class="num">7 days</th>
+          <th scope="col" class="num">30 days</th><th scope="col" class="num">Arrived here</th>
+        </tr></thead>
+        <tbody class="font-mono">
+          {% for row in pages %}
+          <tr>
+            <th scope="row"><a href="{{ row.page }}" class="asset-link text-body">{{ row.page }}</a></th>
+            <td class="num">{{ '{:,}'.format(row.week) }}</td>
+            <td class="num">{{ '{:,}'.format(row.month) }}</td>
+            <td class="num text-dim">{{ '{:,}'.format(row.visits) }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4" class="empty-cell">No page has been opened since counting began.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="min-w-0">
+    <section class="mb-6" aria-labelledby="visits-sources-title">
+      <h2 id="visits-sources-title" class="section-label">Where people come from <span class="section-count">Visits</span></h2>
+      <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="visits-sources-title" tabindex="0">
+        <table class="data-table">
+          <thead><tr>
+            <th scope="col">Site</th><th scope="col" class="num">7 days</th><th scope="col" class="num">30 days</th>
+          </tr></thead>
+          <tbody class="font-mono">
+            {# Never links: a referrer is whatever the request claims. #}
+            {% for row in sources[:30] %}
+            <tr>
+              <th scope="row" class="break-all text-body">{{ source_names.get(row.source, row.source) }}</th>
+              <td class="num">{{ '{:,}'.format(row.week) }}</td>
+              <td class="num">{{ '{:,}'.format(row.month) }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="3" class="empty-cell">No visits yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="mb-6" aria-labelledby="visits-days-title">
+      <h2 id="visits-days-title" class="section-label">Days</h2>
+      <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="visits-days-title" tabindex="0">
+        <table class="data-table">
+          <thead><tr>
+            <th scope="col">Day</th><th scope="col" class="num">Visits</th><th scope="col" class="num">Pages opened</th>
+          </tr></thead>
+          <tbody class="font-mono">
+            {% for row in days %}
+            <tr>
+              <th scope="row" class="whitespace-nowrap text-body">{{ day_name(row.day) }}</th>
+              <td class="num">{{ '{:,}'.format(row.visits) }}</td>
+              <td class="num text-dim">{{ '{:,}'.format(row.opened) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}

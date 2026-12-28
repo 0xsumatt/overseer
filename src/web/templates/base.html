@@ -39,6 +39,8 @@
                   ('pages.wallets','Tracked wallets'), ('pages.positions','Positions'),
                   ('pages.execution','Execution estimates'), ('pages.margin','Margin calculator'),
                   ('pages.depth','Depth heatmap')] %}
+  {# Shown only to signed-in accounts that may see them. #}
+  {% set own_pages = [('pages.health','health'), ('pages.visits','visits')] %}
   {% set tools_active = request.endpoint in tools | map('first') | list %}
   {# What each page's go-to command takes after its name (command.js); the
      page applies them through Overseer.commandArgs(). #}
@@ -86,9 +88,11 @@
           {{ tools_links('desktop-tools-links', true) }}
         </div>
         {% if current_user.is_authenticated and current_user.can_view_internal %}
-        <a href="{{ url_for('pages.health') }}" data-command="health"
-           {% if request.endpoint == 'pages.health' %}aria-current="page"{% endif %}
-           class="nav-link">health</a>
+        {% for endpoint, label in own_pages %}
+        <a href="{{ url_for(endpoint) }}" data-command="{{ label }}"
+           {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
+           class="nav-link">{{ label }}</a>
+        {% endfor %}
         {% endif %}
       </div>
 
@@ -124,9 +128,11 @@
           {{ tools_links('mobile-tools-links') }}
         </div>
         {% if current_user.is_authenticated and current_user.can_view_internal %}
-        <a href="{{ url_for('pages.health') }}"
-           {% if request.endpoint == 'pages.health' %}aria-current="page"{% endif %}
-           class="menu-item uppercase tracking-label">health</a>
+        {% for endpoint, label in own_pages %}
+        <a href="{{ url_for(endpoint) }}"
+           {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
+           class="menu-item uppercase tracking-label">{{ label }}</a>
+        {% endfor %}
         {% endif %}
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line-soft px-3 pt-3">

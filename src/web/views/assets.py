@@ -25,9 +25,6 @@ bp = Blueprint("assets", __name__)
 
 # Captures come every five minutes, so nothing here changes faster.
 ASSET_TTL_SECONDS = 300
-# A day's medians for every asset read a third of a million rows and hardly
-# move, so the index keeps them longer than its prices and funding.
-INDEX_MEDIANS_TTL_SECONDS = 1800
 
 SIZES = tuple(int(size) for size in HISTORY_NOTIONALS)
 INDEX_SIZES = SIZES[:2]
@@ -47,8 +44,8 @@ def asset_slugs(registry) -> dict[str, str]:
     return {asset.lower(): asset for asset in history_assets(registry)}
 
 
-def _memo(key: Hashable, compute: Callable[[], Any], ttl_seconds: float | None = None) -> Any:
-    return current_app.extensions["asset_pages"].get(key, compute, ttl_seconds)
+def _memo(key: Hashable, compute: Callable[[], Any]) -> Any:
+    return current_app.extensions["asset_pages"].get(key, compute)
 
 
 def _funding_now() -> dict[tuple[str, str], dict[str, Any]]:
@@ -62,13 +59,13 @@ def _funding_now() -> dict[tuple[str, str], dict[str, Any]]:
     return _memo("funding", read)
 
 
-def _markets(registry, asset: str, medians: Iterable[Mapping[str, Any]]) -> list[Market]:
+def _markets(registry, asset: str, costs: Iterable[Mapping[str, Any]]) -> list[Market]:
     """The asset's market on each compared exchange, with its newest funding
-    and, from its ReadStorage.round_trip_medians rows, its usual costs."""
+    and, from its ReadStorage.usual_costs rows, what it usually costs."""
     asset_class = registry.metadata(asset).asset_class
     trips: dict[str, dict[int, RoundTrip]] = defaultdict(
         lambda: dict.fromkeys(SIZES, RoundTrip(None, problem="unavailable")))
-    for row in medians:
+    for row in costs:
         trips[row["venue"]][row["notional_usd"]] = round_trip(row, asset_class)
     markets = []
     for venue, symbol in execution_listings(registry, asset).items():
@@ -120,7 +117,7 @@ def _asset_figures(asset: str) -> dict[str, Any]:
     """Everything one asset's page shows that is the same for every visitor."""
     registry, store, now = current_app.extensions["symbols"], _store(), datetime.now(UTC)
     day = now - TYPICAL
-    markets = _markets(registry, asset, store.round_trip_medians([asset], list(SIZES), day))
+    markets = _markets(registry, asset, store.usual_costs([asset]))
     fills = store.latest_fills([asset], QUOTE_SIZE, now - LATEST)
     prices = quotes(fills, registry.metadata(asset).asset_class)
     usual_gaps = {row["venue"]: row["gap_bps"] for row in store.usual_price_gaps(asset, QUOTE_SIZE, day)}
@@ -160,13 +157,12 @@ def _asset_figures(asset: str) -> dict[str, Any]:
 
 def _index_rows() -> list[dict[str, Any]]:
     """Every asset's headline figures, busiest first within its class."""
-    registry, store, now = current_app.extensions["symbols"], _store(), datetime.now(UTC)
+    registry, store = current_app.extensions["symbols"], _store()
     captured = history_assets(registry)
-    medians, fills = defaultdict(list), defaultdict(list)
-    for row in _memo("medians", lambda: store.round_trip_medians(captured, list(INDEX_SIZES), now - TYPICAL),
-                     ttl_seconds=INDEX_MEDIANS_TTL_SECONDS):
-        medians[row["asset"]].append(row)
-    for row in store.latest_fills(captured, QUOTE_SIZE, now - LATEST):
+    costs, fills = defaultdict(list), defaultdict(list)
+    for row in store.usual_costs(captured):
+        costs[row["asset"]].append(row)
+    for row in store.latest_fills(captured, QUOTE_SIZE, datetime.now(UTC) - LATEST):
         fills[row["asset"]].append(row)
 
     rows = []
@@ -174,7 +170,7 @@ def _index_rows() -> list[dict[str, Any]]:
         asset = choice["id"]
         if asset not in captured:
             continue
-        markets = _markets(registry, asset, medians[asset])
+        markets = _markets(registry, asset, costs[asset])
         aprs = [market["now"]["apr_pct"] for market in markets if market["now"]]
         rows.append({
             **choice, "exchanges": len(markets),

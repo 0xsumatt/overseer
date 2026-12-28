@@ -25,6 +25,7 @@ from web.views.api.common import _store
 from web.views.api.large_trades import LIQUIDATION_DEFAULT_USD
 from web.views.api.wallets import FILL_HISTORY_DAYS, fill_rollup, wallet_groups
 from web.views.execution import execution_assets
+from web.visits import DAYS_SHOWN, summarise
 
 bp = Blueprint("pages", __name__)
 
@@ -261,3 +262,13 @@ def health():
         "referrals": referral_links_allowed(),
     }
     return render_template("health.html", freshness=freshness, jobs=_store().job_health(), geo=geo)
+
+
+@bp.get("/visits")
+@login_required
+def visits():
+    if not current_user.can_view_internal:
+        abort(403)
+    today = datetime.now(UTC).date()
+    rows = _store().page_views(today - timedelta(days=DAYS_SHOWN - 1))
+    return render_template("visits.html", **summarise(rows, today))

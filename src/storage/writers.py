@@ -300,6 +300,41 @@ class Storage:
         return await self._bulk_upsert(
             "execution_samples", ("asset", "side", "notional_usd", "venue", "ts"), records)
 
+    async def refresh_usual_costs(self, asset: str, since: datetime) -> int:
+        """Rewrite one asset's usual_costs from its captures since `since`: per
+        venue and size, the median gap in bps, before fees, between what one
+        capture's buy and sell filled at. `filled` of `captures` priced both,
+        and `problem` is the commonest reason the others did not. Returns how
+        many rows it wrote."""
+        rows = await self.pool.fetch(
+            """
+            INSERT INTO usual_costs (asset, venue, notional_usd, updated_at, captures, filled,
+                                     spread_bps, fee_factor, problem)
+            SELECT asset, venue, notional_usd, now(), count(*), count(bought + sold),
+                   percentile_cont(0.5) WITHIN GROUP (
+                       ORDER BY ((bought - sold) * 20000 / (bought + sold))::float8),
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY fee_factor::float8),
+                   mode() WITHIN GROUP (ORDER BY problem)
+            FROM (
+                SELECT asset, venue, notional_usd, ts,
+                       max(average_price_usd) FILTER (WHERE side = 'buy')  AS bought,
+                       max(average_price_usd) FILTER (WHERE side = 'sell') AS sold,
+                       max(status) FILTER (WHERE status <> 'ok')           AS problem,
+                       max(fee_factor)                                     AS fee_factor
+                FROM execution_samples
+                WHERE asset = $1 AND ts >= $2
+                GROUP BY asset, venue, notional_usd, ts
+            ) AS captured
+            GROUP BY asset, venue, notional_usd
+            ON CONFLICT (asset, venue, notional_usd) DO UPDATE SET
+                updated_at = EXCLUDED.updated_at, captures = EXCLUDED.captures, filled = EXCLUDED.filled,
+                spread_bps = EXCLUDED.spread_bps, fee_factor = EXCLUDED.fee_factor, problem = EXCLUDED.problem
+            RETURNING TRUE
+            """,
+            asset, since,
+        )
+        return len(rows)
+
     async def write_depth_snapshots(self, records: Sequence[DepthSnapshot]) -> int:
         """Array columns cannot ride the unnest() bulk path, which would
         flatten them, so a capture's few dozen rows go in one multi-row

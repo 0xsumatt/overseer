@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Sequence
 
 from psycopg.rows import dict_row
@@ -494,6 +494,27 @@ class ReadStorage:
             """
         )
 
+    def count_view(self, page: str, source: str) -> None:
+        """Add one to today's (UTC) tally of `page` opened from `source`. A
+        source is whatever the request claims, so once a day holds more tallies
+        than real visits make, the rest count as 'other'."""
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO page_views AS tally (day, page, source, views)
+                SELECT today.day, %s::text,
+                       CASE WHEN (SELECT count(*) FROM page_views AS held WHERE held.day = today.day) < 5000
+                            THEN %s::text ELSE 'other' END, 1
+                FROM (SELECT (now() AT TIME ZONE 'UTC')::date AS day) AS today
+                ON CONFLICT (day, page, source) DO UPDATE SET views = tally.views + 1
+                """,
+                (page, source),
+            )
+
+    def page_views(self, since: date) -> list[Row]:
+        """Every daily tally from `since` on (migration 025)."""
+        return self._fetch("SELECT day, page, source, views FROM page_views WHERE day >= %s", (since,))
+
     def wallet_fills(self, addresses: list[str], since: datetime) -> list[Row]:
         """Fills and base-unit totals per tracked wallet, market and side (the
         wallet's own) since `since`, most active first: the wallets page coin
@@ -755,34 +776,15 @@ class ReadStorage:
             (asset, sides, since),
         )
 
-    def round_trip_medians(self, assets: list[str], sizes: list[int], since: datetime) -> list[Row]:
-        """What opening and closing a position usually cost since `since`, per
-        asset, venue and size: the median gap in bps, before fees, between
-        what one capture's buy and sell filled at. `filled` of `captures`
-        priced both legs, and `problem` is the commonest reason they did not.
-
-        Both sides of the join carry every filter: Postgres does not pass
-        them across, and an unbounded side would read the whole history."""
+    def usual_costs(self, assets: list[str]) -> list[Row]:
+        """What opening and closing a position usually costs, before fees, per
+        asset, venue and size, as the scheduler last worked it out (hourly:
+        Storage.refresh_usual_costs). Rows it has not touched for a day are left
+        out: they describe another day."""
         return self._fetch(
-            """
-            SELECT asset, venue, notional_usd::int8 AS notional_usd,
-                   count(*)                                                 AS captures,
-                   count(bought.average_price_usd + sold.average_price_usd) AS filled,
-                   percentile_cont(0.5) WITHIN GROUP (ORDER BY
-                       (bought.average_price_usd::float8 - sold.average_price_usd::float8) * 20000
-                       / (bought.average_price_usd::float8 + sold.average_price_usd::float8)) AS spread_bps,
-                   percentile_cont(0.5) WITHIN GROUP (ORDER BY bought.fee_factor::float8) AS fee_factor,
-                   mode() WITHIN GROUP (ORDER BY
-                       greatest(nullif(bought.status, 'ok'), nullif(sold.status, 'ok'))) AS problem
-            FROM execution_samples AS bought
-            JOIN execution_samples AS sold USING (asset, venue, notional_usd, ts)
-            WHERE bought.side = 'buy' AND bought.asset = ANY(%s)
-              AND bought.notional_usd = ANY(%s) AND bought.ts >= %s
-              AND sold.side = 'sell' AND sold.asset = ANY(%s)
-              AND sold.notional_usd = ANY(%s) AND sold.ts >= %s
-            GROUP BY asset, venue, notional_usd
-            """,
-            (assets, sizes, since, assets, sizes, since),
+            "SELECT asset, venue, notional_usd::int8 AS notional_usd, captures, filled, spread_bps, fee_factor, problem "
+            "FROM usual_costs WHERE asset = ANY(%s) AND updated_at > now() - interval '1 day'",
+            (assets,),
         )
 
     def latest_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:

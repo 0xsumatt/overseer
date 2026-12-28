@@ -48,7 +48,7 @@ class RoundTrip:
 
 
 def round_trip(row: Mapping[str, Any], asset_class: str) -> RoundTrip:
-    """One row of ReadStorage.round_trip_medians with its fees added."""
+    """One row of ReadStorage.usual_costs with its fees added."""
     fee = base_taker_bps(row["venue"], asset_class, row["fee_factor"])
     if row["spread_bps"] is None or row["filled"] < row["captures"] * MIN_FILLED_SHARE:
         return RoundTrip(fee, problem=row["problem"] or "unavailable")

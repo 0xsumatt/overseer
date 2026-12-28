@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -641,6 +641,24 @@ class MockStorage:
         out.sort(key=lambda r: -r["stale_factor"])
         return out
 
+    def count_view(self, page: str, source: str) -> None:
+        """Generated data keeps no tally."""
+
+    def page_views(self, since: date) -> list[Row]:
+        """Twelve days of visits, busier after a post on X five days ago."""
+        today = datetime.now(UTC).date()
+        rows: list[Row] = []
+        for ago in range(min(12, (today - since).days + 1)):
+            for page, weight in (("/", 30), ("/funding", 22), ("/perps", 14), ("/perps/btc", 9), ("/perps/nvda", 7),
+                                 ("/execution", 8), ("/large-trades", 4), ("/depth", 3), ("/about", 2)):
+                for source, share in (("", 1.0), ("direct", 0.6), ("t.co", 2.5 if ago <= 5 else 0.05),
+                                      ("google.com", 0.2), ("news.ycombinator.com", 0.1), ("unnamed", 0.08)):
+                    views = round(weight * share * (1 + 0.5 * _u(f"visits:{page}:{source}", ago)))
+                    if views:
+                        rows.append({"day": today - timedelta(days=ago), "page": page, "source": source,
+                                     "views": views})
+        return rows
+
     def job_health(self) -> list[Row]:
         now = datetime.now(UTC)
         rows: list[Row] = []
@@ -1181,10 +1199,10 @@ class MockStorage:
             start += timedelta(minutes=5)
         return rows
 
-    def round_trip_medians(self, assets: list[str], sizes: list[int], since: datetime) -> list[Row]:
-        """What the SQL would make of execution_samples' books, worked out from
-        their profiles: a day of them for every asset is half a million rows."""
-        captures = max(1, int((datetime.now(UTC) - since).total_seconds() // 300))
+    def usual_costs(self, assets: list[str]) -> list[Row]:
+        """What the scheduler would make of a day of execution_samples' books,
+        worked out from their profiles."""
+        captures = 288
         rows: list[Row] = []
         for asset in assets:
             compared = execution_listings(self._registry, asset)
@@ -1192,7 +1210,7 @@ class MockStorage:
                 if venue not in compared:
                     continue
                 wider = 1.3 + 0.6 * _u(f"trip:{asset}:{venue}", 0)
-                for notional in sizes:
+                for notional in (10_000, 100_000, 1_000_000):
                     shallow = shallow_from is not None and notional >= shallow_from
                     rows.append({
                         "asset": asset, "venue": venue, "notional_usd": notional, "captures": captures,

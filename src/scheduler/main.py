@@ -32,6 +32,7 @@ from scheduler.jobs import (
     run_poll,
     run_positions,
     run_tvl,
+    run_usual_costs,
     run_venue_volume,
     scrape_funding,
     scrape_liquidity,
@@ -153,6 +154,11 @@ def build_scheduler(
                 seconds=HISTORY_INTERVAL_SECONDS,
                 start_date=now + timedelta(seconds=60 + turn * HISTORY_INTERVAL_SECONDS / len(compared))),
             execution_reader, storage, notifier, state, registry, asset)
+    # What those captures usually cost, worked out hourly so that no visitor to
+    # the asset pages waits for it, and first soon after a start.
+    add("usual_costs:hourly", run_usual_costs,
+        IntervalTrigger(hours=1, start_date=now + timedelta(seconds=30)),
+        storage, notifier, state, compared)
     return sched
 
 

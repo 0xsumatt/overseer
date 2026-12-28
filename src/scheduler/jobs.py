@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -369,6 +369,29 @@ async def run_execution_history(
     reader, storage, notifier, state, registry: SymbolRegistry, asset: str
 ) -> None:
     outcome = await capture_execution_history(reader, storage, registry, asset)
+    _record_and_alert(outcome, storage, notifier, state)
+
+
+# What "usual" covers on the asset pages.
+USUAL_COSTS_WINDOW = timedelta(days=1)
+
+
+async def run_usual_costs(
+    storage: Storage, notifier: DiscordNotifier, state: dict[str, str], assets: Sequence[str]
+) -> None:
+    """Boil each asset's last day of captures down to its usual costs, for the
+    asset pages: one asset at a time, as all of them at once is half a million
+    rows to sort."""
+    job_id = "usual_costs:hourly"
+    ran_at = datetime.now(timezone.utc)
+    written = 0
+    try:
+        for asset in assets:
+            written += await storage.refresh_usual_costs(asset, ran_at - USUAL_COSTS_WINDOW)
+        outcome = JobOutcome(job_id, "ok", written, 0, None, ran_at)
+    except Exception as exc:
+        log.exception("usual costs refresh failed")
+        outcome = JobOutcome(job_id, "fail", written, 0, repr(exc), ran_at)
     _record_and_alert(outcome, storage, notifier, state)
 
 

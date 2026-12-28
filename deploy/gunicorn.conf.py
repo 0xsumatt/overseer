@@ -30,8 +30,10 @@ forwarded_allow_ips = "127.0.0.1"
 # stdout/stderr are captured by systemd and available through journalctl.
 # Each access line ends with the request's duration, so slow endpoints show up
 # in real traffic: journalctl -u overseer-web | grep -E ' [0-9]{4,}ms$'
+# The visitor's address is left out: nothing here needs to know who asked. A
+# reload keeps the old format, so a change to it needs a restart.
 accesslog = "-"
-access_log_format = '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms'
+access_log_format = '%(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms'
 errorlog = "-"
 capture_output = True
 proc_name = "overseer-web"

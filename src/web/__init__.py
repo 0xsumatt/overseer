@@ -39,6 +39,7 @@ from web.position_reader import PositionReader
 from web.referrals import load_referrals, referral_links
 from web.views import api, assets, crawlers, execution, margin, pages, positions
 from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
+from web.visits import count_visits
 
 
 def _cache_directory() -> str:
@@ -199,6 +200,8 @@ def create_app(database_url: str | None = None) -> Flask:
         if request.path.startswith("/api/"):
             response.headers["X-Robots-Tag"] = "noindex"
         return response
+
+    count_visits(app, crawlers.COUNTED_PAGES)
 
     @app.get("/favicon.ico")
     def favicon():

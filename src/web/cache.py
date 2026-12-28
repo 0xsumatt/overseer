@@ -28,10 +28,9 @@ class Memo:
         self._entries: dict[Hashable, tuple[float, Any]] = {}
         self._lock = Lock()
 
-    def get(self, key: Hashable, compute: Callable[[], Any], ttl_seconds: float | None = None) -> Any:
-        """The value for `key`, from `compute()` when missing or expired, then
-        kept for `ttl_seconds`, the memo's default if None. Concurrent misses
-        each compute; the last to finish is kept."""
+    def get(self, key: Hashable, compute: Callable[[], Any]) -> Any:
+        """The value for `key`, from `compute()` when missing or expired.
+        Concurrent misses each compute; the last to finish is kept."""
         now = monotonic()
         with self._lock:
             entry = self._entries.get(key)
@@ -39,7 +38,7 @@ class Memo:
                 return entry[1]
         value = compute()
         with self._lock:
-            self._entries[key] = (now + (self.ttl_seconds if ttl_seconds is None else ttl_seconds), value)
+            self._entries[key] = (now + self.ttl_seconds, value)
         return value
 
 
