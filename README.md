@@ -25,8 +25,10 @@ uv sync
 for f in migrations/*.sql; do psql "$DATABASE_URL" -f "$f"; done
 ```
 
-When an update adds a migration, apply it before restarting the scheduler and
-reloading the web app: `psql "$DATABASE_URL" -f migrations/0NN_name.sql`.
+On the server, pull an update as the user that owns `/opt/overseer`:
+`sudo runuser -u overseer -- git pull`. When it adds a migration, apply that before
+restarting the scheduler and reloading the web app:
+`psql "$DATABASE_URL" -f migrations/0NN_name.sql`.
 
 Configuration is env-driven (see `.env.example` — nothing auto-loads a .env
 file; export the vars or use `uv run --env-file .env`):
@@ -152,6 +154,23 @@ once, and stores each venue's average fill before fees at $10k, $100k and $1m. F
 are applied when the page reads them, so changing a fee never rewrites history. A
 comparison needs two venues with a complete, fresh quote and a known fee, and leaves
 funding out. It adds about 505,000 rows a day, compressed after two days.
+
+## Price charts
+
+**Charts** (`/`) go back to 13 July 2026, our first candles. Windows of up to 30 days
+are merged from the 1-minute rows as they are read. Longer ones come from `ohlcv_1h`,
+hourly candles the database keeps ready and brings up to date every hour, old ones too
+when a minute in them changes (migration 030). Merged from minutes, one market's five
+months took the server half a second, so four charts of ten exchanges took about ten,
+close to the twelve the page waits; ready made, they take a twentieth of that.
+
+Three other charts share the window menu and go less far, which they mark "at most":
+bid–ask spreads 30 days, volatility and volume / open interest 7. Reading 30 days of
+the last took 15 seconds.
+
+Until 30 November 2026 some candles of Extended, BULK and QFEX were stored under
+another of their markets. `deploy/repair-candles.py` puts them right, and its first
+lines say how. `ohlcv_replaced` keeps every row it changes.
 
 ## Asset pages
 
@@ -464,8 +483,10 @@ emails you if it finds one (locally: `uv audit`, `npm audit`). Raise the package
 (`uv lock --upgrade-package NAME`, or `npm update NAME`) and redeploy; if no fix
 is out yet, add `--ignore-until-fixed ID` to `uv audit` in
 `.github/workflows/audit.yml`. It covers packages only: Ubuntu, Nginx, Docker and
-the database image need their own updates. In a public repository GitHub pauses it
-after 60 days without a commit.
+the database image need their own updates. Take PostgreSQL 16.16 only with TimescaleDB
+2.28.5 or later: with older ones the database's own jobs, such as compression, all end
+in failure. In a public repository GitHub pauses the check after 60 days without a
+commit.
 
 ## Deploying the web app with Gunicorn and Nginx
 

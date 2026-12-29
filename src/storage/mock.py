@@ -478,14 +478,18 @@ class MockStorage:
         until = min(until or now, now)
         end_i = int(until.timestamp() // 60)
         # Every minute from the first bar at or after `since`, as the query reads them.
-        minutes = max(2, end_i - math.ceil(since.timestamp() / 60) + 1)
-        # Merged windows need every minute in them; raw ones only the newest `limit`.
-        n = minutes if bucket_seconds else min(limit, minutes)
+        minutes = range(min(end_i - 1, math.ceil(since.timestamp() / 60)), end_i + 1)
+        if bucket_seconds:
+            # A few minutes of each merged bar stand for the rest: a month has 43,200.
+            width = bucket_seconds // 60
+            kept = {0, width // 4, width // 2, 3 * width // 4, width - 1}
+            minutes = [i for i in minutes if i % width in kept or i == end_i]
+        else:
+            minutes = minutes[-limit:]
         base = next((b for *_x, sym, _a, b, _f in self._series() if sym == symbol), 100.0)
         seed = f"{exchange}:{market_type}:{symbol}"
         rows: list[Row] = []
-        for k in range(n):
-            i = end_i - (n - 1 - k)
+        for i in minutes:
             c, o = _px(seed, base, i), _px(seed, base, i - 1)
             hi = max(o, c) * (1 + 0.0008 * abs(_u(seed, i + 7)))
             lo = min(o, c) * (1 - 0.0008 * abs(_u(seed, i + 13)))

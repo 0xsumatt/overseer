@@ -16,8 +16,10 @@ const SPREAD_FORMAT = Object.freeze({
 const RATIO_FORMAT = Object.freeze({
   type: 'custom', minMove: 0.01, formatter: value => `${Fmt.number(value, 2)}×`,
 });
-// What each metric plots, its names on the page, and what an empty panel (none)
-// and an empty overview (empty) say.
+// What each metric plots, its names on the page, what an empty panel (none) and
+// an empty overview (empty) say, and how far back it goes when that is not as
+// far as our candles: spreads are heavy to add up, and volatility is worked out
+// minute by minute.
 const METRICS = {
   price: {
     value: row => row.close, format: CHART_PRICE_FORMAT,
@@ -25,12 +27,12 @@ const METRICS = {
     empty: 'No price bars for this market in this window. Choose another asset or a longer window.',
   },
   spread: {
-    value: row => row.spread_bps, format: SPREAD_FORMAT,
+    value: row => row.spread_bps, format: SPREAD_FORMAT, maxHours: 30 * 24,
     title: 'Spread', heading: 'Bid–ask spreads', resource: 'Spread series', none: 'No spread samples',
     empty: 'No spread samples for this market in this window. Choose another asset or a longer window.',
   },
   volatility: {
-    value: row => row.rv_pct, format: chartPercentFormat(2),
+    value: row => row.rv_pct, format: chartPercentFormat(2), maxHours: 7 * 24,
     title: 'Realised volatility', heading: 'Realised volatility', resource: 'Realised volatility',
     none: 'No complete windows',
     empty: 'No complete volatility windows in this range. Choose a shorter rolling window or a longer window.',
@@ -80,7 +82,20 @@ const chartFilters = document.getElementById('chart-filters');
 
 const CURSOR_HTML = '<span class="cursor" aria-hidden="true"></span>';
 
-const windowLabel = () => document.getElementById('hours').selectedOptions[0].textContent;
+const hoursSelect = document.getElementById('hours');
+const windowLabel = () => hoursSelect.selectedOptions[0].textContent;
+// Reading 30 days of every market's open interest takes longer than a page waits.
+const VOLUME_OI_MAX_HOURS = 7 * 24;
+
+// The window chosen, or the longest a chart has where that is shorter, which its
+// note then says. "All" starts with our first candles for every market alike, so
+// that venues added later still share the others' bar size.
+function chartWindow(maxHours = Infinity) {
+  const { since } = hoursSelect.selectedOptions[0].dataset;
+  const hours = since ? Math.ceil((Date.now() - Date.parse(since)) / 3_600_000) : Number(hoursSelect.value);
+  if (hours > maxHours) return { hours: maxHours, label: `${maxHours / 24}d`, note: ' at most', all: false };
+  return { hours, label: windowLabel(), note: '', all: Boolean(since) };
+}
 
 function availableAssets() {
   return [...new Set(
@@ -155,6 +170,7 @@ class MarketChartCard {
     this.status = root.querySelector('[data-chart-status]');
     this.retry = root.querySelector('[data-chart-retry]');
     this.lastCloses = {};
+    this.window = chartWindow(METRICS[chartMetric].maxHours);
     this.volatilityWindow = volatilityHours;
     this.legend = root.querySelector('[data-chart-legend]');
     this.title = root.querySelector('[data-chart-asset]');
@@ -177,6 +193,8 @@ class MarketChartCard {
     canvas.append(this.empty);
     // Which window this.data's candles cover, and when it last loaded whole.
     this.candles = { key: null, loadedAt: 0 };
+    // What the plot last showed, to keep someone's zoom through a refresh.
+    this.shown = { key: null, from: 0, to: 0 };
     this.retry?.addEventListener('click', () => this.load({ refresh: 'database' }));
   }
 
@@ -227,7 +245,8 @@ class MarketChartCard {
     const version = ++this.loadVersion;
     const metric = chartMetric;
     const windowHours = volatilityHours;
-    const hours = document.getElementById('hours').value;
+    const shownWindow = chartWindow(METRICS[metric].maxHours);
+    const { hours } = shownWindow;
     this.setStatus(Object.keys(this.data).length ? 'Refreshing' : 'Loading', { busy: true });
 
     const key = `${market} ${this.asset} ${hours}`;
@@ -250,6 +269,7 @@ class MarketChartCard {
     }
     if (!requests.length) {
       this.metric = metric;
+      this.window = shownWindow;
       this.data = {};
       this.render();
       this.setStatus(`No ${market} series`);
@@ -260,6 +280,7 @@ class MarketChartCard {
     const loaded = results.flatMap(result => result.value ?? []);
     this.candles = candles;
     this.metric = metric;
+    this.window = shownWindow;
     this.volatilityWindow = windowHours;
     this.data = Object.fromEntries(loaded.map(series => [series.exchange, series.points]));
     this.lastCloses = Object.fromEntries(loaded.map(series => [series.exchange, series.last_close_time]));
@@ -290,7 +311,7 @@ class MarketChartCard {
     const allowed = new Set(selectedExchanges());
     const visible = ordered.filter(venue => allowed.has(venue));
     this.title.textContent = this.asset;
-    this.subtitle.textContent = `${title} · ${windowLabel()}`;
+    this.subtitle.textContent = `${title} · ${this.window.label}${this.window.note}`;
     this.root.dataset.panelLabel = `${this.asset} ${title.toLowerCase()} chart`;
     const candles = this.metric === 'price' && visible.length === 1;
     // Data exists but no selected venue has any: say so on the plot. Missing
@@ -299,6 +320,7 @@ class MarketChartCard {
     this.empty.classList.toggle('hidden', !hiddenOnly);
     this.emptyTitle.textContent = allowed.size ? 'No selected venue has data here' : 'No venues selected';
 
+    const range = this.zoomedRange(visible);
     this.handles.forEach(handle => this.chart.removeSeries(handle));
     this.handles = [];
     const plot = (series, points) => {
@@ -354,7 +376,25 @@ class MarketChartCard {
     if (this.stats) {
       this.renderStats(visible, allowed.size ? 'No data from the selected venues' : 'No venues selected');
     }
-    if (visible.length) this.chart.timeScale().fitContent();
+    if (range) this.chart.timeScale().setVisibleRange(range);
+    else if (visible.length) this.chart.timeScale().fitContent();
+  }
+
+  // The part of the plot someone has zoomed to, or null when it shows the whole
+  // window or is about to show something else. New bars join a view of the latest.
+  zoomedRange(visible) {
+    const series = visible.map(venue => this.data[venue]);
+    const before = this.shown;
+    this.shown = {
+      key: [this.asset, market, this.metric, this.window.label, ...visible].join(),
+      from: Math.min(...series.map(rows => rows[0].time)),
+      to: Math.max(...series.map(rows => rows.at(-1).time)),
+    };
+    const range = this.shown.key === before.key ? this.chart.timeScale().getVisibleRange() : null;
+    const slack = (before.to - before.from) / 100;
+    const atEnd = range?.to >= before.to - slack;
+    if (!range || (atEnd && range.from <= before.from + slack)) return null;
+    return { from: range.from, to: atEnd ? this.shown.to : range.to };
   }
 
   // The overview's four tiles, read from the venue with the most rows. With no
@@ -364,15 +404,15 @@ class MarketChartCard {
     const rows = this.data[reference] ?? [];
     const last = rows.at(-1) ?? {};
     const venue = reference && Fmt.escape(labelFor(reference));
-    const hours = Fmt.escape(windowLabel());
-    const span = `${hours} window`;
+    const label = Fmt.escape(this.window.label);
+    const span = `${label} window`;
     let tiles;   // [label, value, meta, tone]
     if (this.metric === 'spread') {
       const values = rows.map(row => row.spread_bps);
       const average = values.reduce((sum, value) => sum + value, 0) / values.length;
       tiles = [
         ['Last', Fmt.bps(last.spread_bps), venue],
-        [`Average ${hours}`, Fmt.bps(average), venue],
+        [`Average ${label}`, Fmt.bps(average), venue],
         ['Widest', Fmt.bps(Math.max(...values)), span],
         ['Tightest', Fmt.bps(Math.min(...values)), span],
       ];
@@ -388,12 +428,15 @@ class MarketChartCard {
       const high = Math.max(...rows.map(row => row.high));
       const low = Math.min(...rows.map(row => row.low));
       const price = fixedFormatter([last.close, high, low]);
+      // Measured from our first bar where the window began before it.
+      const late = rows[0]?.time > Date.now() / 1000 - this.window.hours * 3600 * 0.95;
+      const from = this.window.all || late ? `since ${Fmt.date(rows[0]?.time)}` : null;
       tiles = [
         ['Last', price(last.close), venue],
-        [`<span class="unit">${hours}</span> change`, Fmt.signedPercent(delta), 'since window open',
+        [from ? 'Change' : `<span class="unit">${label}</span> change`, Fmt.signedPercent(delta), from ?? 'since window open',
           delta > 0 ? 'text-gain' : delta < 0 ? 'text-loss' : 'text-body'],
-        ['High', price(high), span],
-        ['Low', price(low), span],
+        ['High', price(high), from ?? span],
+        ['Low', price(low), from ?? span],
       ];
     }
     if (!reference) tiles = tiles.map(([label], index) => [label, Fmt.DASH, index ? '' : why, 'text-dim']);
@@ -779,7 +822,7 @@ document.addEventListener('keydown', e => {
 refreshPanels();
 
 const syncChartFilters = Overseer.filtersFold(chartFilters, describeChartFilters);
-dashboardFilters.bindSelect(document.getElementById('hours'), () => {
+dashboardFilters.bindSelect(hoursSelect, () => {
   syncChartFilters();
   loadActiveCharts();
   loadVolumeOiRatio();
@@ -849,7 +892,7 @@ async function loadVolumeOiRatio({ refresh = null } = {}) {
   const requestId = ++volumeOiRequest;
   const status = document.getElementById('volume-oi-status');
   status.innerHTML = `Loading${CURSOR_HTML}`;
-  const hours = document.getElementById('hours').value;
+  const { hours, label, note } = chartWindow(VOLUME_OI_MAX_HOURS);
   try {
     const payload = await Overseer.requestJSON(
       `/api/volume-oi-ratio?${new URLSearchParams({ hours })}`,
@@ -857,7 +900,7 @@ async function loadVolumeOiRatio({ refresh = null } = {}) {
     );
     if (requestId !== volumeOiRequest) return;
     renderVolumeOiRatio(payload);
-    status.textContent = `${payload.bucket_minutes}m buckets`;
+    status.textContent = `${note ? `${label}${note} · ` : ''}${payload.bucket_minutes}m buckets`;
     payload.series.length
       ? dashboardState.ready('volume-oi')
       : dashboardState.empty(

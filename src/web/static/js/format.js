@@ -132,6 +132,14 @@
     return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${time(date, { seconds })}`;
   }
 
+  // date(…) → "26 Oct"; "26 Oct 2025" when that is not this year.
+  function date(value) {
+    const day = toDate(value);
+    if (!day) return DASH;
+    const year = day.getUTCFullYear();
+    return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}${year === new Date().getUTCFullYear() ? '' : ` ${year}`}`;
+  }
+
   // age(65) → "1m 05s"; age(7200) → "2h". The health page's `age` filter
   // (views/pages.py) uses the same buckets.
   function age(totalSeconds) {
@@ -151,6 +159,6 @@
     MINUS, DASH,
     number, percent, signedPercent, bps, feeBps,
     usd, usdCompact, compact, leverage, leverageCap,
-    time, dateTime, age, escape,
+    time, date, dateTime, age, escape,
   });
 })();

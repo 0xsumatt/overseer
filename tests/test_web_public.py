@@ -94,12 +94,13 @@ def test_long_candle_windows_are_merged_into_larger_bars_not_cut_short() -> None
     assert _candle_bucket("1m", 48, 5000) is None
     assert _candle_bucket("1m", 168, 5000) == (300, "5m")
     assert _candle_bucket("1m", 720, 5000) == (900, "15m")
+    assert _candle_bucket("1m", 2160, 5000) == _candle_bucket("1m", 4080, 5000) == (3600, "1h")
     assert _candle_bucket("1h", 720, 5000) is None
     with pytest.raises(ValueError):
         _candle_bucket("minute", 48, 5000)
 
 
-@pytest.mark.parametrize(("hours", "bar_seconds"), [(48, 60), (168, 300)])
+@pytest.mark.parametrize(("hours", "bar_seconds"), [(48, 60), (168, 300), (4080, 3600)])
 def test_candles_since_returns_the_end_of_the_window_in_the_same_bars(client, hours, bar_seconds) -> None:
     path = f"/api/candles?exchange=binance&market_type=perp&symbol=BTC/USDT&hours={hours}&limit=5000"
     window = client.get(path).get_json()

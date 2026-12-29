@@ -39,7 +39,8 @@ class ReadStorage:
         """The newest `limit` bars in [since, until], oldest first. With
         `bucket_seconds` the bars are merged into buckets that long (first
         open, highest high, lowest low, last close, summed volume), so a long
-        window fits in `limit` bars rather than losing its start."""
+        window fits in `limit` bars rather than losing its start. Whole hours of
+        1-minute bars are merged from ohlcv_1h (migration 030)."""
         until = until or datetime.now(timezone.utc)
         if bucket_seconds is None:
             return self._fetch(
@@ -55,21 +56,22 @@ class ReadStorage:
                 """,
                 (exchange, market_type, symbol, interval, since, until, limit),
             )
+        hourly = interval == "1m" and bucket_seconds % 3600 == 0
         return self._fetch(
-            """
+            f"""
             SELECT ts, open, high, low, close, volume FROM (
                 SELECT time_bucket(make_interval(secs => %s), ts) AS ts,
                        first(open, ts) AS open, max(high) AS high, min(low) AS low,
                        last(close, ts) AS close, sum(volume) AS volume
-                FROM ohlcv
+                FROM {"ohlcv_1h" if hourly else "ohlcv"}
                 WHERE exchange=%s AND market_type=%s AND symbol=%s
-                  AND interval=%s AND ts >= %s AND ts <= %s
+                  {"" if hourly else "AND interval=%s"} AND ts >= %s AND ts <= %s
                 GROUP BY 1
                 ORDER BY 1 DESC
                 LIMIT %s
             ) recent ORDER BY ts ASC
             """,
-            (bucket_seconds, exchange, market_type, symbol, interval, since, until, limit),
+            (bucket_seconds, exchange, market_type, symbol, *(() if hourly else (interval,)), since, until, limit),
         )
 
     def orderbook_spreads(
