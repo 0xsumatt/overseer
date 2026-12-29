@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 
@@ -33,6 +34,7 @@ class AssetMetadata:
     asset_class: str
     group: str
     label: str
+    ex_dates: tuple[date, ...] = ()      # dividends that no calendar we read has (core/dividends.py)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +105,11 @@ class SymbolRegistry:
                 for name, value in fields.items():
                     if value not in allowed[name] if name in allowed else not (isinstance(value, str) and value):
                         errors.append(f"[asset_metadata.{asset}] invalid {name} {value!r}")
-                metadata[asset] = AssetMetadata(**fields)     # an invalid one raises below
+                ex_dates = entry.get("ex_dates", [])
+                if not isinstance(ex_dates, list) or any(type(day) is not date for day in ex_dates):
+                    errors.append(f"[asset_metadata.{asset}] ex_dates must be a list of dates, as 2027-12-14")
+                    ex_dates = []
+                metadata[asset] = AssetMetadata(**fields, ex_dates=tuple(ex_dates))     # an invalid one raises below
 
         deployers_cfg = data.get("hyperliquid_deployers", {})
         if not isinstance(deployers_cfg, dict):

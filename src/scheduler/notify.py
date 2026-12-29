@@ -24,7 +24,8 @@ GROUP_SECONDS = 90.0
 
 # Job ids name their venue second (ohlcv:lighter:BTC:1m, stream:binance_perp);
 # other jobs group by kind (execution:BTC as execution, tvl:lighter as tvl).
-_VENUE_JOBS = frozenset({"ohlcv", "orderbook", "funding", "liquidity", "stream", "positions", "accounts"})
+_VENUE_JOBS = frozenset({"ohlcv", "orderbook", "funding", "liquidity", "stream", "positions", "accounts",
+                         "markets", "books"})
 
 # A post names up to this many of a group's jobs; more are counted by kind.
 _NAMED_JOBS = 3

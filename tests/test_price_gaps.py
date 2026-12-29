@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from core.symbols import AssetMetadata, read_symbols
-from fakes import FakeNotifier
+from core.symbols import AssetMetadata
+from fakes import FakeNotifier, undated_registry
 from scheduler.price_gaps import MIN_HISTORY, PriceGapMonitor, Quote, check_price_gaps
 
 T0 = datetime(2026, 11, 28, tzinfo=timezone.utc)
@@ -103,28 +103,38 @@ async def test_a_restart_rebuilds_usual_places_from_stored_quotes() -> None:
     ]
 
 
-async def test_a_stock_paying_a_dividend_is_not_posted(monkeypatch) -> None:
-    registry = read_symbols("symbols.toml").registry
+@pytest.mark.parametrize(("paid_bps", "calendar", "posts"), [
+    # Without a date, by what its longs were paid.
+    (39, None, 1), (41, None, 0),
+    # The calendar's word is better: it pays nothing, a little, or enough to be most of the gap.
+    (41, 0, 1), (41, 24, 1), (0, 26, 0),
+])
+async def test_a_gap_that_is_mostly_a_dividend_is_not_posted(paid_bps, calendar, posts) -> None:
+    registry = undated_registry()
     now = datetime.now(timezone.utc)
-    markets = [("binance", "KORU/USDT"), ("bybit", "KORU/USDT"), ("hyperliquid", "xyz:KORU"), ("lighter", "KORU")]
+    markets = [(exchange, registry.listings("NVDA")[venue]) for exchange, venue in (
+        ("binance", "binance_perp"), ("bybit", "bybit_perp"), ("hyperliquid", "hyperliquid_xyz"), ("lighter", "lighter"))]
 
     def quotes(minute: int) -> list[Quote]:
         """All agree until ten minutes ago, when Binance rose 2%."""
         return [Quote(exchange, symbol, now + timedelta(minutes=minute), price * 0.9999, price * 1.0001)
                 for exchange, symbol in markets
-                for price in [6.12 if exchange == "binance" and minute >= -10 else 6.0]]
+                for price in [153 if exchange == "binance" and minute >= -10 else 150]]
 
     class Store(QuoteStorage):
-        paid = 0.0
-
         async def settled_funding(self, symbols: list[str], since: datetime) -> list[dict[str, object]]:
-            assert ("xyz:KORU" in symbols) and since < now - timedelta(days=3)
-            return [{"exchange": "hyperliquid", "symbol": "xyz:KORU", "ts": now - timedelta(hours=3), "rate": -self.paid / 1e4}]
+            assert ("xyz:NVDA" in symbols) and since < now - timedelta(days=3)
+            return [{"exchange": "hyperliquid", "symbol": "xyz:NVDA", "ts": now - timedelta(hours=3), "rate": -paid_bps / 1e4}]
 
-    for paid, posts in ((39, 1), (41, 0)):
-        monitor, notifier, store = PriceGapMonitor(registry), FakeNotifier(), Store(quotes(0))
-        for minute in range(-MIN_HISTORY - 10, 0):
-            monitor.observe(quotes(minute), now + timedelta(minutes=minute))
-        monitor.warmed, store.paid = True, paid
-        await check_price_gaps(store, notifier, monitor)  # type: ignore[arg-type]
-        assert len(notifier.messages) == posts, paid
+        async def dividend_calendar(self, stocks: list[str], since: date) -> list[dict[str, object]]:
+            assert stocks == ["NVDA"] and since < now.date() - timedelta(days=3)
+            return [] if calendar is None else [{
+                "stock": "NVDA", "checked_at": now, "ex_date": now.date() + timedelta(days=2) if calendar else None,
+                "per_share": 150 * calendar / 1e4 if calendar else None}]
+
+    monitor, notifier = PriceGapMonitor(registry), FakeNotifier()
+    for minute in range(-MIN_HISTORY - 10, 0):
+        monitor.observe(quotes(minute), now + timedelta(minutes=minute))
+    monitor.warmed = True
+    await check_price_gaps(Store(quotes(0)), notifier, monitor)  # type: ignore[arg-type]
+    assert len(notifier.messages) == posts

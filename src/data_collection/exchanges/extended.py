@@ -8,7 +8,7 @@ import re
 import ssl
 import time
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -140,6 +140,7 @@ class ExtendedScraper(BaseExchangeScraper):
     market_type: ClassVar[MarketType] = MarketType.PERP 
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
     rate_limit: ClassVar[tuple[int, int]] = (600, 60)
+    MOVING: ClassVar[frozenset[str]] = frozenset({"marketStats"})
 
     WS_URL: ClassVar[str] = "wss://api.starknet.extended.exchange/stream.extended.exchange/v1"
     BOOK_TIMEOUT: ClassVar[float] = 7.0
@@ -238,25 +239,36 @@ class ExtendedScraper(BaseExchangeScraper):
         out.sort(key=lambda r: r.ts)
         return out
 
-    async def fetch_liquidity(
-        self, symbols: Sequence[str]
-    ) -> Sequence[LiquiditySnapshot]:
-        rows = await self._get("/markets?" + "&".join(f"market={s}" for s in symbols))
+    def _readings(self, rows: Sequence[dict], wanted: Collection[str]) -> list[LiquiditySnapshot]:
         now = datetime.now(timezone.utc)
         out: list[LiquiditySnapshot] = []
         for m in rows:
-            if m["name"] not in symbols or m.get("type") != "PERPETUAL":
+            if m["name"] not in wanted or m.get("type") != "PERPETUAL":
                 continue
             stats = m.get("marketStats", {})
             next_funding = stats.get("nextFundingRate")
-            out.append(self._snapshot(
-                m["name"], now,
-                open_interest=stats.get("openInterestBase", 0), volume=stats.get("dailyVolume", 0),
-                mark=stats.get("markPrice", 0), index=self._dec(stats["indexPrice"]),
-                rate=stats.get("fundingRate"), hours=1,
-                next_funding=self._from_epoch(int(next_funding)) if next_funding else None,
-            ))
+            with self._if_readable(m["name"]):
+                out.append(self._snapshot(
+                    m["name"], now,
+                    open_interest=stats.get("openInterestBase", 0), volume=stats.get("dailyVolume", 0),
+                    mark=stats.get("markPrice", 0), index=self._dec(stats["indexPrice"]),
+                    rate=stats.get("fundingRate"), hours=1,
+                    next_funding=self._from_epoch(int(next_funding)) if next_funding else None,
+                ))
         return out
+
+    async def fetch_liquidity(
+        self, symbols: Sequence[str]
+    ) -> Sequence[LiquiditySnapshot]:
+        return self._readings(await self._get("/markets?" + "&".join(f"market={s}" for s in symbols)), symbols)
+
+    async def fetch_liquidity_all(self) -> Sequence[LiquiditySnapshot]:
+        # Naming them all makes too long an address: it answers 403.
+        rows = await self._get("/markets")
+        return self._readings(rows, {m["name"] for m in rows if self._is_listed(m)})
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        return {m["name"]: self._fixed(m) for m in await self._get("/markets") if m["type"] == "PERPETUAL"}
 
     async def fetch_venue_volume(self) -> dict:
         perp = spot = 0
@@ -268,17 +280,20 @@ class ExtendedScraper(BaseExchangeScraper):
                 spot += v
         return {"spot": spot or None, "perp": perp or None}
 
+    @staticmethod
+    def _is_listed(m: dict) -> bool:
+        return (
+            m.get("type") == "PERPETUAL"
+            and m.get("status") in _LISTED_STATUSES
+            and m.get("collateralAssetName") == "USD"
+        )
+
     async def fetch_markets(self) -> Sequence[Listing]:
         """Perpetuals, USD-collateralised, active or pre-listed. The base is
         the venue's asset name without its session suffix (AAPL_24_5 -> AAPL)."""
         out: list[Listing] = []
         for m in await self._get("/markets"):
-            if (
-                m.get("type") != "PERPETUAL"
-                or m.get("status") not in _LISTED_STATUSES
-                or m.get("collateralAssetName") != "USD"
-            ):
-                continue
-            asset = m.get("assetName") or m["name"].rsplit("-", 1)[0]
-            out.append(Listing(symbol=m["name"], base=_SESSION_SUFFIX.sub("", asset).upper()))
+            if self._is_listed(m):
+                asset = m.get("assetName") or m["name"].rsplit("-", 1)[0]
+                out.append(Listing(symbol=m["name"], base=_SESSION_SUFFIX.sub("", asset).upper()))
         return out

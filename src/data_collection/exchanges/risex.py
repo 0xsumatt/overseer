@@ -4,10 +4,10 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
 
@@ -68,6 +68,11 @@ class RiseScraper(BaseExchangeScraper):
     market_type: ClassVar[MarketType] = MarketType.PERP       # perp-only venue
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
     rate_limit: ClassVar[tuple[int, int]] = (300, 20)
+    MOVING: ClassVar[frozenset[str]] = frozenset({
+        "mark_price", "index_price", "last_price", "high_24h", "low_24h", "change_24h",
+        "quote_volume_24h", "open_interest", "next_funding_time", "last_cumulative_funding",
+        "accumulated_funding", "predicted_funding_rate", "current_funding_rate", "funding_rate_8h",
+    })
 
     _MARKET_MAP_TTL: ClassVar[float] = 1800.0
     # The REST current_funding_rate repeats the last settlement and
@@ -132,6 +137,13 @@ class RiseScraper(BaseExchangeScraper):
         bids, asks = ([(row["price"], row["quantity"]) for row in book.get(side) or []]
                       for side in ("bids", "asks"))
         return self._top_of_book(symbol, bids, asks)
+
+    async def fetch_book(self, symbol: str) -> dict[str, list[tuple[Any, Any]]]:
+        """The order book, up to 250 levels a side, as (price, size) under "bid"
+        and "ask"."""
+        book = await self._get("/orderbook", market_id=str(await self._market_id(symbol)), limit="250")
+        return {side: [(row["price"], row["quantity"]) for row in book.get(f"{side}s") or []]
+                for side in ("bid", "ask")}
 
     async def fetch_ohlcv(
         self, symbol: str, interval: Timeframe, since: datetime
@@ -207,15 +219,19 @@ class RiseScraper(BaseExchangeScraper):
             interval_ns = int(m.get("funding_interval", 0) or 0)
             estimate = estimates.get(str(m.get("market_id")))
             next_funding = (estimate or m).get("next_funding_time")
-            out.append(self._snapshot(
-                symbol, now,
-                open_interest=m.get("open_interest") or 0, volume=m.get("quote_volume_24h") or 0,
-                mark=m.get("mark_price") or 0, index=self._dec(m["index_price"]),
-                rate=estimate.get("estimated_rate") if estimate else None,
-                hours=max(1, interval_ns // (3600 * _NS)),
-                next_funding=_from_ns(next_funding) if next_funding else None,
-            ))
+            with self._if_readable(symbol):
+                out.append(self._snapshot(
+                    symbol, now,
+                    open_interest=m.get("open_interest") or 0, volume=m.get("quote_volume_24h") or 0,
+                    mark=m.get("mark_price") or 0, index=self._dec(m["index_price"]),
+                    rate=estimate.get("estimated_rate") if estimate else None,
+                    hours=max(1, interval_ns // (3600 * _NS)),
+                    next_funding=_from_ns(next_funding) if next_funding else None,
+                ))
         return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        return {name: self._fixed(m) for name, m in (await self._market_map(refresh=True)).items()}
 
     async def fetch_venue_volume(self) -> dict:
         markets = await self._market_map(refresh=True)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+import logging
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
@@ -18,6 +20,8 @@ from core.models import (
 )
 from data_collection.http import HttpClient
 from data_collection.ratelimit import RateLimiter
+
+log = logging.getLogger("overseer.exchanges")
 
 _SCHEDULES = frozenset({1, 2, 4, 8})     # hours between funding payments
 
@@ -48,9 +52,13 @@ class BaseExchangeScraper:
     # How long after a settlement the venue's funding history is final; the
     # hourly funding job waits this long past the hour (QFEX: 5 minutes).
     SETTLED_AFTER: ClassVar[timedelta] = timedelta(0)
+    # Figures the venue sends among a market's rules that move by themselves:
+    # prices, volumes, open interest. fetch_rules leaves them out.
+    MOVING: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(self, http: HttpClient | None = None) -> None:
         self.http = http if http is not None else self._build_http()
+        self._left_out: set[str] = set()     # markets _if_readable has reported
 
     def _build_http(self) -> HttpClient:
         """The venue's own rate-limited HttpClient."""
@@ -87,6 +95,18 @@ class BaseExchangeScraper:
         (Binance) loop internally."""
         raise UnsupportedCapability(self.exchange, "fetch_liquidity")
 
+    async def fetch_liquidity_all(self) -> Sequence[LiquiditySnapshot]:
+        """fetch_liquidity for every perp the venue lists. Where that would take
+        a request for each, the venue has its own way."""
+        return await self.fetch_liquidity([m.symbol for m in await self.fetch_markets()])
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """What the venue lays down for each perp it publishes, delisted ones
+        too, by symbol: leverage and margin limits, fees, funding caps, sizes,
+        hours, status. As sent, less whatever moves with the market; '' holds
+        what applies to all of them."""
+        raise UnsupportedCapability(self.exchange, "fetch_rules")
+
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
         """Current best bid/ask, for the orderbook jobs and for alerts."""
         raise UnsupportedCapability(self.exchange, "fetch_bbo")
@@ -97,6 +117,24 @@ class BaseExchangeScraper:
         reduce-only (winding down) markets are left out; a market merely closed
         for its trading session still counts as listed."""
         raise UnsupportedCapability(self.exchange, "fetch_markets")
+
+    def _fixed(self, market: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in market.items() if name not in self.MOVING}
+
+    @contextmanager
+    def _if_readable(self, symbol: str) -> Iterator[None]:
+        """Leave a market out when a figure it needs is missing or no number,
+        as before a listing's first price, rather than lose the whole venue's.
+        Logged once for each spell of it."""
+        try:
+            yield
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            if symbol not in self._left_out:
+                self._left_out.add(symbol)
+                log.warning("%s: leaving out %s, which it sends without a figure we need (%r)",
+                            self.exchange, symbol, exc)
+        else:
+            self._left_out.discard(symbol)
 
     async def fetch_venue_volume(self) -> dict:
         """Venue-WIDE 24h quote volume across ALL markets, as

@@ -12,6 +12,7 @@ import asyncpg
 import pytest
 
 from core.config import SITE_URL
+from core.dividends import Dividends
 from core.funding_payments import Payment
 from core.symbols import read_symbols
 from data_collection.http import HttpError
@@ -99,7 +100,7 @@ async def store(database):
         CREATE TABLE funding_rates (
             exchange text, symbol text, ts timestamptz, rate numeric, interval_hours int);
         """)
-    for migration in ("024_usual_costs", "026_usual_gaps", "027_telegram_alerts"):
+    for migration in ("024_usual_costs", "026_usual_gaps", "027_telegram_alerts", "029_dividends"):
         await database.execute(Path(f"migrations/{migration}.sql").read_text())
     store = Storage("")
     store._pool = await asyncpg.create_pool(
@@ -352,6 +353,21 @@ async def test_a_stocks_gap_carries_a_warning_and_a_likely_dividend_is_left_out(
     await start().prices_read("NVDA")
     assert len(telegram.sent_to(ANNA)) == 1
 
+    # The calendar knows better than the funding, and what it says a dividend
+    # accounts for is taken off: 1% of $50,000 here.
+    ex_date = market.now.date() + timedelta(days=2)
+    await database.execute("INSERT INTO dividend_calendar VALUES ('NVDA', $1)", market.now)
+    await database.execute("INSERT INTO dividends VALUES ('NVDA', $1, 500, $2)", ex_date, market.now)
+    for bullet_bps, messages in ((480, 1), (520, 2)):       # news again from twice the first one's 199
+        await market.capture(bullet_bps)
+        await start().prices_read("NVDA")
+        assert len(telegram.sent_to(ANNA)) == messages, bullet_bps
+    lines = telegram.sent_to(ANNA)[-1]["text"].split("\n")
+    left, costs = (float(re.search(r"([\d.]+) bps", line)[1]) for line in (lines[0], lines[3]))
+    assert left == pytest.approx(520 - costs - 100, abs=0.2)
+    assert lines[3].endswith(f" bps and a 100.0 bps dividend on {ex_date:%-d %b} are taken off.")
+    assert lines[4].endswith("Check it now</a>")
+
 
 async def test_an_assets_own_alert_is_used_instead_of_the_one_for_every_asset(market, start, telegram, store) -> None:
     await market.start()
@@ -384,12 +400,13 @@ async def test_one_person_out_of_reach_holds_nobody_up_and_is_tried_again(
     assert checks._notifier.messages == ["recovered telegram:gaps"]
 
 
-async def test_funding_payments_go_to_whoever_asked_for_that_much_best_first(market, start, telegram, store) -> None:
+async def test_funding_payments_go_to_whoever_asked_for_that_much_best_first(market, start, telegram, store, registry) -> None:
     for chat_id, asset, level in ((ANNA, "", 5), (BEN, "", 50), (BEN, "KORU", 10), (CAT, "KORU", 25)):
         await store.save_chat_alert(chat_id, "funding", asset, level, MAX_ALERTS)
     at = datetime(2026, 12, 28, 8, tzinfo=timezone.utc)
+    unknown = Dividends(registry, datetime(2026, 11, 10, tzinfo=timezone.utc))       # far from any date we have
     samsung, koru = Payment("binance_perp", "bybit_perp", 101.0, 20.8), Payment("hyperliquid_xyz", "bybit_perp", 48.9, 28.1)
-    await start().payments_found({"KORU": koru, "SAMSUNG": samsung, "BTC": Payment("lighter", "bullet", 5.5, 1.7)}, at)
+    await start().payments_found({"KORU": koru, "SAMSUNG": samsung, "BTC": Payment("lighter", "bullet", 5.5, 1.7)}, at, unknown)
     (everything,), (both,) = telegram.sent_to(ANNA), telegram.sent_to(BEN)
     advice = "Close within a couple of minutes: prices soon give it back."
     warning = "Check for a dividend first: whoever is short pays it."
@@ -412,7 +429,7 @@ async def test_funding_payments_go_to_whoever_asked_for_that_much_best_first(mar
     # another asset does not make the first two news again.
     for payments, messages in (({"KORU": koru, "SAMSUNG": samsung}, 1), ({"BTC": Payment("lighter", "bullet", 9, 1)}, 2),
                                ({"KORU": koru, "SAMSUNG": samsung}, 2)):
-        await start().payments_found(payments, at + timedelta(hours=1))
+        await start().payments_found(payments, at + timedelta(hours=1), unknown)
         assert len(telegram.sent_to(ANNA)) == messages
     assert len(telegram.sent_to(BEN)) == 1
 

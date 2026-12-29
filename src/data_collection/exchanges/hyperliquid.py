@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar
 
@@ -98,29 +98,49 @@ class HyperliquidScraper(BaseExchangeScraper):
         rows = await self._info("fundingHistory", coin=symbol, startTime=self._to_ms(since))
         return [self._funding(r["coin"], self._from_ms(r["time"]), r["fundingRate"], 1) for r in rows]
 
-    async def fetch_liquidity(
-        self, symbols: Sequence[str]
-    ) -> Sequence[LiquiditySnapshot]:
-        symbols_by_dex: dict[str, set[str]] = {}
-        for symbol in symbols:
-            symbols_by_dex.setdefault(self._dex_for_symbol(symbol), set()).add(symbol)
-
+    async def _readings(self, dex: str, wanted: Collection[str] | None = None) -> list[LiquiditySnapshot]:
+        """A dex's perps now: the `wanted` ones, or every one listed."""
         now = datetime.now(timezone.utc)
         next_funding = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
         out: list[LiquiditySnapshot] = []
-        for dex, wanted in symbols_by_dex.items():
-            meta, contexts = await self._info("metaAndAssetCtxs", dex=dex)
-            for asset, ctx in zip(meta["universe"], contexts):
-                if asset["name"] not in wanted:
-                    continue
+        meta, contexts = await self._info("metaAndAssetCtxs", dex=dex)
+        for asset, ctx in zip(meta["universe"], contexts):
+            name = asset["name"]
+            if asset.get("isDelisted") if wanted is None else name not in wanted:
+                continue
+            with self._if_readable(name):
                 out.append(self._snapshot(
-                    asset["name"], now,
+                    name, now,
                     open_interest=ctx["openInterest"], volume=ctx["dayNtlVlm"],
                     mark=ctx.get("markPx") or ctx.get("oraclePx"), index=self._dec(ctx["oraclePx"]),
                     rate=ctx.get("funding"), hours=1, next_funding=next_funding,
                     premium=ctx.get("premium"),
                 ))
         return out
+
+    async def fetch_liquidity(
+        self, symbols: Sequence[str]
+    ) -> Sequence[LiquiditySnapshot]:
+        symbols_by_dex: dict[str, set[str]] = {}
+        for symbol in symbols:
+            symbols_by_dex.setdefault(self._dex_for_symbol(symbol), set()).add(symbol)
+        return [reading for dex, wanted in symbols_by_dex.items()
+                for reading in await self._readings(dex, wanted)]
+
+    async def fetch_liquidity_all(self) -> Sequence[LiquiditySnapshot]:
+        return await self._readings(self.dex)
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """Each market's `meta` entry. '' holds the dex's margin tables, which
+        those refer to, with the native dex's fee schedule or a HIP-3 deployer's
+        own terms: its open-interest caps, funding multipliers and accounts."""
+        meta = await self._info("meta", dex=self.dex)
+        rules = {asset["name"]: asset for asset in meta.pop("universe")}
+        if self.dex:
+            meta["deployer"] = next(dex for dex in await self._info("perpDexs") if dex and dex["name"] == self.dex)
+        else:
+            meta["fees"] = (await self._info("userFees", user=f"0x{0:040x}"))["feeSchedule"]
+        return {**rules, "": meta}
 
     async def fetch_venue_volume(self) -> dict:
         async def volume(kind: str, dex: str = "") -> Any:

@@ -10,6 +10,7 @@ from decimal import Decimal
 from core.enums import Side
 from core.models import LargeTrade, Liquidation, Trade, WalletFill
 from data_collection.streams import BaseExchangeStream
+from data_collection.uptime import ANSWERED, FAILED, Uptime
 from data_collection.ws import WsClient
 from scheduler.capture import SettlementCapture
 from scheduler.jobs import JobOutcome, _record_and_alert
@@ -59,9 +60,9 @@ def route(
     tracked: Collection[str],
     large_trade_usd: Decimal | None,
 ) -> tuple[list[Trade], list[WalletFill], list[LargeTrade]]:
-    """Split parsed trades into those for the flow and tape (the configured
-    markets; every one when `configured` is None), tracked wallets' fills and
-    large trades."""
+    """Split parsed trades into those for the tape (the configured markets;
+    every one when `configured` is None), tracked wallets' fills and large
+    trades."""
     mine = list(records) if configured is None else [r for r in records if r.symbol in configured]
     fills = [fill for r in records for fill in wallet_fills(r, tracked)] if tracked else []
     large = ([large_trade(r) for r in records if r.notional >= large_trade_usd]
@@ -124,13 +125,14 @@ async def run_stream(
     large_trade_usd: Decimal | None = None,
     liquidation_usd: Decimal | None = None,
     backfill: Backfill | None = None,
+    uptime: Uptime | None = None,
 ) -> None:
-    """One venue's trade stream, or its liquidation stream. Configured markets
-    feed the 1-minute flow and the settlement tape; every subscribed market
-    (all of them, where `stream.all_markets`) feeds the tracked wallets' fills
-    and large trades, and liquidations of at least `liquidation_usd`."""
+    """One venue's trade stream, or its liquidation stream. Every subscribed
+    market (all of them, where `stream.all_markets`) feeds the 1-minute flow,
+    the tracked wallets' fills and large trades, and liquidations of at least
+    `liquidation_usd`; the settlement tape stays on the configured ones."""
     tape = WriteBuffer(storage, "write_trades")
-    flow = FlowBuffer(storage)
+    flow = FlowBuffer(storage, stream.replayed_trades)
     fills = WriteBuffer(storage, "write_wallet_fills")
     large = WriteBuffer(storage, "write_large_trades")
     liquidated = WriteBuffer(storage, "write_liquidations")
@@ -149,11 +151,10 @@ async def run_stream(
         trades = [r for r in records if isinstance(r, Trade)]
         if not trades:
             return
+        flow.add(trades)
         mine, matched, big = route(trades, configured=configured, tracked=tracked,
                                    large_trade_usd=large_trade_usd)
-        if mine:
-            flow.add(mine)
-            tape.add(mine if gate is None else [r for r in mine if gate.is_open(exchange, r.symbol)])
+        tape.add(mine if gate is None else [r for r in mine if gate.is_open(exchange, r.symbol)])
         fills.add(matched)
         large.add(big)
 
@@ -220,6 +221,8 @@ async def run_stream(
             if stop.is_set():
                 return
             health = client.health()
+            if uptime is not None:
+                uptime.note(stream.exchange, "stream", ANSWERED if health.connected else FAILED)
             total_written = sum(b.written for b in buffers.values()) + flow.written
             total_dropped = sum(b.dropped for b in buffers.values())
             written_delta = total_written - seen_written

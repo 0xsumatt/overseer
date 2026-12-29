@@ -304,16 +304,28 @@
   }
   .chip[aria-pressed="false"] .chip-swatch { @apply opacity-30; }
   /* A chip can wrap a checkbox, for multiple choice inside a form: checked
-     reads exactly like pressed. */
+     reads exactly like pressed. A menu's options that can be ticked draw the
+     same box. */
   .chip:has(> input:checked) { @apply border-line-strong bg-panel2 text-body; }
   .chip:has(> input:disabled) { @apply cursor-not-allowed opacity-50 hover:border-line hover:text-faint; }
-  .chip > input[type="checkbox"] {
+  .chip > input[type="checkbox"],
+  .menu-item[role="menuitemcheckbox"]::before {
+    content: '';
     appearance: none;
     @apply m-0 h-3.5 w-3.5 shrink-0 cursor-pointer rounded-none border border-line-strong bg-ink;
   }
-  .chip > input[type="checkbox"]:checked {
+  .chip > input[type="checkbox"]:checked,
+  .menu-item[role="menuitemcheckbox"][aria-checked="true"]::before {
     @apply border-body bg-body;
     box-shadow: inset 0 0 0 2px theme('colors.ink');
+  }
+  /* A dash: only some of what the option stands for is ticked. */
+  .menu-item[aria-checked="mixed"]::before {
+    border-color: currentColor;
+    background-image: linear-gradient(currentColor, currentColor);
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 6px 2px;
   }
   .chip > input[type="checkbox"]:disabled { @apply cursor-not-allowed; }
 

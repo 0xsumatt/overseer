@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from datetime import datetime, timezone
+import time
+from collections import defaultdict
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,9 +15,11 @@ from core.enums import Exchange, MarketType, Side
 from core.models import Trade
 from data_collection.exchanges.hyperliquid import HyperliquidScraper
 from data_collection.exchanges.hyperliquid_ws import HyperliquidTradesStream
-from scheduler.streams import route
+from scheduler import streams
+from scheduler.streams import route, run_stream
 from core.symbols import read_symbols
-from fakes import FakeHTTP
+from fakes import FakeHTTP, FakeNotifier
+from storage import buffer
 from scheduler.targets import load_stream_targets
 
 D = Decimal
@@ -48,7 +55,7 @@ def test_wallet_fills_take_the_accounts_own_side_and_maker_from_the_aggressor():
     assert {(f.wallet, f.side, f.maker) for f in fills} == {(OTHER, Side.BUY, False), (WINTERMUTE, Side.SELL, True)}
 
 
-def test_flow_keeps_configured_markets_while_wallets_and_large_trades_see_every_market():
+def test_the_tape_keeps_configured_markets_while_wallets_and_large_trades_see_every_market():
     records = [trade("BTC", price="100000"), trade("PEPE", price="0.01", amount="100"),
                trade("xyz:NVDA", price="200", amount="499.99")]
     mine, fills, large = route(records, configured={"BTC"}, tracked={WINTERMUTE}, large_trade_usd=D(100000))
@@ -57,6 +64,90 @@ def test_flow_keeps_configured_markets_while_wallets_and_large_trades_see_every_
     # Exactly at the threshold counts; a cent under does not.
     assert [t.symbol for t in large] == ["BTC"]
     assert route(records, configured=None, tracked=(), large_trade_usd=None)[0] == records
+
+
+class Store:
+    """Keeps what each write was given, by the write's name."""
+
+    def __init__(self):
+        self.written = defaultdict(list)
+
+    def __getattr__(self, name):
+        async def write(records):
+            self.written[name] += records
+            return len(records)
+        return write
+
+
+async def test_the_minute_flow_covers_every_market_and_the_tape_only_configured_ones(monkeypatch):
+    def frame(tid, coin):
+        return json.dumps({"channel": "trades", "data": [
+            {"coin": coin, "side": "B", "px": "10", "sz": "2", "time": int(time.time() * 1000), "tid": tid,
+             "users": [OTHER, WINTERMUTE]}]}).encode()
+
+    class Socket:
+        """Delivers a trade of three markets, then the scheduler stops."""
+
+        def __init__(self, *_, on_payload, **__):
+            self.on_payload = on_payload
+
+        async def run(self, stop):
+            for tid, coin in enumerate(("BTC", "PEPE", "xyz:NVDA")):
+                self.on_payload(frame(tid, coin))
+            stop.set()
+
+        def send(self, frames):
+            pass
+
+    monkeypatch.setattr(streams, "WsClient", Socket)
+    monkeypatch.setattr(buffer, "GRACE_SECONDS", -120)      # the running minute is written too
+    store = Store()
+    stream = HyperliquidTradesStream(["BTC"], all_markets=True, dexes=["xyz"], http=FakeHTTP({"meta": {"universe": []}}))
+    await run_stream(stream, store, FakeNotifier(), {}, asyncio.Event())
+    symbols = {write: [record.symbol for record in records] for write, records in store.written.items()}
+    assert symbols == {"write_trade_flow": ["BTC", "PEPE", "xyz:NVDA"], "write_trades": ["BTC"]}
+
+
+async def test_trades_sent_again_on_connecting_fill_gaps_and_are_never_counted_twice(monkeypatch):
+    noon = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+    store = Store()
+    flow = buffer.FlowBuffer(store, replayed_trades=4)
+
+    def hear(clock, *trades):
+        """One frame, arriving `clock` seconds past noon: (market, id, when)."""
+        monkeypatch.setattr(buffer, "time", SimpleNamespace(time=lambda: noon.timestamp() + clock))
+        flow.add([replace(trade(symbol), trade_id=str(tid), ts=noon + timedelta(seconds=when))
+                  for symbol, tid, when in trades])
+
+    hear(20, ("BTC", 4, 17), ("BTC", 5, 18), ("BTC", 6, 19))
+    # The connection drops and opens again: they come a second time, with one missed.
+    hear(55, ("BTC", 4, 17), ("BTC", 5, 18), ("BTC", 6, 19), ("BTC", 7, 40))
+    # A busy market's last four began partway through 11:59, seconds ago. A quiet
+    # one's go back to 11:51, a minute that may have begun before them; 11:55 is whole.
+    hear(3, ("ETH", 1, -6), ("ETH", 2, -5), ("ETH", 3, 1), ("ETH", 4, 2))
+    hear(55, ("PEPE", 1, -540), ("PEPE", 2, -300), ("PEPE", 3, -290), ("PEPE", 4, 45))
+    # Fewer than four are all a market ever traded: whole, but for what is days old.
+    hear(56, ("NEW", 1, -200_000), ("NEW", 2, -3_000), ("NEW", 3, -2_999))
+    # A large order's fills come live, just after their minute ended.
+    hear(60.4, *(("SOL", tid, 59.9) for tid in range(9)))
+    monkeypatch.setattr(buffer, "time", SimpleNamespace(time=lambda: noon.timestamp() + 600))
+    await flow.flush()
+    counted = {(row.symbol, f"{row.bucket:%H:%M}"): row.trades for row in store.written["write_trade_flow"]}
+    assert counted == {("BTC", "12:00"): 4, ("ETH", "12:00"): 2, ("PEPE", "11:55"): 2, ("PEPE", "12:00"): 1,
+                       ("NEW", "11:10"): 2, ("SOL", "12:00"): 9}
+
+
+async def test_a_minute_opens_and_closes_at_its_first_and_last_trades(monkeypatch):
+    noon = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+    store = Store()
+    flow = buffer.FlowBuffer(store)
+    monkeypatch.setattr(buffer, "time", SimpleNamespace(time=lambda: noon.timestamp() + 10))
+    # An order that fills at three prices does so in one moment, in this order; a
+    # later frame brings one made before them.
+    for frame in ([(5, "101"), (5, "102"), (5, "103")], [(4, "100")]):
+        flow.add([replace(trade(price=price), trade_id=price, ts=noon + timedelta(seconds=when)) for when, price in frame])
+        [minute] = flow._buckets.values()
+        assert minute.close == D("103") and minute.open == D(frame[0][1])
 
 
 async def test_hyperliquid_backfill_pages_until_a_short_page():

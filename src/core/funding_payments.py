@@ -31,10 +31,11 @@ class Payment:
     long: str
     pays_bps: float          # what the two receive between them
     cost_bps: float          # to open and close both, taker fees included
+    dividend_bps: float = 0.0       # what a dividend accounts for: it is paid through funding, and the price falls by it
 
     @property
     def left_bps(self) -> float:
-        return self.pays_bps - self.cost_bps
+        return self.pays_bps - self.cost_bps - self.dividend_bps
 
 
 def _received_bps(venue: str, rate: float, short: bool) -> float:

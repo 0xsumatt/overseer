@@ -8,8 +8,8 @@ money need only be tied up for minutes. Every rate is read again first, and the 
 books of any asset that could pay enough, so the sums are of that moment.
 
 Discord hears of every payment leaving OVERSEER_FUNDING_ALERT_BPS after costs, and
-people of those past the level they chose (scheduler/telegram_alerts.py). Neither
-hears of a stock that looks to be paying a dividend (core/dividends.py).
+people of those past the level they chose (scheduler/telegram_alerts.py). A dividend
+is paid through funding too, and is taken off (core/dividends.py).
 """
 
 from __future__ import annotations
@@ -19,11 +19,12 @@ import contextlib
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from core.asset_summary import QUOTE_SIZE, Quote, newest_capture, quotes
-from core.dividends import WARNING, is_stock
+from core.dividends import WARNING, Dividends
 from core.execution_fees import execution_listings
 from core.execution_history import captured_fills, history_assets
 from core.formats import bps, utc_minute
@@ -32,7 +33,7 @@ from core.price_gaps import HISTORY, stopped
 from core.symbols import SymbolRegistry
 from data_collection.exchanges.registry import REGISTRY
 from data_collection.execution_reader import ExecutionReader, ReaderFailure
-from scheduler.dividends import likely_dividends
+from scheduler.dividends import read_dividends, taken_off
 from scheduler.jobs import JobOutcome, _record_and_alert
 from scheduler.notify import Channel, DiscordNotifier, trade_link
 from scheduler.telegram import LEVELS
@@ -50,14 +51,14 @@ def venue_market(registry: SymbolRegistry, asset: str, venue: str) -> tuple[str,
     return REGISTRY[venue].exchange.value, execution_listings(registry, asset)[venue]
 
 
-def described(registry: SymbolRegistry, asset: str, at: datetime, payment: Payment, name: Callable[[str], str],
+def described(dividends: Dividends, asset: str, at: datetime, payment: Payment, name: Callable[[str], str],
               bold: tuple[str, str]) -> str:
     """A payment in words, for a chat that writes bold and names venues its own way."""
     return "\n".join([
         f"{bold[0]}{asset} funding at {utc_minute(at)}: {bps(payment.left_bps)} left after costs{bold[1]}",
         f"Short on {name(payment.short)}, long on {name(payment.long)}: pays {bps(payment.pays_bps)}",
-        f"Costs of {bps(payment.cost_bps)} are taken off. Close within a couple of minutes: prices soon give it back.",
-        *([WARNING] if is_stock(registry, asset) else []),
+        f"{taken_off(payment, dividends.current(asset))} Close within a couple of minutes: prices soon give it back.",
+        *([WARNING] if dividends.unsure(asset) else []),
     ])
 
 
@@ -101,7 +102,7 @@ async def prices_now(storage: Storage, reader: ExecutionReader, registry: Symbol
 async def check_funding_payments(
     storage: Storage, notifier: DiscordNotifier, state: dict[str, str], registry: SymbolRegistry,
     reader: ExecutionReader, read_rates: Sequence[Callable[[], Awaitable[None]]], discord_bps: float,
-    tell_people: Callable[[Mapping[str, Payment], datetime], Awaitable[None]] | None = None,
+    tell_people: Callable[[Mapping[str, Payment], datetime, Dividends], Awaitable[None]] | None = None,
 ) -> None:
     """Find what the coming hour's payments leave after costs, tell Discord of those
     leaving `discord_bps`, and pass them all to `tell_people`."""
@@ -110,22 +111,29 @@ async def check_funding_payments(
     # A payment has to bring more than it must leave, so most need no order books.
     worth_a_look = max(1.0, min(discord_bps, LEVELS[0]))
     found: dict[str, Payment] = {}
+    dividends = Dividends(registry, now)
     looked, posted, error = 0, 0, None
     try:
         # An exchange slow to answer is judged on what it said minutes ago.
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(asyncio.gather(*(read() for read in read_rates)), READ_SECONDS)
-        for asset, rates in (await rates_due(storage, registry, at, now)).items():
-            looked += 1
+        due = await rates_due(storage, registry, at, now)
+        looked = len(due)
+        # A dividend comes as funding, so these payments can be the first sign of one.
+        coming = [dict(zip(("exchange", "symbol"), venue_market(registry, asset, venue)), ts=at, rate=rate)
+                  for asset, rates in due.items() for venue, rate in rates.items()]
+        dividends = await read_dividends(storage, registry, due, now, coming)
+        for asset, rates in due.items():
             if most_paid_bps(rates) < worth_a_look:
                 continue
-            # A dividend comes as funding, so this payment can be the first sign of one.
-            coming = [dict(zip(("exchange", "symbol"), venue_market(registry, asset, venue)), ts=at, rate=rate)
-                      for venue, rate in rates.items()]
-            if await likely_dividends(storage, registry, [asset], now, coming):
-                log.info("%s: funding left out as a likely dividend", asset)
+            dividend = dividends.current(asset)
+            if dividend is not None and dividend.per_share is None:
+                log.info("%s: funding left out as a dividend", asset)
                 continue
-            payment = best_payment(rates, await prices_now(storage, reader, registry, asset, now))
+            prices = await prices_now(storage, reader, registry, asset, now)
+            payment = best_payment(rates, prices)
+            if payment is not None and dividend is not None:
+                payment = replace(payment, dividend_bps=dividend.bps(prices[payment.short].mid))
             if payment is not None:
                 found[asset] = payment
         for asset, payment in found.items():
@@ -133,7 +141,7 @@ async def check_funding_payments(
                 def linked(venue: str, asset: str = asset) -> str:
                     return trade_link(*venue_market(registry, asset, venue))
 
-                await notifier.digest("📈 " + described(registry, asset, at, payment, linked, ("**", "**")), Channel.FUNDING)
+                await notifier.digest("📈 " + described(dividends, asset, at, payment, linked, ("**", "**")), Channel.FUNDING)
                 posted += 1
     except Exception as exc:
         log.exception("funding payment check failed")
@@ -141,4 +149,4 @@ async def check_funding_payments(
     _record_and_alert(JobOutcome("alert:funding-payments", "fail" if error else "ok", looked, posted, error, now),
                       storage, notifier, state)
     if tell_people is not None:
-        await tell_people(found, at)
+        await tell_people(found, at, dividends)

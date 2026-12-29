@@ -6,10 +6,11 @@ QFEX, which lists traditional assets only. Two independent processes sharing one
 TimescaleDB:
 
 * **scheduler** — async ingest: OHLCV bars, settled funding, OI/volume and
-  top-of-book snapshots per `symbols.toml`; public trade streams (1-minute flow
-  for configured markets, tracked wallets' fills and large trades from every
-  Hyperliquid and Lighter market); and five-minute execution samples and order-book
-  depth for every asset.
+  top-of-book snapshots per `symbols.toml`; public trade streams (1-minute flow,
+  tracked wallets' fills and large trades from every Hyperliquid and Lighter
+  market); five-minute execution samples and order-book depth for every asset; and,
+  from every market of every venue, what cannot be fetched again later (see
+  Time-limited data).
 * **web** — Flask public analytics dashboard (price, bid–ask spread and
   volume/open-interest charts; spot-perp basis; funding; flow; wallets;
   order-book depth), execution-cost and margin calculators, an anonymous
@@ -50,7 +51,8 @@ What gets scraped lives in `symbols.toml` (venues × assets), read once at
 startup: restart the scheduler and reload the web app after changing it. The
 scheduler refuses to start on a bad file.
 
-`[asset_metadata.*]` gives an asset its class, group and label. Display names are
+`[asset_metadata.*]` gives an asset its class, group and label, and in `ex_dates`
+the dividends our calendar lacks (see Dividends). Display names are
 `VENUE_NAMES` in `src/core/symbols.py`, and `[hyperliquid_deployers.*]` for HIP-3
 deployers (`hip3:tradexyz`). `[referrals]` maps an exchange id to our sign-up
 link, shown only to visitors known to be outside the UK (deployment step 7).
@@ -191,21 +193,48 @@ fetches that markup, so there is one way to draw one.
 ## Dividends
 
 A perp falls with its stock when a dividend is paid, and the exchanges make up for it
-through funding, charged to whoever is short: some in one go, some over the hours
-before. Until then they price the stock far apart, which looks like a gap and is only
-the dividend about to change hands. On 14 December 2026 EWY was 5% dearer on Binance
-than on Hyperliquid; hours later Binance charged everyone short there 11.6%.
+through funding, charged to whoever is short. Binance and RISEx charge it in one go at
+01:00 UTC on the ex-date (00:00 in summer, and 23:00 the evening before for Korean
+stocks), except on leveraged funds such as TQQQ and KORU. Elsewhere it seeps out over
+the hours or days before. Until then they price the stock far apart, which looks like a
+gap and is only the dividend about to change hands. On 14 December 2026 EWY was 5%
+dearer on Binance than on Hyperliquid; hours later Binance charged everyone short there
+11.6%.
 
-No exchange publishes the dates for programs to read, so `core/dividends.py` goes by
-the funding. Once any exchange has paid a stock's longs 40 bps or more within a day, it
-counts as a likely dividend for three days: **Price gaps** shows no profit on it, and no
-alert about its price or its funding goes out. That can be hours late, so any other
-stock with something left carries a warning.
+So from five days before an ex-date to the end of it, the dividend is taken off what a
+price gap or a funding payment leaves, on **Price gaps** and in every alert. One whose
+size we do not know takes off everything. Asset pages show the next. What
+`core/dividends.py` goes by:
 
-Over the 30 days to 28 December 2026 this marked EWY, KORU and SAMSUNG, and by mistake
-MSTR and NET for three or four days. On 17 days of last prices from Binance, Bybit and
-Hyperliquid it held back 19 of 30 price gap alerts on those three, among them 11 of the
-16 that would have lost money, and none of 191 on other stocks.
+* **US companies**: Backpack's calendar, up to 90 days ahead
+  (`/api/v1/stocks/corporateActions`), read hourly into `dividends` by
+  `dividends:hourly`. `dividend_calendar` lists the stocks it covers.
+* **EWY, KORU and SAMSUNG**: `ex_dates` in `symbols.toml`, typed from what their issuers
+  publish; each says where. **They run out**: KORU's for 2027 were not published on
+  29 December 2026, and the others end that year. A new fund or foreign stock needs
+  its own.
+* **A guess**, for funds, for SAMSUNG and for any stock whose calendar has not been
+  read for three days. Once an exchange has paid its longs 40 bps or more within a day
+  for no reason we know, it counts as a likely dividend for three days. That can be
+  hours late, so without one these still carry a warning.
+
+Checked on 29 December 2026. Binance pays each dividend as funding of its own, so its
+history is an answer sheet. Over 44 days the calendar had 40 of 43 US companies' on
+the exact day and to within 0.4 bps, among them all 17 of 40 bps or more; it lacked
+EQT, GE Vernova and Rocket Lab. It had none of three foreign companies' (TSM, SKHY,
+CCJ) and 9 of 17 funds'.
+
+On 45 days of prices from Binance, Bybit and Hyperliquid, dividends made gaps of 10 bps
+or more after costs on EWY, KORU and SAMSUNG for 200 hours. The guess alone, used until
+then, let 18 of them through and the dates none. It also marked AMD, CRCL, MSTR and NET
+for 518 hours between them, when none had a dividend. Prices began to part five days
+ahead on SAMSUNG and four on EWY, and met within the hour once it was paid. But a gap is
+measured against the past 24 hours, so for half a day after they seem to part the other
+way, by up to 646 bps on EWY: hence the whole ex-date.
+
+Others looked at: Bybit's `/v5/market/corporate-action` had only stock splits, and
+QFEX's `/calendar` has earnings. RISEx's `/v1/dividend-history` lists each dividend as
+it is applied, too late to warn of it but good for checking.
 
 ## Funding payments
 
@@ -214,7 +243,7 @@ can earn a whole payment. But opening and closing on two exchanges costs far mor
 most payments bring: 25% a year is 0.3 bps an hour, against about 19 bps of costs. So
 an alert never goes by the rate, only by what one payment leaves after costs
 (`core/funding_payments.py`). In the week to 28 December 2026 ten did, on two stocks
-with a dividend coming, which are now left out (see Dividends).
+with a dividend coming, which is now taken off (see Dividends).
 
 `scheduler/funding_payments.py` looks five minutes before each hour, when a rate has
 all but settled, and first reads every rate again and the books of any asset that could
@@ -307,7 +336,7 @@ The scheduler keeps one public trade socket per venue with `stream` set in
 
 | Kept | Where | From |
 | --- | --- | --- |
-| 1-minute flow (volume, taker split, large-trade count, OHLC) | `trades_1m` | configured markets |
+| 1-minute flow (volume, taker split, large-trade count, OHLC) | `trades_1m` | every subscribed market |
 | Raw trades around funding settlements | `trades` | configured markets |
 | Every fill of a tracked wallet: its own side, maker or taker | `wallet_fills` | every subscribed market |
 | Trades of at least `large_trade_usd`, with both accounts | `large_trades` | every subscribed market |
@@ -324,6 +353,56 @@ sharing a label show as one wallet. The labels come from a community list, so ch
 an address on-chain before relying on one. After an outage the scheduler fetches
 up to an hour of their missed fills, but not large trades. Neither venue serves
 position history, so a wallet's Position chart starts when you add it.
+
+Hyperliquid opens each market's feed with its last 30 trades, on every connection.
+Each trade is counted once by its id, so they fill in minutes missed while
+disconnected instead of being counted twice. The minutes a connection drops and opens
+in can still be short of a few trades, on every venue.
+
+## Time-limited data
+
+Most of what is stored here could be fetched again tomorrow. This could not: the
+exchanges do not serve its history, or only a few days of it, so it is worth more
+the longer it runs. It covers every perpetual a venue lists (Binance's and Bybit's in
+USDT), about 3,100, not only the assets in `symbols.toml`, and no page reads it yet
+(`scheduler/recorders.py`, migration 028).
+
+| Kept | Where | How often | Why it cannot wait |
+| --- | --- | --- | --- |
+| Every market's price, index, funding as it stands, open interest and volume | `market_snapshots` | 5 minutes | Backpack, RISEx and Bullet serve no past open interest, nor does Hyperliquid's API. Funding histories list what was paid, not how the rate stood before |
+| Whole order books on QFEX, BULK and RISEx | `market_books` | 15 minutes | They serve no past books (QFEX's docs say downloads are coming), and Tardis, 0xArchive and loris.tools do not list theirs |
+| Leverage and margin limits, fees, funding caps, order sizes, hours, status | `market_rules` | Hourly, only what changed | Venues publish today's, not what they were |
+| How each exchange answered: tries, failures, response times | `exchange_uptime` | Every minute | A status page, where there is one, tells what the venue admits to |
+| 1-minute flow on every Hyperliquid and Lighter market | `trades_1m` | Live | Hyperliquid serves 5,000 candles: three and a half days |
+
+Checked on 29 December 2026. Not worth storing, as it can be had later: open
+interest on Binance (data.binance.vision), Bybit, Extended, QFEX and BULK; the order
+books Phoenix and Bullet archive themselves (phoenixcdn.trade, data.bullet.xyz); and
+most settled funding.
+
+`every_market = true` under a venue in `symbols.toml` turns on its snapshots and
+rules, `every_book = true` its order books. With the flow, all of it adds about 16 GB a
+year to the database, measured on real data. The backup keeps a dump on the same disk,
+about 12 GB a year more, and a second one while it writes the next (see Backups).
+
+* A `market_rules` row holds until the market's next one. A row without rules means
+  the venue stopped publishing the market. Some venues send prices among their rules,
+  which would add a row a market every hour: `MOVING` in each reader names them, and
+  `rules:hourly` fails for a venue once most of its markets change three hours
+  running. Missing: Binance's leverage brackets, which need an API key, and BULK's
+  margin surfaces, 844 KB a market.
+* An exchange was down in a minute where most tries failed while others' did not. When
+  they all fail at once it is our own connection. Being told to slow down is counted
+  apart, as `refused`.
+
+```sql
+-- What each venue changed in the last day
+SELECT venue, symbol, seen_at, rules FROM market_rules
+WHERE seen_at > now() - interval '1 day' ORDER BY seen_at DESC, venue, symbol;
+-- When exchanges were down
+SELECT ts, exchange, kind, failed, tries FROM exchange_uptime
+WHERE failed * 2 > tries ORDER BY ts DESC;
+```
 
 ## UI development
 
@@ -499,7 +578,9 @@ is safe either way: jobs resume from the newest stored row.
 `deploy/backup/overseer-backup` dumps the database and stores it encrypted with
 restic, keeping 7 daily, 4 weekly and 6 monthly copies. `overseer-backup.timer`
 runs it daily at about 03:17 UTC, with the repository and password in
-`/etc/overseer-backup.env`. `systemctl status overseer-backup` shows the last run.
+`/etc/overseer-backup.env`. `systemctl status overseer-backup` shows the last run. The
+latest dump stays in `/var/backups/overseer` and the next is written beside it, so the
+disk needs room for the database and two dumps.
 Try a restore now and then.
 
 ## Monitoring
@@ -513,8 +594,8 @@ What Discord posts:
   after the cost of opening and closing on both exchanges. Most days have none.
 * **Price gaps**: a venue trading 25 bps or more (50 for traditional assets) from
   its own usual place among the others for 10 minutes. "Has not moved" means its
-  market may be closed or its feed stale. A stock that looks to be paying a dividend
-  is left out of this and of funding payments.
+  market may be closed or its feed stale. A gap that is mostly a dividend is left out,
+  and one is taken off funding payments (see Dividends).
 * **Wrong prices**: a candle, best bid and ask or mark price over 15% from the middle
   of the same asset's prices that minute, about three minutes after it is stored, and
   an all-clear after ten without one. A mistake of ours or the exchange's, or a ticker
@@ -538,6 +619,8 @@ Where to look:
   seconds behind.
 * `docker compose logs scheduler`, or `journalctl -u overseer-scheduler`, has
   failures and skipped runs. Successful runs are not logged.
+* `docker compose exec -T timescaledb psql -U postgres -d overseer < deploy/database-size.sql`
+  shows what fills the disk, largest table first, and `df -h /` what is left.
 
 ## Visitor counts
 

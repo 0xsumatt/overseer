@@ -10,7 +10,7 @@
   .funding-menus {
     @apply col-span-2 row-start-2 grid grid-cols-[minmax(0,1fr)_8.5rem] gap-3 sm:flex;
   }
-  .funding-menus > :first-child { @apply sm:w-52; }
+  .funding-menus > :first-child { @apply sm:w-64; }
   .funding-menus > :last-child { @apply sm:w-40; }
   .watchlist-toggle { @apply col-start-2 row-start-1 self-end sm:ml-auto; }
   .watchlist-toggle[aria-pressed="true"] { @apply border-line-strong bg-panel2; }

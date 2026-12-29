@@ -10,19 +10,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 from flask import Blueprint, abort, current_app, render_template
 
 from core.asset_summary import QUOTE_SIZE
-from core.dividends import PAID_BPS, REMEMBERED, is_stock
+from core.dividends import AHEAD, PAID_BPS, REMEMBERED
 from core.execution_fees import execution_listings
 from core.execution_history import captured_fills, history_assets
 from core.price_gaps import HISTORY, STILL_FOR, newest_gap
 from data_collection.execution_reader import ReaderFailure
 from web.views.api.common import _store
-from web.views.assets import LATEST, asset_markets, asset_slugs, likely_dividends
+from web.views.assets import LATEST, asset_markets, asset_slugs, dividends
 
 bp = Blueprint("price_gaps", __name__)
 
@@ -47,12 +48,14 @@ def _row(asset: str, fills: Iterable[Mapping[str, Any]], costs: Iterable[Mapping
     low, high = (pick(beyond, key=lambda venue: prices[venue].mid) for pick in (min, max))
     buy, sell = markets[pair.buy], markets[pair.sell]
     funded = buy["now"] and sell["now"]
-    paid_longs = likely_dividends().get(asset) if pair.left_bps > 0 else None
+    dividend = dividends().current(asset) if pair.left_bps > 0 else None
+    if dividend is not None:
+        pair = replace(pair, dividend_bps=dividend.bps(prices[pair.buy].mid))
     return {
         "asset": asset, "label": metadata.label, "at": gap.at, "live": live, "pair": pair,
-        # A gap that is really a dividend leaves nothing, so none is counted.
-        "left_bps": 0.0 if paid_longs else pair.left_bps, "paid_longs_bps": paid_longs,
-        "stock": is_stock(registry, asset),
+        # A gap that is only a dividend leaves nothing, rather than a loss.
+        "left_bps": pair.left_bps if dividend is None else max(0.0, pair.left_bps),
+        "dividend": dividend, "unsure": dividends().unsure(asset),
         "legs": [{"market": market, "price": price, "beyond": beyond[market["venue"]],
                   "stopped": market["venue"] in gap.stopped}
                  for market, price in ((buy, prices[pair.buy].buy), (sell, prices[pair.sell].sell))],
@@ -94,7 +97,7 @@ def table():
     rows = current_app.extensions["price_gaps"].get("table", _table)
     return render_template("price_gaps.html", rows=rows, scale_bps=SCALE_BPS, size=QUOTE_SIZE,
                            still_minutes=int(STILL_FOR.total_seconds() // 60),
-                           dividend_bps=PAID_BPS, dividend_days=REMEMBERED.days)
+                           ahead_days=AHEAD.days, dividend_bps=PAID_BPS, dividend_days=REMEMBERED.days)
 
 
 @bp.get("/price-gaps/<slug>/now")

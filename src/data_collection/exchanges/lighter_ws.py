@@ -94,4 +94,5 @@ class LighterTradesStream(BaseExchangeStream):
                 seller=str(row["ask_account_id"]),
                 liquidation=listed or row.get("type") == "liquidation",
             )
-        return list(out.values())
+        # A frame lists its trades newest first; ids run in the order they were made.
+        return [out[trade_id] for trade_id in sorted(out, key=int)]

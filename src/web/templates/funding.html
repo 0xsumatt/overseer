@@ -30,31 +30,31 @@
       </button>
       <div id="asset-scope-menu" role="menu" aria-labelledby="asset-scope-label"
            class="popover absolute left-0 top-full z-30 mt-2 hidden w-64 max-w-[calc(100vw-2rem)] p-1">
-        <button type="button" role="menuitemradio" aria-checked="true" tabindex="-1" data-scope-option="all"
-                class="menu-item justify-between whitespace-nowrap">
-          <span>All assets</span><span data-scope-count="all" class="tabular-nums text-faint">0</span>
+        <button type="button" role="menuitemcheckbox" aria-checked="true" tabindex="-1" data-types=""
+                class="menu-item whitespace-nowrap">
+          <span class="mr-auto">All assets</span><span class="tabular-nums text-faint">0</span>
         </button>
-        <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-scope-option="crypto"
-                class="menu-item justify-between whitespace-nowrap">
-          <span>Crypto</span><span data-scope-count="crypto" class="tabular-nums text-faint">0</span>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="crypto"
+                class="menu-item whitespace-nowrap">
+          <span class="mr-auto">Crypto</span><span class="tabular-nums text-faint">0</span>
         </button>
         <div class="mx-2 my-1 border-t border-line-soft" role="separator"></div>
         <div class="px-3 pb-1 pt-2 font-mono text-label uppercase tracking-label text-faint">Traditional</div>
-        <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-scope-option="traditional"
-                class="menu-item justify-between whitespace-nowrap">
-          <span>All traditional</span><span data-scope-count="traditional" class="tabular-nums text-faint">0</span>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="commodity index equity"
+                class="menu-item whitespace-nowrap">
+          <span class="mr-auto">All traditional</span><span class="tabular-nums text-faint">0</span>
         </button>
-        <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-scope-option="commodity"
-                class="menu-item justify-between whitespace-nowrap">
-          <span>Commodities</span><span data-scope-count="commodity" class="tabular-nums text-faint">0</span>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="commodity"
+                class="menu-item whitespace-nowrap">
+          <span class="mr-auto">Commodities</span><span class="tabular-nums text-faint">0</span>
         </button>
-        <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-scope-option="index"
-                class="menu-item justify-between whitespace-nowrap">
-          <span>Indices</span><span data-scope-count="index" class="tabular-nums text-faint">0</span>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="index"
+                class="menu-item whitespace-nowrap">
+          <span class="mr-auto">Indices</span><span class="tabular-nums text-faint">0</span>
         </button>
-        <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-scope-option="equity"
-                class="menu-item justify-between whitespace-nowrap">
-          <span>Equities</span><span data-scope-count="equity" class="tabular-nums text-faint">0</span>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="equity"
+                class="menu-item whitespace-nowrap">
+          <span class="mr-auto">Equities</span><span class="tabular-nums text-faint">0</span>
         </button>
       </div>
     </div>

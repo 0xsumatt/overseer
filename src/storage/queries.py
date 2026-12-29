@@ -270,6 +270,20 @@ class ReadStorage:
             (symbols, hours),
         )
 
+    def dividend_calendar(self, stocks: list[str], since: date) -> list[Row]:
+        """Those of `stocks` the calendar covers, each with its dividends from
+        `since` on, as Storage.dividend_calendar has them for alerts."""
+        return self._fetch(
+            """
+            SELECT c.stock, c.checked_at, d.ex_date, d.per_share
+            FROM dividend_calendar c
+            LEFT JOIN dividends d ON d.stock = c.stock AND d.ex_date >= %s
+                                 AND d.seen_at >= c.checked_at - INTERVAL '1 day'
+            WHERE c.stock = ANY(%s)
+            """,
+            (since, stocks),
+        )
+
     def current_funding_rates(self, exchanges: list[str], symbols: list[str]) -> list[Row]:
         """Newest venue-published rate per market within the last day, for the
         given exchanges and native symbols. Callers match exact (exchange,

@@ -56,11 +56,12 @@ async def test_each_kind_of_post_goes_to_its_own_webhook_or_else_the_default() -
 def test_jobs_group_by_their_venue_or_else_their_kind() -> None:
     assert {job: alert_group(job) for job in (
         "ohlcv:hyperliquid_xyz:xyz:GOLD:1m", "stream:binance_perp:trades",
-        "liquidity:lighter", "execution:BTC", "tvl:lighter", "venue_volume:daily",
+        "liquidity:lighter", "books:qfex", "execution:BTC", "tvl:lighter", "venue_volume:daily",
     )} == {
         "ohlcv:hyperliquid_xyz:xyz:GOLD:1m": "hyperliquid_xyz",
         "stream:binance_perp:trades": "binance_perp",
         "liquidity:lighter": "lighter",
+        "books:qfex": "qfex",
         "execution:BTC": "execution",
         "tvl:lighter": "tvl",
         "venue_volume:daily": "venue_volume",

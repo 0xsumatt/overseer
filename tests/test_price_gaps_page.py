@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -10,6 +11,7 @@ from core.asset_summary import Quote
 from core.execution import BookLevel, DepthBook
 from core.price_gaps import best_pair, beyond_usual, stopped, usual_gaps
 from data_collection.execution_reader import ReaderBusy
+from fakes import undated_registry
 
 NOW = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
 
@@ -75,10 +77,16 @@ def _cells(html: str) -> dict[str, list[str]]:
             for row in re.findall(r'<tr data-asset="(\w+)"(.*?)</tr>', html, re.S)}
 
 
-def test_the_table_leads_with_what_is_left_after_costs_and_names_the_exchanges(client) -> None:
+@pytest.fixture
+def undated(app):
+    """The site without its dividends by hand, which depend on the day this runs."""
+    app.extensions["symbols"]._metadata.update(undated_registry()._metadata)
+
+
+def test_the_table_leads_with_what_is_left_after_costs_and_names_the_exchanges(undated, client) -> None:
     page = client.get("/price-gaps")
     rows = _cells(page.get_data(as_text=True))
-    assert rows.pop("koru")[1].startswith("likely dividend")
+    assert rows.pop("tqqq")[1].startswith("likely dividend")
     left = [float(cells[1].split(" bps")[0].replace("\u2212", "-")) for cells in rows.values()]
 
     assert page.status_code == 200 and len(rows) > 30
@@ -88,34 +96,64 @@ def test_the_table_leads_with_what_is_left_after_costs_and_names_the_exchanges(c
     assert all(re.fullmatch(f"buy {side} sell {side}", cells[2]) for cells in rows.values())
 
 
-def test_a_likely_dividend_shows_no_profit_and_nobody_is_told_to_trade_it(client, monkeypatch) -> None:
-    def read() -> tuple[list[str], dict[str, list[str]], int]:
+def test_a_dividend_is_taken_off_and_nobody_is_told_to_trade_one(undated, client, monkeypatch) -> None:
+    app = client.application
+    store, today = app.extensions["read_storage"], datetime.now(timezone.utc).date()
+
+    def read(**changes) -> tuple[list[str], dict[str, list[str]], int]:
+        for name, rows in changes.items():
+            monkeypatch.setattr(store, name, lambda *_, rows=rows: rows)
+        for memo in ("price_gaps", "asset_pages"):
+            app.extensions[memo]._entries.clear()
         html = client.get("/price-gaps").get_data(as_text=True)
         return re.findall(r'<tr data-asset="(\w+)"', html), _cells(html), int(re.search(r'id="gap-count"[^>]*>(\d+)', html)[1])
 
-    order, rows, count = read()
-    assert re.fullmatch(r"likely dividend longs were paid \d+ bps in a day", rows["koru"][1])
-    assert rows["koru"][2].startswith("low ") and " high " in rows["koru"][2] and "buy" not in rows["koru"][2]
-    # It comes after the real gaps, of which it is not one.
-    assert order.index("koru") == count and all(rows[asset][1].startswith("+") for asset in order[:count])
-    assert "before any dividend" in rows["nvda"][1] and "dividend" not in rows["sol"][1]
-    # What is lost anyway needs no warning.
-    assert not any("dividend" in rows[asset][1] for asset in order[count + 1:])
+    def company(per_share: str | None, days: int = 0) -> list[dict]:
+        return [{"stock": "NVDA", "checked_at": datetime.now(timezone.utc), "per_share": per_share,
+                 "ex_date": per_share and today + timedelta(days=days)}]
 
-    # The same gap without the funding is a gap.
-    app = client.application
-    monkeypatch.setattr(app.extensions["read_storage"], "funding_series_multi", lambda symbols, hours: [])
-    for memo in ("price_gaps", "asset_pages"):
-        app.extensions[memo]._entries.clear()
     order, rows, count = read()
-    assert order.index("koru") < count and "before any dividend" in rows["koru"][1]
+    assert re.fullmatch(r"likely dividend longs were paid \d+ bps in a day", rows["tqqq"][1])
+    assert rows["tqqq"][2].startswith("low ") and " high " in rows["tqqq"][2] and "buy" not in rows["tqqq"][2]
+    # It comes after the real gaps, of which it is not one.
+    assert order.index("tqqq") == count and all(rows[asset][1].startswith("+") for asset in order[:count])
+    # What is lost anyway needs no warning, and coins pay no dividend.
+    assert not any("dividend" in rows[asset][1] for asset in ["sol", *order[count + 1:]])
+
+    # A small one with a date leaves some of a large gap: the demo's NVDA pays $0.25 on $154.
+    left, unusual, costs, dividend, on = re.match(
+        r"\+([\d.]+) bps ([\d.]+) less ([\d.]+) costs less ([\d.]+) dividend, (\d+ \w+)", rows["nvda"][1]).groups()
+    assert float(left) == pytest.approx(float(unusual) - float(costs) - float(dividend), abs=0.2)
+    assert 15 < float(dividend) < 18 and on == f"{today + timedelta(days=3):%-d %b}"
+    assert rows["nvda"][2].startswith("buy ") and "before any dividend" not in rows["nvda"][1]
+
+    # With none coming it is all left, and nothing is left of a large one's.
+    order, rows, count = read(dividend_calendar=company(None))
+    assert float(re.match(r"\+([\d.]+)", rows["nvda"][1])[1]) > float(left) + 15 and "dividend" not in rows["nvda"][1]
+    order, rows, count = read(dividend_calendar=company("5"))
+    assert re.fullmatch(rf"dividend {today:%-d %b} \$5\.00 a share, 3\d\d bps", rows["nvda"][1])
+    assert order.index("nvda") >= count and rows["nvda"][2].startswith("low ")
+
+    # The fund's gap without its funding is a gap, unless there is a date for it.
+    order, rows, count = read(funding_series_multi=[])
+    assert order.index("tqqq") < count and "before any dividend" in rows["tqqq"][1]
+    metadata = app.extensions["symbols"]._metadata
+    monkeypatch.setitem(metadata, "TQQQ", replace(metadata["TQQQ"], ex_dates=(today + timedelta(days=5),)))
+    order, rows, count = read()
+    assert rows["tqqq"][1] == f"dividend {today + timedelta(days=5):%-d %b} its size is not known"
 
     # Where nothing is left there is no profit to take back.
-    monkeypatch.setattr(app.extensions["read_storage"], "funding_series_multi", lambda symbols, hours: [
-        {"exchange": "bybit", "symbol": "AAPL/USDT", "ts": datetime.now(timezone.utc), "rate": Decimal("-0.02")}])
-    for memo in ("price_gaps", "asset_pages"):
-        app.extensions[memo]._entries.clear()
-    assert re.match(r"\u2212[\d.]+ bps", read()[1]["aapl"][1])
+    _, rows, _ = read(funding_series_multi=[{
+        "exchange": "bybit", "symbol": "EWY/USDT", "ts": datetime.now(timezone.utc), "rate": Decimal("-0.02")}])
+    assert re.match(r"\u2212[\d.]+ bps", rows["ewy"][1]) and "dividend" not in rows["ewy"][1]
+
+
+def test_an_asset_page_says_when_it_next_pays(undated, client) -> None:
+    pages = {asset: client.get(f"/perps/{asset}").get_data(as_text=True) for asset in ("acn", "amd", "tqqq", "sol")}
+    today = datetime.now(timezone.utc).date()
+    assert f"next dividend {today + timedelta(days=15):%-d %b %Y}, $1.71 a share<" in pages["acn"]
+    assert not any("next dividend" in pages[asset] for asset in ("amd", "tqqq", "sol"))
+    assert "whoever is short pays the dividend" in pages["amd"] and "dividend" not in pages["sol"]
 
 
 def test_an_asset_not_read_lately_is_left_out_rather_than_shown_as_current(client, monkeypatch) -> None:

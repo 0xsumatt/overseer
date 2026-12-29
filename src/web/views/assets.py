@@ -12,7 +12,7 @@ from typing import Any
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 
-from core import dividends
+from core.dividends import PAYMENTS_FOR, Dividends, stock_symbols
 from core.asset_summary import (
     QUOTE_SIZE, Quote, RoundTrip, funding_paid, newest_capture, quotes, round_trip,
 )
@@ -62,15 +62,14 @@ def funding_now() -> dict[tuple[str, str], dict[str, Any]]:
     return _memo("funding", read)
 
 
-def likely_dividends() -> dict[str, float]:
-    """Asset -> what its longs were paid within a day, for the stocks that look to be
-    paying a dividend (core/dividends.py)."""
-    def read() -> dict[str, float]:
-        registry = current_app.extensions["symbols"]
-        payments = _store().funding_series_multi(
-            dividends.stock_symbols(registry, history_assets(registry)),
-            int(dividends.PAYMENTS_FOR.total_seconds() // 3600))
-        return dividends.likely_dividends(registry, payments, datetime.now(UTC))
+def dividends() -> Dividends:
+    """What is known of every stock's dividends (core/dividends.py)."""
+    def read() -> Dividends:
+        registry, store, now = current_app.extensions["symbols"], _store(), datetime.now(UTC)
+        assets = history_assets(registry)
+        return Dividends(registry, now, store.dividend_calendar(assets, (now - PAYMENTS_FOR).date()),
+                         store.funding_series_multi(stock_symbols(registry, assets),
+                                                    int(PAYMENTS_FOR.total_seconds() // 3600)))
     return _memo("dividends", read)
 
 
@@ -162,6 +161,7 @@ def _asset_figures(asset: str) -> dict[str, Any]:
         "captured_at": max((row["ts"] for row in fills), default=None),
         "price": _middle_price(prices),
         "priced_on": len(prices),
+        "dividend": dividends().next(asset),
         "best_buy": min(priced, key=lambda market: market["price"].buy, default=None),
         "best_sell": max(priced, key=lambda market: market["price"].sell, default=None),
         "funding": sorted(funded, key=lambda market: -(market["now"]["open_interest"] or 0)),

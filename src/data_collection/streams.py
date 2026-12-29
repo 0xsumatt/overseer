@@ -22,6 +22,8 @@ class BaseExchangeStream(ABC):
     # True where the public tape names both accounts (Trade.buyer/seller), so
     # tracked wallets can be matched in it.
     names_accounts: ClassVar[bool] = False
+    # How many of a market's last trades the venue sends again on connecting.
+    replayed_trades: ClassVar[int] = 0
     # True where the trade stream marks liquidation trades (Trade.liquidation).
     reports_liquidations: ClassVar[bool] = False
     # How long a live connection may go without data before its heartbeat

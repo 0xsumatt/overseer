@@ -9,6 +9,9 @@ separates "nothing resting here" from "beyond what this book showed": a REST
 snapshot of Binance BTC reaches about 16 bps, Hyperliquid's 20 levels about
 2 bps. Rows record their source and bucket width, so a later feed with a finer
 cadence or resolution, such as a full WebSocket book, can share the table.
+
+Below them, whole books as migration 028 keeps them for every market of the
+venues whose books no archive we found keeps (scheduler/recorders.py).
 """
 from __future__ import annotations
 
@@ -18,7 +21,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
+from core.enums import Exchange
 from core.execution import BookLevel, book_status, usd_rate
+from core.models import MarketBook
 
 BUCKET_BPS = 1
 WINDOW_BPS = 100
@@ -85,3 +90,25 @@ def depth_snapshots(asset: str, snapshot: Mapping[str, Any], now: datetime) -> l
             round(bid_reach, 3), round(ask_reach, 3), len(book.bids), len(book.asks), bids, asks,
         ))
     return rows
+
+
+# How far from the middle a whole book is kept. Past a tenth of the price sit
+# only orders nobody would trade against.
+BOOK_REACH = 0.10
+
+
+def market_book(exchange: Exchange, symbol: str, ts: datetime,
+                levels: Mapping[str, Sequence[tuple[Any, Any]]]) -> MarketBook:
+    """A book as a venue's fetch_book returns it, its (price, size) levels in any
+    order under "bid" and "ask": best first, less emptied levels and any beyond
+    BOOK_REACH. Each side's best stays however far out it is, so a market too
+    wide to trade still shows how wide."""
+    sides = [sorted(((float(price), float(size)) for price, size in levels[side] if float(size) > 0),
+                    reverse=side == "bid") for side in ("bid", "ask")]
+    best = [side[0][0] for side in sides if side]
+    middle = sum(best) / len(best) if best else 0.0
+    columns: list[tuple[float, ...]] = []
+    for side in sides:
+        near = [level for i, level in enumerate(side) if i == 0 or abs(level[0] - middle) <= middle * BOOK_REACH]
+        columns += [tuple(price for price, _ in near), tuple(size for _, size in near)]
+    return MarketBook(exchange, symbol, ts, *columns)

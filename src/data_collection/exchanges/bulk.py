@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import OHLCV, FundingRate, Listing, LiquiditySnapshot, TopOfBook
@@ -60,6 +60,14 @@ class BulkScraper(BaseExchangeScraper):
         bids, asks = ([(level["px"], level["sz"]) for level in side] for side in book["levels"])
         return self._top_of_book(symbol, bids, asks)
 
+    async def fetch_book(self, symbol: str) -> dict[str, list[tuple[Any, Any]]]:
+        """The order book, up to 1,000 levels a side, as (price, size) under
+        "bid" and "ask"."""
+        book = await self.http.get_json(
+            f"{self.base_url}/l2book", params={"type": "l2book", "coin": symbol, "nlevels": "1000"})
+        bids, asks = ([(level["px"], level["sz"]) for level in side] for side in book["levels"])
+        return {"bid": bids, "ask": asks}
+
     async def fetch_liquidity(
         self, symbols: Sequence[str]
     ) -> Sequence[LiquiditySnapshot]:
@@ -67,13 +75,20 @@ class BulkScraper(BaseExchangeScraper):
         out: list[LiquiditySnapshot] = []
         for symbol in symbols:
             tick = await self.http.get_json(f"{self.base_url}/ticker/{symbol}")
-            out.append(self._snapshot(
-                symbol, now,
-                open_interest=tick.get("openInterest", 0), volume=tick.get("quoteVolume", 0),
-                mark=tick.get("markPrice", 0), index=self._dec(tick["oraclePrice"]),
-                rate=tick.get("fundingRate"), hours=_FUNDING_INTERVAL_HOURS,
-            ))
+            with self._if_readable(symbol):
+                out.append(self._snapshot(
+                    symbol, now,
+                    open_interest=tick.get("openInterest", 0), volume=tick.get("quoteVolume", 0),
+                    mark=tick.get("markPrice", 0), index=self._dec(tick["oraclePrice"]),
+                    rate=tick.get("fundingRate"), hours=_FUNDING_INTERVAL_HOURS,
+                ))
         return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """exchangeInfo; '' holds the fee tiers, overrides for single markets
+        among them. Its margin surfaces are not here: 844 KB a market."""
+        markets, fees = [await self.http.get_json(f"{self.base_url}/{path}") for path in ("exchangeInfo", "feeState")]
+        return {**{m["symbol"]: m for m in markets}, "": {"fees": fees["scopes"]}}
 
     async def fetch_markets(self) -> Sequence[Listing]:
         """USD markets open for trading. CLOSED markets are shut for good and

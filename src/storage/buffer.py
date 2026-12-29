@@ -15,6 +15,11 @@ log = logging.getLogger("overseer.buffer")
 LARGE_TRADE_NOTIONAL = Decimal(10_000)
 # How long after its end a minute waits for late trades before it is written.
 GRACE_SECONDS = 5.0
+# Live trades reach us sooner than this. What a venue sends again on connecting is
+# older (FlowBuffer.add); a day old, it would fill a gap long past, in a part of the
+# table already compressed.
+LIVE_SECONDS = 2.0
+FORGOTTEN_SECONDS = 86_400.0
 # A WriteBuffer writes once it holds MAX_ROWS or MAX_SECONDS after its last
 # write, and holds at most HARD_CAP while writes fail or fall behind.
 MAX_ROWS = 1000
@@ -26,7 +31,7 @@ class _Bucket:
 
     __slots__ = ("trades", "volume", "buy", "sell", "notional",
                  "large", "large_buy", "large_sell", "max_notional",
-                 "first_ts", "open", "high", "low", "last_ts", "close")
+                 "first_ts", "open", "high", "low", "last_ts", "close", "counted")
 
     def __init__(self, trade) -> None:
         self.trades = self.large = 0
@@ -34,8 +39,12 @@ class _Bucket:
         self.large_buy = self.large_sell = self.max_notional = Decimal(0)
         self.first_ts = self.last_ts = trade.ts
         self.open = self.high = self.low = self.close = trade.price
+        self.counted: set[str] = set()
 
     def add(self, trade) -> None:
+        if trade.trade_id in self.counted:
+            return
+        self.counted.add(trade.trade_id)
         self.trades += 1
         self.volume += trade.amount
         notional = trade.price * trade.amount
@@ -57,7 +66,8 @@ class _Bucket:
             self.high = trade.price
         if trade.price < self.low:
             self.low = trade.price
-        if trade.ts <= self.first_ts:
+        # Trades of the same moment come in the order they were made.
+        if trade.ts < self.first_ts:
             self.first_ts, self.open = trade.ts, trade.price
         if trade.ts >= self.last_ts:
             self.last_ts, self.close = trade.ts, trade.price
@@ -65,17 +75,32 @@ class _Bucket:
 
 class FlowBuffer:
 
-    def __init__(self, storage: Any) -> None:
+    def __init__(self, storage: Any, replayed_trades: int = 0) -> None:
         self._storage = storage
+        self._replayed_trades = replayed_trades
         self._buckets: dict[tuple, _Bucket] = {}
         self.written = 0
 
     def add(self, records: Sequence[Any]) -> None:
+        """Count one frame's trades, each once however often it is sent.
+
+        Hyperliquid opens every market's feed, on each connection, with its last 30
+        trades (`replayed_trades`), however old. They fill the minutes missed while
+        we were away, all but the first: a full 30 can start partway through it, so
+        unless we are already counting that minute, it is left out."""
+        now = time.time()
+        first = min(trade.ts for trade in records)
+        replayed = 0 < self._replayed_trades <= len(records) and now - first.timestamp() > LIVE_SECONDS
+        cut_short = first.replace(second=0, microsecond=0) if replayed else None
         for trade in records:
+            if now - trade.ts.timestamp() > FORGOTTEN_SECONDS:
+                continue
             minute = trade.ts.replace(second=0, microsecond=0)
             key = (trade.exchange, trade.market_type, trade.symbol, minute)
             bucket = self._buckets.get(key)
             if bucket is None:
+                if minute == cut_short:
+                    continue
                 bucket = self._buckets[key] = _Bucket(trade)
             bucket.add(trade)
 

@@ -19,6 +19,7 @@ class HyperliquidTradesStream(BaseExchangeStream):
     exchange: ClassVar[Exchange] = Exchange.HYPERLIQUID
     ws_url: ClassVar[str] = "wss://api.hyperliquid.xyz/ws"
     names_accounts: ClassVar[bool] = True
+    replayed_trades: ClassVar[int] = 30
     # Hyperliquid closes a connection it has sent nothing on for 60 seconds;
     # a quiet market must not cost the socket (subscriptions stay within its
     # 1000, and pings within its 2000 messages a minute).

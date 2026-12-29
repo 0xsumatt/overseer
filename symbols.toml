@@ -13,6 +13,10 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = true
+# Every market the venue lists, not only the assets below: its price, funding,
+# open interest and volume every five minutes, and its rules as they change
+# (README, Time-limited data).
+every_market = true
 stream=true
 # Smallest liquidation kept, in USD: lower on venues whose liquidations run small.
 liquidation_usd = 10000
@@ -22,9 +26,10 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 stream = true
-# Every perp, and the HIP-3 venues' markets below (hyperliquid_xyz), for
-# tracked wallets and large trades; the 1-minute flow stays on configured ones.
+# Every perp, and the HIP-3 venues' markets below (hyperliquid_xyz), for the
+# 1-minute flow, tracked wallets and large trades.
 stream_all_markets = true
 large_trade_usd = 100000
 
@@ -33,6 +38,7 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 
 # Entropy. No candles: at 20 weight a request they are most of what Hyperliquid
 # allows our IP (README), and these would only trace trade[XYZ]'s.
@@ -41,6 +47,7 @@ intervals = []
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 
 [venues.bybit_spot]
 intervals = ["1m"]
@@ -51,6 +58,7 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 stream = true
 liquidation_usd = 10000
 
@@ -62,6 +70,7 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 stream = true
 stream_all_markets = true
 large_trade_usd = 100000
@@ -72,12 +81,17 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 
 [venues.bulk]
 intervals = ["1m"]
 orderbook = true
 funding = true
 liquidity = true
+every_market = true
+# Every market's whole order book, every fifteen minutes: here, on RISEx and on
+# QFEX, as no archive we found keeps theirs.
+every_book = true
 liquidation_usd = 5000
 
 [venues.rise]
@@ -85,6 +99,8 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
+every_book = true
 liquidation_usd = 5000
 
 [venues.bullet]
@@ -92,12 +108,15 @@ intervals = []
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 
 [venues.qfex]
 intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
+every_book = true
 liquidation_usd = 5000
 
 [venues.phoenix]
@@ -105,12 +124,14 @@ intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 
 [venues.backpack]
 intervals = ["1m"]
 orderbook = true
 funding = "all"
 liquidity = "all"
+every_market = true
 
 # -- assets --------------------------------------------------------------------
 
@@ -554,6 +575,10 @@ family = "traditional"
 asset_class = "equity"
 group = "mega_cap_technology"
 label = "Samsung Electronics"
+# Its record dates are the last day of each quarter; the ex-date is the Korean
+# trading day before, and two before in December, when the exchange shuts on the 31st.
+# https://www.samsung.com/global/ir/ir-resources/faq/
+ex_dates = [2026-12-29, 2027-03-30, 2027-06-29, 2027-09-29, 2027-12-29]
 
 [assets.NET]
 binance_perp = "NET/USDT"
@@ -636,6 +661,9 @@ family = "traditional"
 asset_class = "equity"
 group = "etfs"
 label = "iShares MSCI South Korea ETF"
+# "Annual distribution, equity funds" in BlackRock's schedule, on ishares.com under
+# Literature. It keeps 30 December back for a second, which seldom comes.
+ex_dates = [2026-12-15, 2027-12-14]
 
 [assets.TQQQ]
 binance_perp = "TQQQ/USDT"
@@ -664,6 +692,8 @@ family = "traditional"
 asset_class = "equity"
 group = "etfs"
 label = "Direxion South Korea Bull 3X ETF"
+# 2027's were not out on 29 December 2026: https://www.direxion.com/etf-distributions
+ex_dates = [2026-12-29]
 
 
 # -- referral links -------------------------------------------------------------

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -14,10 +14,9 @@ from core.enums import Exchange
 from core.execution import BookLevel, DepthBook
 from core.execution_fees import execution_listings
 from core.funding_payments import best_payment, most_paid_bps
-from core.symbols import read_symbols
 from data_collection.exchanges.registry import REGISTRY
 from data_collection.execution_reader import ReaderBusy
-from fakes import FakeNotifier
+from fakes import FakeNotifier, undated_registry
 from scheduler import funding_payments as payments_module
 from scheduler.funding_payments import check_funding_payments
 from scheduler.main import build_scheduler
@@ -64,11 +63,12 @@ class World:
     """What the exchanges say and what is stored, as the scheduler sees them."""
 
     def __init__(self) -> None:
-        self.registry = read_symbols("symbols.toml").registry
+        self.registry = undated_registry()
         self.now = datetime.now(timezone.utc)
         self.hour = (self.now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
         self.rates: list[dict] = []
         self.settled: list[dict] = []
+        self.calendar: list[dict] = []
         self.stored: dict[str, list[dict]] = defaultdict(list)
         self.spreads: dict[str, float] = defaultdict(lambda: 1.0)     # venue -> its live book's, in bps
         self.reads: list[list[str]] = []
@@ -86,6 +86,9 @@ class World:
 
     async def settled_funding(self, symbols: list[str], since: datetime) -> list[dict]:
         return [row for row in self.settled if row["symbol"] in symbols and row["ts"] >= since]
+
+    async def dividend_calendar(self, stocks: list[str], since: date) -> list[dict]:
+        return [row for row in self.calendar if row["stock"] in stocks]
 
     def record_job_run(self, *run) -> None:
         self.runs.append(run)
@@ -130,7 +133,7 @@ class World:
             for venue in venues for side, sign in (("buy", 1), ("sell", -1))]
 
     async def check(self, *read_rates, discord_bps: float = 5) -> list[str]:
-        async def tell_people(payments, at) -> None:
+        async def tell_people(payments, at, dividends) -> None:
             self.people.append((payments, at))
 
         await check_funding_payments(self, self.notifier, self.state, self.registry, self, read_rates,
@@ -230,9 +233,31 @@ async def test_a_dividend_is_not_a_payment_to_collect() -> None:
 
     # Other stocks can be worth it, with a warning.
     world.rate("NVDA", "lighter", 0)
-    world.rate("NVDA", "bybit_perp", 60)
+    world.rate("NVDA", "bybit_perp", -30)
     (post,) = await world.check()
     assert post.startswith("📈 **NVDA") and post.endswith("\nCheck for a dividend first: whoever is short pays it.")
+
+
+@pytest.mark.parametrize(("per_share", "said"), [
+    (None, "Costs of {costs:.1f} bps are taken off."),
+    ("0.16", "Costs of {costs:.1f} bps and a 16.0 bps dividend on {day} are taken off."),
+    ("0.60", None),
+])
+async def test_a_dividend_with_a_date_is_taken_off_a_payment(per_share, said) -> None:
+    world = World()
+    ex_date = world.now.date() + timedelta(days=1)
+    world.calendar = [{"stock": "NVDA", "checked_at": world.now, "per_share": per_share, "ex_date": per_share and ex_date}]
+    world.rate("NVDA", "lighter", 0)
+    world.rate("NVDA", "bybit_perp", -60)
+    posts = await world.check()
+    ((payments, _),) = world.people
+    payment = payments["NVDA"]
+    assert payment.left_bps == pytest.approx(60 - payment.cost_bps - float(per_share or 0) * 100, abs=0.01)
+    if said is None:
+        assert posts == [] and payment.left_bps < 0
+    else:
+        said = said.format(costs=payment.cost_bps, day=f"{ex_date:%-d %b}")
+        assert posts[0].split("\n")[2:] == [f"{said} Close within a couple of minutes: prices soon give it back."]
 
 
 async def test_a_payment_that_leaves_too_little_is_for_the_people_who_asked_and_not_discord() -> None:
@@ -259,7 +284,7 @@ async def test_a_check_that_fails_says_so_and_recovers() -> None:
 def test_the_check_runs_in_the_last_minutes_before_every_hour() -> None:
     scheduler = build_scheduler(
         {"lighter": SimpleNamespace(exchange=Exchange.LIGHTER)}, None, None, {}, [], [],
-        [LiquidityTarget("lighter", ("BTC",))], [], read_symbols("symbols.toml").registry, None, None)
+        [LiquidityTarget("lighter", ("BTC",))], [], undated_registry(), None, None)
     trigger = scheduler.get_job("alert:funding-payments").trigger
     noon = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
     runs = [trigger.get_next_fire_time(None, noon + timedelta(hours=hour)) for hour in range(3)]

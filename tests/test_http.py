@@ -14,7 +14,9 @@ LATE = 0.1      # seconds the server keeps a slow answer back
 @asynccontextmanager
 async def exchange():
     """Answers every path with that path, keeping connections open. /late says
-    nothing until LATE; /stalls sends the start of its body first."""
+    nothing until LATE; /stalls sends the start of its body first; /down and /busy
+    answer 503 and 429."""
+    statuses = {"/down": b"503 Service Unavailable", "/busy": b"429 Too Many Requests"}
     seen = SimpleNamespace(url="", connections=0)
 
     async def serve(reader, writer):
@@ -31,7 +33,8 @@ async def exchange():
                 continue
             if path == "/late":
                 await asyncio.sleep(LATE)
-            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            writer.write(b"HTTP/1.1 %s\r\nContent-Length: %d\r\n\r\n"
+                         % (statuses.get(path, b"200 OK"), len(body)) + body)
         writer.close()
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
@@ -71,3 +74,20 @@ async def test_finished_requests_share_a_connection():
             assert server.connections == 1
         finally:
             await client.aclose()
+
+
+async def test_every_try_is_reported_with_what_it_came_to():
+    tries = []
+    async with exchange() as server:
+        client = HttpClient(max_retries=1, read_timeout=LATE / 2)
+        client.watch = lambda outcome, ms: tries.append((outcome, ms))
+        try:
+            await client.get_json(server.url + "/BTC")
+            for path in ("/down", "/busy", "/late"):
+                with pytest.raises(HttpError):
+                    await client.get_json(server.url + path)
+        finally:
+            await client.aclose()
+    # Each retry is a try of its own: an exchange that is down fails them all.
+    assert [outcome for outcome, _ in tries] == ["answered", "failed", "failed", "refused", "refused", "failed", "failed"]
+    assert all(ms >= LATE / 2 * 1000 for _, ms in tries[-2:])

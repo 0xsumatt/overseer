@@ -49,11 +49,12 @@ class Pair:
     sell: str
     unusual_bps: float       # how much wider than usual the gap between them is
     cost_bps: float          # to open and close on both, taker fees included
+    dividend_bps: float = 0.0       # how much of the gap is a dividend about to change hands
 
     @property
     def left_bps(self) -> float:
         """What the pair makes if the gap goes back to its usual size."""
-        return self.unusual_bps - self.cost_bps
+        return self.unusual_bps - self.cost_bps - self.dividend_bps
 
 
 def best_pair(prices: Mapping[str, Quote], beyond: Mapping[str, float]) -> Pair | None:

@@ -4,7 +4,7 @@ rules as Fmt (web/static/js/format.js), so a value reads alike whoever printed i
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 MINUS = "\u2212"
 DASH = "\u2014"
@@ -81,5 +81,10 @@ def utc_minute(value: datetime) -> str:
     return f"{value.astimezone(UTC):%H:%M} UTC"
 
 
+def day(value: date, year: bool = False) -> str:
+    """13 Jan, or 13 Jan 2027."""
+    return f"{value.day} {value:%b %Y}" if year else f"{value.day} {value:%b}"
+
+
 FILTERS = {"number": number, "percent": percent, "bps": bps, "usd": usd, "usd_cost": usd_cost, "usd_compact": usd_compact,
-           "usd_size": usd_size, "usd_price": usd_price, "utc_minute": utc_minute}
+           "usd_size": usd_size, "usd_price": usd_price, "utc_minute": utc_minute, "day": day}

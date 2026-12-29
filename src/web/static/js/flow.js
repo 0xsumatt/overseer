@@ -29,13 +29,8 @@ if (flowArgs) {
     else flowArgs.skip(`${asset} is not on Trade flow.`);
   }
   for (const a of extra) flowArgs.skip(`Trade flow shows one asset; ${a} was left out.`);
-  const shown = flowArgs.venues.filter(v => {
-    if (!v.includes(':')) return true;
-    flowArgs.skip(`Trade flow shows ${labelFor(v)} markets under ${labelFor('hyperliquid')}.`);
-    return false;
-  });
-  if (shown.length) {
-    flowFilters.setList('venues', VENUE_ORDER.filter(v => !v.includes(':') && !shown.includes(v)));
+  if (flowArgs.venues.length) {
+    flowFilters.setList('venues', VENUE_ORDER.filter(v => !flowArgs.venues.includes(v)));
   }
 }
 let plotted = [];   // [chart, series] of every venue line drawn

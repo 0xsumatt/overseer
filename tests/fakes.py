@@ -2,10 +2,20 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from types import SimpleNamespace
 
+from core.symbols import SymbolRegistry, read_symbols
 from data_collection.execution import ExecutionDepth
 from data_collection.execution_reader import ExecutionReader
+
+
+def undated_registry() -> SymbolRegistry:
+    """symbols.toml without its dividends by hand (`ex_dates`), which would make a
+    test depend on the day it runs."""
+    registry = read_symbols("symbols.toml").registry
+    registry._metadata.update({asset: replace(entry, ex_dates=()) for asset, entry in registry._metadata.items()})
+    return registry
 
 
 class FakeHTTP:

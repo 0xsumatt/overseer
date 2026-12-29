@@ -5,7 +5,7 @@ import contextlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from functools import cache
 from types import UnionType
@@ -17,14 +17,15 @@ from core.depth import DepthSnapshot
 from core.enums import Exchange, MarketType, Timeframe
 from core.execution_history import ExecutionSample
 from core.models import (OHLCV, FundingRate, LargeTrade, Liquidation, LiquiditySnapshot,
-                         OrderBookSnapshot, Trade, TradeFlow, VenueTvl, VenueVolume, WalletAccount,
+                         MarketBook, MarketSnapshot, OrderBookSnapshot, StockDividend, Trade,
+                         TradeFlow, UptimeMinute, VenueTvl, VenueVolume, WalletAccount,
                          WalletFill, WalletPosition)
 
 log = logging.getLogger("overseer.storage")
 
 # Column type by field type. Strings and the string enums are text.
 _PG_TYPES = {
-    datetime: "timestamptz", Decimal: "numeric", int: "int4", float: "real", bool: "bool",
+    datetime: "timestamptz", date: "date", Decimal: "numeric", int: "int4", float: "real", bool: "bool",
     tuple[float, ...]: "real[]",
 }
 
@@ -297,6 +298,68 @@ class Storage:
             *map(list, zip(*rows)),
         )
 
+    # -- time-limited data (migration 028, scheduler/recorders.py) ----------------
+
+    async def write_market_snapshots(self, records: Sequence[MarketSnapshot]) -> int:
+        return await self._bulk_upsert("market_snapshots", ("exchange", "symbol", "ts"), records)
+
+    async def write_market_books(self, records: Sequence[MarketBook]) -> int:
+        return await self._insert_rows("market_books", ("exchange", "symbol", "ts"), records)
+
+    async def write_market_rules(self, venue: str, seen_at: datetime, rules: Mapping[str, Any]) -> int:
+        """Add a row for each market whose rules differ from its last row's, and
+        an empty one for each no longer among them. Returns how many it added."""
+        rows = await self.pool.fetch(
+            """
+            WITH latest AS (
+                SELECT DISTINCT ON (symbol) symbol, rules FROM market_rules
+                WHERE venue = $1 ORDER BY symbol, seen_at DESC
+            )
+            INSERT INTO market_rules (venue, symbol, seen_at, rules)
+            SELECT $1, symbol, $2, published.rules
+            FROM unnest($3::text[], $4::jsonb[]) AS published (symbol, rules)
+            FULL JOIN latest USING (symbol)
+            WHERE published.rules IS DISTINCT FROM latest.rules
+            RETURNING TRUE
+            """,
+            venue, seen_at, list(rules), [json.dumps(terms) for terms in rules.values()],
+        )
+        return len(rows)
+
+    async def write_uptime(self, records: Sequence[UptimeMinute]) -> int:
+        return await self._bulk_upsert("exchange_uptime", ("exchange", "kind", "ts"), records)
+
+    # -- dividends ----------------------------------------------------------------
+
+    async def write_dividends(self, stocks: Sequence[str], dividends: Sequence[StockDividend],
+                              checked_at: datetime) -> int:
+        """Store the calendar as it stands: the stocks it covers and the dividends it
+        has for them. Returns how many of those are new."""
+        new = await self._bulk_upsert("dividends", ("stock", "ex_date"), dividends, update=True)
+        await self.pool.execute(
+            "INSERT INTO dividend_calendar (stock, checked_at) SELECT unnest($1::text[]), $2 "
+            "ON CONFLICT (stock) DO UPDATE SET checked_at = EXCLUDED.checked_at",
+            list(stocks), checked_at,
+        )
+        return new
+
+    async def dividend_calendar(self, stocks: Sequence[str], since: date) -> list[asyncpg.Record]:
+        """Those of `stocks` the calendar covers, each with its dividends from
+        `since` on: a row for every one, or a single row without a date. One the
+        calendar has not had for a day was called off."""
+        return await self.pool.fetch(
+            """
+            SELECT c.stock, c.checked_at, d.ex_date, d.per_share
+            FROM dividend_calendar c
+            LEFT JOIN dividends d ON d.stock = c.stock AND d.ex_date >= $2
+                                 AND d.seen_at >= c.checked_at - INTERVAL '1 day'
+            WHERE c.stock = ANY($1::text[])
+            """,
+            list(stocks), since,
+        )
+
+    # -- execution history --------------------------------------------------------
+
     async def write_execution_samples(self, records: Sequence[ExecutionSample]) -> int:
         return await self._bulk_upsert(
             "execution_samples", ("asset", "side", "notional_usd", "venue", "ts"), records)
@@ -370,20 +433,23 @@ class Storage:
         )
 
     async def write_depth_snapshots(self, records: Sequence[DepthSnapshot]) -> int:
-        """Array columns cannot ride the unnest() bulk path, which would
-        flatten them, so a capture's few dozen rows go in one multi-row
-        VALUES insert. A replayed capture inserts nothing."""
+        return await self._insert_rows("depth_snapshots", ("asset", "venue", "source", "ts"), records)
+
+    async def _insert_rows(self, table: str, conflict: tuple[str, ...], records: Sequence[Any]) -> int:
+        """_bulk_upsert for records with array columns, which its unnest() would
+        flatten: a few dozen rows go in one multi-row VALUES insert. A replay
+        inserts nothing."""
         if not records:
             return 0
-        columns = _columns(DepthSnapshot)
+        columns = _columns(type(records[0]))
         width = len(columns)
         values = ", ".join(
             "(" + ", ".join(f"${row * width + i}::{kind}" for i, kind in enumerate(columns.values(), 1)) + ")"
             for row in range(len(records))
         )
         sql = (
-            f"INSERT INTO depth_snapshots ({', '.join(columns)}) "
-            f"VALUES {values} ON CONFLICT (asset, venue, source, ts) DO NOTHING RETURNING TRUE"
+            f"INSERT INTO {table} ({', '.join(columns)}) "
+            f"VALUES {values} ON CONFLICT ({', '.join(conflict)}) DO NOTHING RETURNING TRUE"
         )
         args = [getattr(record, name) for record in records for name in columns]
         return len(await self.pool.fetch(sql, *args))

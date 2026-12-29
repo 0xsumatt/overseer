@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, ClassVar
 
@@ -110,18 +111,21 @@ class BybitSpotScraper(BaseExchangeScraper):
         total = sum(self._dec(t["turnover24h"]) for t in items) if items else None
         return {"spot": None, "perp": None, self.market_type.value: total}
 
-    async def _instruments(self, status: str | None) -> list[dict]:
-        params = {"category": self.category, "limit": "1000"}
-        if status is not None:
-            params["status"] = status
+    async def _pages(self, path: str, params: dict[str, str]) -> list[dict]:
         rows: list[dict] = []
         while True:
-            result = await self._get("/v5/market/instruments-info", params)
+            result = await self._get(path, params)
             rows.extend(result["list"])
             cursor = result.get("nextPageCursor")
             if not cursor:
                 return rows
             params = {**params, "cursor": cursor}
+
+    async def _instruments(self, status: str | None) -> list[dict]:
+        params = {"category": self.category, "limit": "1000"}
+        if status is not None:
+            params["status"] = status
+        return await self._pages("/v5/market/instruments-info", params)
 
     def _is_listed_market(self, info: dict) -> bool:
         return (
@@ -188,6 +192,16 @@ class BybitPerpScraper(BybitSpotScraper):
             [(self._from_ms(int(r["fundingRateTimestamp"])), r["fundingRate"]) for r in reversed(rows)],
             await self._funding_interval(native))
 
+    async def _reading(self, ts: datetime, t: dict) -> LiquiditySnapshot:
+        next_funding = t.get("nextFundingTime")
+        return self._snapshot(
+            self.to_symbol(t["symbol"]), ts,
+            open_interest=t["openInterest"], volume=t["turnover24h"],
+            mark=t["markPrice"], index=self._dec(t["indexPrice"]), rate=t.get("fundingRate"),
+            hours=int(t.get("fundingIntervalHour") or await self._funding_interval(t["symbol"])),
+            next_funding=self._from_ms(int(next_funding)) if next_funding else None,
+        )
+
     async def fetch_liquidity(
         self, symbols: Sequence[str]
     ) -> Sequence[LiquiditySnapshot]:
@@ -197,15 +211,31 @@ class BybitPerpScraper(BybitSpotScraper):
             items = (await self._get(
                 "/v5/market/tickers", {"category": "linear", "symbol": self.to_native(symbol)}
             ))["list"]
-            if not items:
-                continue
-            t = items[0]
-            next_funding = t.get("nextFundingTime")
-            out.append(self._snapshot(
-                self.to_symbol(t["symbol"]), now,
-                open_interest=t["openInterest"], volume=t["turnover24h"],
-                mark=t["markPrice"], index=self._dec(t["indexPrice"]), rate=t.get("fundingRate"),
-                hours=int(t.get("fundingIntervalHour") or await self._funding_interval(t["symbol"])),
-                next_funding=self._from_ms(int(next_funding)) if next_funding else None,
-            ))
+            if items:
+                out.append(await self._reading(now, items[0]))
         return out
+
+    async def fetch_liquidity_all(self) -> Sequence[LiquiditySnapshot]:
+        """One request answers for every market; fetch_liquidity takes one each."""
+        listed = {self.to_native(market.symbol) for market in await self.fetch_markets()}
+        items = (await self._get("/v5/market/tickers", {"category": "linear"}))["list"]
+        now = datetime.now(timezone.utc)
+        out: list[LiquiditySnapshot] = []
+        for t in items:
+            if t["symbol"] in listed:
+                with self._if_readable(t["symbol"]):
+                    out.append(await self._reading(now, t))
+        return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """instruments-info, with the risk-limit tiers that set a market's
+        leverage and margin by position size, fifteen markets a page."""
+        tiers: defaultdict[str, list[dict]] = defaultdict(list)
+        for row in await self._pages("/v5/market/risk-limit", {"category": "linear"}):
+            tiers[row["symbol"]].append(row)
+        return {
+            self.to_symbol(market["symbol"]): {**market, "tiers": tiers[market["symbol"]]}
+            for status in self._market_status_queries
+            for market in await self._instruments(status)
+            if self._is_listed_market(market)
+        }

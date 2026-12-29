@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from core.enums import Exchange, QuoteCurrency
 from core.models import FundingRate, LiquiditySnapshot, TopOfBook
@@ -29,8 +29,10 @@ class BulletScraper(BinanceFuturesScraper):
 
     _ticker24h_weight: ClassVar[int] = 1
 
-    # Bullet has no klines: Binance's would ask for them.
+    # Bullet has no klines: Binance's would ask for them. And its fetch_liquidity
+    # answers for every market, open interest included, where Binance's does not.
     fetch_ohlcv = BaseExchangeScraper.fetch_ohlcv
+    fetch_liquidity_all = BaseExchangeScraper.fetch_liquidity_all
 
     def to_symbol(self, native: str) -> str:
         return native
@@ -106,16 +108,30 @@ class BulletScraper(BinanceFuturesScraper):
                 current_rate = mark.get("lastFundingRate")
             next_funding = mark.get("nextFundingTime") if mark else None
             hours = await self._funding_interval(symbol)
-            out.append(self._snapshot(
-                symbol, now,
-                open_interest=oi["openInterest"] if oi else 0,
-                volume=tick["quoteVolume"] if tick else 0,
-                mark=mark["markPrice"] if mark else 0,
-                index=self._dec(mark["indexPrice"]) if mark else None,
-                rate=(self._settlement_rate(self._dec(current_rate), hours)
-                      if current_rate is not None else None),
-                hours=hours,
-                # Milliseconds here, unlike the funding history.
-                next_funding=self._from_epoch(int(next_funding)) if next_funding else None,
-            ))
+            with self._if_readable(symbol):
+                out.append(self._snapshot(
+                    symbol, now,
+                    open_interest=oi["openInterest"] if oi else 0,
+                    volume=tick["quoteVolume"] if tick else 0,
+                    mark=mark["markPrice"] if mark else 0,
+                    index=self._dec(mark["indexPrice"]) if mark else None,
+                    rate=(self._settlement_rate(self._dec(current_rate), hours)
+                          if current_rate is not None else None),
+                    hours=hours,
+                    # Milliseconds here, unlike the funding history.
+                    next_funding=self._from_epoch(int(next_funding)) if next_funding else None,
+                ))
         return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """exchangeInfo, fees by tier included, with each market's leverage
+        brackets and funding terms."""
+        info, brackets, funding = [
+            await self.http.get_json(f"{self.base_url}/fapi/v1/{path}")
+            for path in ("exchangeInfo", "leverageBracket", "fundingInfo")
+        ]
+        tiers, terms = [{row["symbol"]: row for row in rows} for rows in (brackets, funding)]
+        return {
+            m["symbol"]: {**m, "brackets": tiers.get(m["symbol"]), "funding": terms.get(m["symbol"])}
+            for m in info["symbols"]
+        }

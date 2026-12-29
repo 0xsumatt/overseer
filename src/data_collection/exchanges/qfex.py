@@ -3,7 +3,7 @@ commodities, FX), https://docs.qfex.com/api-reference/rest/market-data."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar
 
@@ -30,6 +30,9 @@ class QfexScraper(BaseExchangeScraper):
     # Prices are quoted in USD and margined in USDC, booked as USDC like Bullet's.
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
     rate_limit: ClassVar[tuple[int, int]] = (120, 10)
+    # The band around the price that orders must fall in moves with it.
+    MOVING: ClassVar[frozenset[str]] = frozenset(
+        {"underlier_price", "price_change_24h", "min_price", "max_price"})
 
     # Every request pins a published contract, so a format change waits for a
     # deliberate upgrade: read https://docs.qfex.com/websocket/changelog first.
@@ -100,21 +103,42 @@ class QfexScraper(BaseExchangeScraper):
             # volume beside USD volume everywhere else.
             if contract is None or contract["target_currency"] != "USD":
                 continue
-            hours, rest = divmod(int(contract["funding_interval_minutes"]), 60)
-            whole_hours = hours > 0 and not rest
-            index = self._dec(contract["index_price"])
-            out.append(self._snapshot(
-                symbol, now,
-                open_interest=contract["open_interest"], volume=contract["target_volume"],
-                # The REST API publishes no mark price, and QFEX values open
-                # interest at the index (open_interest_usd = OI × index).
-                mark=index, index=index,
-                # The predicted rate for the settlement ending the current window.
-                rate=self._dec(contract["next_funding_rate"]) if whole_hours else None,
-                hours=hours if whole_hours else None,
-                next_funding=next_hour if hours == 1 and not rest else None,
-            ))
+            with self._if_readable(symbol):
+                hours, rest = divmod(int(contract["funding_interval_minutes"]), 60)
+                whole_hours = hours > 0 and not rest
+                index = self._dec(contract["index_price"])
+                out.append(self._snapshot(
+                    symbol, now,
+                    open_interest=contract["open_interest"], volume=contract["target_volume"],
+                    # The REST API publishes no mark price, and QFEX values open
+                    # interest at the index (open_interest_usd = OI × index).
+                    mark=index, index=index,
+                    # The predicted rate for the settlement ending the current window.
+                    rate=self._dec(contract["next_funding_rate"]) if whole_hours else None,
+                    hours=hours if whole_hours else None,
+                    next_funding=next_hour if hours == 1 and not rest else None,
+                ))
         return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """refdata, with each market's standard fees and leverage tiers and the
+        hours it charges funding."""
+        markets, tiers, hours = [
+            {row["symbol"]: row for row in (await self._get(path))["data"]}
+            for path in ("/refdata", "/leverage", "/funding-schedules")
+        ]
+        fees = (await self._get("/fees"))["fees"]
+        return {
+            symbol: {**self._fixed(market), "fees": fees.get(symbol), "leverage": tiers.get(symbol),
+                     "funding": hours.get(symbol)}
+            for symbol, market in markets.items()
+        }
+
+    async def fetch_book(self, symbol: str) -> dict[str, list[tuple[Any, Any]]]:
+        """The order book's best 20 levels a side, which is all REST shows, as
+        (price, size) under "bid" and "ask". Emptied levels come with no size."""
+        book = await self._get(f"/md/orderbook/{symbol}")
+        return {side: [(price, size) for price, size in book.get(f"{side}s") or []] for side in ("bid", "ask")}
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
         # The book is always the full depth and lists emptied levels as zero size.

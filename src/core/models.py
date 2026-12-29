@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
@@ -173,7 +173,7 @@ class LiquiditySnapshot:
     exchange: Exchange
     symbol: str
     ts: datetime                 # snapshot time (our clock)
-    open_interest: Decimal       # base units
+    open_interest: Decimal | None    # base units; None only from a reading of every market
     volume_24h: Decimal          # quote notional
     mark_price: Decimal
     index_price: Decimal | None = None
@@ -181,6 +181,72 @@ class LiquiditySnapshot:
     funding_interval_hours: int | None = None
     next_funding_at: datetime | None = None
     funding_premium: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MarketSnapshot:
+    """The same for any market a venue lists, as migration 028 keeps it. None is
+    a figure the venue did not give."""
+
+    exchange: Exchange
+    symbol: str
+    ts: datetime
+    mark_price: float | None
+    index_price: float | None
+    funding_rate: float | None
+    funding_interval_hours: int | None
+    open_interest: float | None
+    volume_24h: float | None
+
+    @classmethod
+    def of(cls, reading: LiquiditySnapshot) -> MarketSnapshot:
+        def figure(value: Decimal | None) -> float | None:
+            return None if value is None else float(value)
+
+        return cls(
+            reading.exchange, reading.symbol, reading.ts,
+            # Readers give a price of zero where a venue has none.
+            figure(reading.mark_price) or None, figure(reading.index_price) or None,
+            figure(reading.current_funding_rate), reading.funding_interval_hours,
+            figure(reading.open_interest), figure(reading.volume_24h),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class MarketBook:
+    """A whole order book, best price first on each side (core/depth.py)."""
+
+    exchange: Exchange
+    symbol: str
+    ts: datetime                 # when it was read
+    bid_prices: tuple[float, ...]
+    bid_sizes: tuple[float, ...]     # base units
+    ask_prices: tuple[float, ...]
+    ask_sizes: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class UptimeMinute:
+    """How an exchange answered in one minute (data_collection/uptime.py)."""
+
+    exchange: Exchange
+    kind: str                    # 'api' | 'stream'
+    ts: datetime                 # the minute's start
+    tries: int
+    failed: int
+    refused: int
+    median_ms: float | None
+    slowest_ms: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class StockDividend:
+    """What a stock pays from one ex-date on (core/dividends.py)."""
+
+    stock: str
+    ex_date: date
+    per_share: Decimal           # in dollars
+    seen_at: datetime            # when the calendar last had it
 
 
 @dataclass(frozen=True, slots=True)

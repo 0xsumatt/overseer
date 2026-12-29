@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from core.config import settings
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
@@ -49,6 +49,11 @@ class LighterScraper(BaseExchangeScraper):
     base_url: ClassVar[str] = "https://mainnet.zklighter.elliot.ai"
     market_type: ClassVar[MarketType] = MarketType.PERP        
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
+    MOVING: ClassVar[frozenset[str]] = frozenset({
+        "mark_price", "index_price", "last_trade_price", "open_interest", "open_interest_usd", "open_interest_limit",
+        "daily_trades_count", "daily_base_token_volume", "daily_quote_token_volume",
+        "daily_price_low", "daily_price_high", "daily_price_change", "daily_chart",
+    })
 
     def __init__(self, http: HttpClient | None = None) -> None:
         super().__init__(http)
@@ -182,16 +187,33 @@ class LighterScraper(BaseExchangeScraper):
                 continue
             _, _, stats = entry
             current_rate = current_rates.get(symbol)
-            out.append(self._snapshot(
-                symbol, now,
-                open_interest=stats.get("open_interest", 0),
-                volume=stats.get("daily_quote_token_volume", 0),
-                mark=stats.get("mark_price") or stats.get("last_trade_price", 0),
-                index=self._dec(stats["index_price"]),
-                rate=self._dec(current_rate) / 8 if current_rate is not None else None,
-                hours=1, next_funding=next_funding,
-            ))
+            with self._if_readable(symbol):
+                out.append(self._snapshot(
+                    symbol, now,
+                    open_interest=stats.get("open_interest", 0),
+                    volume=stats.get("daily_quote_token_volume", 0),
+                    mark=stats.get("mark_price") or stats.get("last_trade_price", 0),
+                    index=self._dec(stats["index_price"]),
+                    rate=self._dec(current_rate) / 8 if current_rate is not None else None,
+                    hours=1, next_funding=next_funding,
+                ))
         return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """orderBookDetails. Lighter sets a market's open-interest limit in
+        dollars but sends it in coins, so it moves with the price: turned back
+        into dollars here (2^56 millionths of one, $72bn, is no limit)."""
+        payload = await self.http.get_json(f"{self.base_url}/api/v1/orderBookDetails")
+        # A retired market can share its symbol with a live one: that comes last.
+        markets = sorted(payload["order_book_details"], key=lambda m: m["status"] == "active")
+        return {
+            m["symbol"]: {
+                **self._fixed(m),
+                "open_interest_limit_usd": int(float(
+                    f"{float(m['open_interest_limit']) * float(m['mark_price'] or 0):.4g}")),
+            }
+            for m in markets
+        }
 
     # Pages of 100 per backfill: the limiter's 48 a minute is shared with every
     # other Lighter job, and a busy account (LLP) fills 1000 times in minutes.

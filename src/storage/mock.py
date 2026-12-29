@@ -129,12 +129,12 @@ _WIDE_FUNDING = [
     ("binance", "EWY/USDT", 4, 5.2, 3_300_000),
     ("hyperliquid", "xyz:EWY", 1, 4.9, 2_800_000),
     ("rise", "EWY/USDC", 1, 4.6, 700_000),
-    ("binance", "TQQQ/USDT", 4, 11.6, 4_800_000),
-    ("hyperliquid", "xyz:TQQQ", 1, 10.9, 3_600_000),
-    ("rise", "TQQQ/USDC", 1, 10.2, 500_000),
-    ("binance", "KORU/USDT", 8, -258.9, 66_700_000),
-    ("hyperliquid", "xyz:KORU", 1, -347.1, 13_700_000),
-    ("bybit", "KORU/USDT", 8, -326.3, 8_200_000),
+    ("binance", "TQQQ/USDT", 4, -258.9, 4_800_000),
+    ("hyperliquid", "xyz:TQQQ", 1, -347.1, 3_600_000),
+    ("rise", "TQQQ/USDC", 1, -326.3, 500_000),
+    ("binance", "KORU/USDT", 8, 11.6, 66_700_000),
+    ("hyperliquid", "xyz:KORU", 1, 10.9, 13_700_000),
+    ("bybit", "KORU/USDT", 8, 10.2, 8_200_000),
     ("hyperliquid", "xyz:SMSN", 1, 5.5, 80_500_000),
     ("binance", "SAMSUNG/USDT", 4, 0.4, 62_600_000),
     ("lighter", "SAMSUNGUSD", 1, 3.5, 1_900_000),
@@ -724,7 +724,7 @@ class MockStorage:
             ts = now - timedelta(hours=k * fh)
             i = int(ts.timestamp() // 3600)
             apr = 12.0 + 14.0 * math.sin(i / 40) + 9.0 * _u(seed, i)
-            if self._registry.asset_for(symbol) == "KORU":     # with a dividend coming, as in recent_fills
+            if self._registry.asset_for(symbol) == "TQQQ":     # with a dividend coming, as in recent_fills
                 apr -= 600.0
             rate = Decimal(f"{apr / 100 / (8760 / fh):.10f}")
             out.append({"ts": ts, "rate": rate, "interval_hours": fh,
@@ -739,6 +739,21 @@ class MockStorage:
                 for row in self.funding_series(exchange, symbol, hours, current["interval_hours"]):
                     out.append({"exchange": exchange, "symbol": symbol, **row})
         return out
+
+    def dividend_calendar(self, stocks: list[str], since: date) -> list[Row]:
+        """Every US company, NVDA with a dividend in three days and ACN with one in
+        fifteen. No fund: TQQQ's is there to be guessed."""
+        now = datetime.now(UTC)
+        paying = {"NVDA": (3, "0.25"), "ACN": (15, "1.71")}
+        rows: list[Row] = []
+        for stock in stocks:
+            metadata = self._registry.metadata(stock)
+            if metadata.asset_class == "equity" and metadata.group != "etfs" and not metadata.ex_dates:
+                days, per_share = paying.get(stock, (None, None))
+                rows.append({"stock": stock, "checked_at": now,
+                             "ex_date": None if days is None else now.date() + timedelta(days=days),
+                             "per_share": None if per_share is None else Decimal(per_share)})
+        return rows
 
     def current_funding_rates(self, exchanges: list[str], symbols: list[str]) -> list[Row]:
         """Venue-published rates as funding_table() reports them; markets it
@@ -1231,9 +1246,9 @@ class MockStorage:
 
     def recent_fills(self, assets: list[str], notional_usd: int, since: datetime) -> list[Row]:
         """execution_samples' fills, each venue at its usual distance from the
-        others; a few have wandered from it, KORU's with a dividend coming."""
+        others; a few have wandered from it, TQQQ's with a dividend coming."""
         wandered = {("NVDA", "rise"): 34, ("NVDA", "hyperliquid_xyz"): -22, ("SOL", "phoenix"): -31, ("XAU", "qfex"): 12,
-                    ("KORU", "rise"): 90}
+                    ("TQQQ", "rise"): 90}
         rows: list[Row] = []
         for asset in assets:
             for row in self.execution_samples(asset, ["buy", "sell"], since):

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -72,6 +72,11 @@ class PhoenixScraper(BaseExchangeScraper):
     market_type: ClassVar[MarketType] = MarketType.PERP
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
     rate_limit: ClassVar[tuple[int, int]] = (300, 20)
+    # `metadata` describes the underlying: its name, logo, earnings dates and the
+    # next time its market opens or closes. The funding cap stays as Phoenix sets
+    # it (maxFundingRatePerInterval); as a percentage it moves with the price.
+    MOVING: ClassVar[frozenset[str]] = frozenset(
+        {"statsSnapshot", "metadata", "maxFundingRatePerIntervalPercentage"})
 
     WS_URL: ClassVar[str] = "wss://perp-api.phoenix.trade/v1/ws"
     # Each subscribed market sends its stats within a few seconds.
@@ -152,15 +157,19 @@ class PhoenixScraper(BaseExchangeScraper):
             row = stats.get(symbol)
             if row is None:
                 continue
-            out.append(self._snapshot(
-                symbol, now,
-                open_interest=row["openInterest"], volume=row["dayNtlVlm"],
-                mark=row["markPx"], index=self._dec(row["oraclePx"]),
-                # A percentage for the coming hourly payment, an eighth of the
-                # 8-hour rate (live data; the documentation's example is a fraction).
-                rate=self._dec(row["funding"]) / 100, hours=1, next_funding=next_hour,
-            ))
+            with self._if_readable(symbol):
+                out.append(self._snapshot(
+                    symbol, now,
+                    open_interest=row["openInterest"], volume=row["dayNtlVlm"],
+                    mark=row["markPx"], index=self._dec(row["oraclePx"]),
+                    # A percentage for the coming hourly payment, an eighth of the
+                    # 8-hour rate (live data; the documentation's example is a fraction).
+                    rate=self._dec(row["funding"]) / 100, hours=1, next_funding=next_hour,
+                ))
         return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        return {m["symbol"]: self._fixed(m) for m in await self._get("/v1/view/exchange/markets")}
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
         # The book carries a Solana slot, not a time.

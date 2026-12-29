@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import FundingRate, LiquiditySnapshot, Listing, OHLCV, TopOfBook
@@ -173,6 +174,16 @@ class BinanceFuturesScraper(BinanceSpotScraper):
         return self._payments(self.to_symbol(native), [(self._from_ms(r["fundingTime"]), r["fundingRate"]) for r in rows],
                               await self._funding_interval(native))
 
+    async def _reading(self, native: str, ts: datetime, mark: dict, volume, open_interest) -> LiquiditySnapshot:
+        next_funding = mark.get("nextFundingTime")
+        return self._snapshot(
+            self.to_symbol(native), ts,
+            open_interest=open_interest, volume=volume,
+            mark=mark["markPrice"], index=self._dec(mark["indexPrice"]),
+            rate=mark.get("lastFundingRate"), hours=await self._funding_interval(native),
+            next_funding=self._from_ms(int(next_funding)) if next_funding else None,
+        )
+
     async def fetch_liquidity(
         self, symbols: Sequence[str]
     ) -> Sequence[LiquiditySnapshot]:
@@ -184,12 +195,37 @@ class BinanceFuturesScraper(BinanceSpotScraper):
                 await self.http.get_json(f"{self.base_url}/fapi/v1/{path}", params={"symbol": native})
                 for path in ("openInterest", "ticker/24hr", "premiumIndex")
             ]
-            next_funding = mark.get("nextFundingTime")
-            out.append(self._snapshot(
-                self.to_symbol(native), now,
-                open_interest=oi["openInterest"], volume=tick["quoteVolume"],
-                mark=mark["markPrice"], index=self._dec(mark["indexPrice"]),
-                rate=mark.get("lastFundingRate"), hours=await self._funding_interval(native),
-                next_funding=self._from_ms(int(next_funding)) if next_funding else None,
-            ))
+            out.append(await self._reading(native, now, mark, tick["quoteVolume"], oi["openInterest"]))
         return out
+
+    async def fetch_liquidity_all(self) -> Sequence[LiquiditySnapshot]:
+        """Without open interest, which takes a request a market here. Binance
+        archives that itself, for anyone: data.binance.vision, `metrics`."""
+        listed = [self.to_native(market.symbol) for market in await self.fetch_markets()]
+        marks, ticks = [
+            {row["symbol"]: row for row in await self.http.get_json(
+                f"{self.base_url}/fapi/v1/{path}", weight=weight)}
+            for path, weight in (("premiumIndex", 10), ("ticker/24hr", self._ticker24h_weight))
+        ]
+        now = datetime.now(timezone.utc)
+        out: list[LiquiditySnapshot] = []
+        for native in listed:
+            with self._if_readable(native):
+                reading = await self._reading(native, now, marks[native], ticks[native]["quoteVolume"], 0)
+                out.append(replace(reading, open_interest=None))
+        return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        """exchangeInfo, with each market's funding cap, floor and interval. Its
+        leverage brackets need an API key, so they are not here."""
+        info, funding = [
+            await self.http.get_json(f"{self.base_url}{path}")
+            for path in (self._exchange_info_path, "/fapi/v1/fundingInfo")
+        ]
+        terms = {row["symbol"]: row for row in funding}
+        return {
+            self.to_symbol(market["symbol"]): {**market, "funding": terms.get(market["symbol"])}
+            for market in info["symbols"]
+            if market["contractType"] in self._perp_contract_types
+            and market["quoteAsset"] == self.quote_currency.value
+        }

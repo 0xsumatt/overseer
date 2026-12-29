@@ -4,8 +4,9 @@ Public market data needs no auth."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, ClassVar
 
@@ -97,16 +98,20 @@ class BackpackScraper(BaseExchangeScraper):
             market, mark, open_interest = markets.get(symbol), marks.get(symbol), interest.get(symbol)
             if market is None or mark is None or open_interest is None:
                 continue
-            out.append(self._snapshot(
-                symbol, now,
-                open_interest=open_interest["openInterest"],
-                # A market without a trade in 24 hours has no ticker.
-                volume=tickers.get(symbol, {}).get("quoteVolume") or 0,
-                mark=mark["markPrice"], index=self._dec(mark["indexPrice"]),
-                rate=mark["fundingRate"], hours=self._funding_hours(market),
-                next_funding=self._from_ms(mark["nextFundingTimestamp"]),
-            ))
+            with self._if_readable(symbol):
+                out.append(self._snapshot(
+                    symbol, now,
+                    open_interest=open_interest["openInterest"],
+                    # A market without a trade in 24 hours has no ticker.
+                    volume=tickers.get(symbol, {}).get("quoteVolume") or 0,
+                    mark=mark["markPrice"], index=self._dec(mark["indexPrice"]),
+                    rate=mark["fundingRate"], hours=self._funding_hours(market),
+                    next_funding=self._from_ms(mark["nextFundingTimestamp"]),
+                ))
         return out
+
+    async def fetch_rules(self) -> Mapping[str, Any]:
+        return {m["symbol"]: m for m in await self._get("/markets") if m["marketType"] == "PERP"}
 
     async def fetch_bbo(self, symbol: str) -> TopOfBook:
         book = await self._get("/depth", symbol=symbol, limit="5")
@@ -128,3 +133,15 @@ class BackpackScraper(BaseExchangeScraper):
             for m in await self._get("/markets")
             if m["marketType"] == "PERP" and m["visible"] and m["orderBookState"] != "Closed"
         ]
+
+    async def fetch_dividends(self) -> tuple[list[str], dict[tuple[str, date], Decimal]]:
+        """The US stocks and funds in Backpack's calendar, and what each pays a share,
+        in dollars, by its ex-date: from 45 days ago to 90 ahead, where two or more of
+        its sources agree. It lists stock splits too, which pay nothing."""
+        stocks = [security["asset"].removesuffix(".US") for security in await self._get("/securities")]
+        sizes: dict[tuple[str, date], Decimal] = defaultdict(Decimal)
+        for action in await self._get("/stocks/corporateActions"):
+            if "cashPerShare" in action:
+                stock = action["symbol"].removesuffix(".US")
+                sizes[stock, date.fromisoformat(action["exDate"])] += self._dec(action["cashPerShare"])
+        return stocks, dict(sizes)

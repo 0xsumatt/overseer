@@ -260,14 +260,15 @@ if (fundingArgs) {
 }
 document.getElementById('ffilter').value = fundingFilters.get('search') || '';
 let activeView = fundingFilters.get('view') === 'history' ? 'history' : 'table';
-// The Assets menu's choice: all, a family, or one class of the traditional
-// family. Saved as the family and the class.
-const ASSET_CLASSES = ['commodity', 'index', 'equity'];
-let assetScope = ['crypto', 'traditional'].includes(fundingFilters.get('family'))
-  ? fundingFilters.get('family') : 'all';
-if (assetScope === 'traditional' && ASSET_CLASSES.includes(fundingFilters.get('assetClass'))) {
-  assetScope = fundingFilters.get('assetClass');
-}
+// The asset types ticked in the Assets menu. None shows all, as every one does.
+// Links from before several could be ticked can name a family instead.
+const ASSET_TYPES = ['crypto', 'commodity', 'index', 'equity'];
+const savedTypes = fundingFilters.get('assetClass')?.split(',')
+  ?? { crypto: ['crypto'], traditional: ['commodity', 'index', 'equity'] }[fundingFilters.get('family')] ?? [];
+const tickedTypes = new Set(ASSET_TYPES.filter(type => savedTypes.includes(type)));
+// Which to show, in the menu's order; empty for all of them.
+const shownTypes = () => (tickedTypes.size === ASSET_TYPES.length ? []
+  : ASSET_TYPES.filter(type => tickedTypes.has(type)));
 let watchedAssets = new Set(storedFundingFilters.getList('watchlist'));
 let watchlistOnly = storedFundingFilters.get('watchlistOnly') === 'true';
 let rateMode = fundingFilters.get('rate') === 'period' ? 'period' : 'apr';
@@ -295,13 +296,15 @@ function reconcileWatchedAssetAliases(data) {
   storedFundingFilters.setList('watchlist', watchedAssets);
 }
 
-// A dropdown of radio options: opens on the selected one, moves with the
-// arrow keys, Home and End, and closes on a choice, Escape, or focus or a
-// press elsewhere. Returns a function that marks the selected option.
-function radioMenu(control, isSelected, choose) {
+// A dropdown of options, to choose one (menuitemradio) or tick several
+// (menuitemcheckbox): opens on the first selected one, moves with the arrow
+// keys, Home and End, and closes on choosing one, Escape, or focus or a press
+// elsewhere. isSelected answers 'mixed' for an option only partly ticked.
+// Returns a function that marks the selected options.
+function optionMenu(control, isSelected, choose) {
   const trigger = control.querySelector('[aria-haspopup="menu"]');
   const menu = control.querySelector('[role="menu"]');
-  const options = [...menu.querySelectorAll('[role="menuitemradio"]')];
+  const options = [...menu.querySelectorAll('[role^="menuitem"]')];
   const isOpen = () => trigger.getAttribute('aria-expanded') === 'true';
   function open() {
     menu.classList.remove('hidden');
@@ -319,9 +322,9 @@ function radioMenu(control, isSelected, choose) {
     else open();
   });
   menu.addEventListener('click', event => {
-    const option = event.target.closest('[role="menuitemradio"]');
+    const option = event.target.closest('[role^="menuitem"]');
     if (!option) return;
-    close(true);
+    if (option.getAttribute('role') === 'menuitemradio') close(true);
     choose(option);
   });
   control.addEventListener('keydown', event => {
@@ -345,39 +348,60 @@ function radioMenu(control, isSelected, choose) {
     option.setAttribute('aria-checked', String(isSelected(option))));
 }
 
-const inScope = (row, scope) => scope === 'all' || row.asset_family === scope || row.asset_class === scope;
-const markAssetScope = radioMenu(document.getElementById('asset-scope-control'),
-  option => option.dataset.scopeOption === assetScope,
-  option => {
-    assetScope = option.dataset.scopeOption;
-    const isClass = ASSET_CLASSES.includes(assetScope);
-    fundingFilters.set('family', isClass ? 'traditional' : assetScope === 'all' ? null : assetScope);
-    fundingFilters.set('assetClass', isClass ? assetScope : null);
-    lastHistory = null;
-    syncAssetScope();
-    refilter();
-  });
+// ---- asset types -----------------------------------------------------------
+// Each option of the menu stands for the types it lists: one, the three
+// traditional ones, or none for "All assets".
+const typeOptions = [...document.querySelectorAll('[data-types]')];
+const typesOf = option => option.dataset.types.split(' ').filter(Boolean);
+const optionName = option => option.firstElementChild.textContent;
+let typeCounts = {};
+const countOf = types => (types.length ? types : ASSET_TYPES)
+  .reduce((count, type) => count + (typeCounts[type] ?? 0), 0);
 
-function syncAssetScope() {
-  markAssetScope();
-  const [name, count] = document.querySelector(`[data-scope-option="${assetScope}"]`).children;
-  const label = assetScope === 'traditional' ? 'Traditional' : name.textContent;
-  document.getElementById('asset-scope-value').textContent = `${label} · ${count.textContent}`;
+function isTicked(option) {
+  const types = typesOf(option);
+  if (!types.length) return !shownTypes().length;
+  const ticked = types.filter(type => tickedTypes.has(type)).length;
+  return ticked === types.length || (ticked > 0 && 'mixed');
+}
+
+const markAssetTypes = optionMenu(document.getElementById('asset-scope-control'), isTicked, option => {
+  const types = typesOf(option);
+  const wasTicked = isTicked(option) === true;
+  if (!types.length) tickedTypes.clear();
+  for (const type of types) wasTicked ? tickedTypes.delete(type) : tickedTypes.add(type);
+  fundingFilters.set('family', null);
+  fundingFilters.set('assetClass', shownTypes().join(',') || null);
+  lastHistory = null;
+  syncAssetTypes();
+  refilter();
+});
+
+function syncAssetTypes() {
+  markAssetTypes();
+  const shown = shownTypes();
+  const hidden = ASSET_TYPES.filter(type => !shown.includes(type));
+  const optionFor = types => typeOptions.find(option => option.dataset.types === types.join(' '));
+  const names = types => types.map(type => optionName(optionFor([type]))).join(', ');
+  const label = optionFor(shown) ? optionName(optionFor(shown))
+    : hidden.length === 1 ? `All but ${names(hidden).toLowerCase()}` : names(shown);
+  document.getElementById('asset-scope-value').textContent = `${label} · ${countOf(shown)}`;
 }
 
 function fundingEntries(data) {
   const q = document.getElementById('ffilter').value.trim().toUpperCase();
+  const types = shownTypes();
   return Object.entries(data).filter(([asset, [row]]) =>
-    (!watchlistOnly || watchedAssets.has(asset)) && inScope(row, assetScope)
+    (!watchlistOnly || watchedAssets.has(asset)) && (!types.length || types.includes(row.asset_class))
       && (asset.toUpperCase().includes(q) || row.asset_label.toUpperCase().includes(q)));
 }
 
 function renderAssetFilters(data) {
   const entries = Object.entries(data);
-  document.querySelectorAll('[data-scope-count]').forEach(count => {
-    count.textContent = entries.filter(([, [row]]) => inScope(row, count.dataset.scopeCount)).length;
-  });
-  syncAssetScope();
+  typeCounts = Object.fromEntries(ASSET_TYPES.map(type =>
+    [type, entries.filter(([, [row]]) => row.asset_class === type).length]));
+  for (const option of typeOptions) option.lastElementChild.textContent = countOf(typesOf(option));
+  syncAssetTypes();
   document.getElementById('watchlist-count').textContent =
     entries.filter(([asset]) => watchedAssets.has(asset)).length;
   document.getElementById('watchlist-filter').setAttribute('aria-pressed', String(watchlistOnly));
@@ -472,7 +496,7 @@ function marketsEmptyCopy() {
   }
   return watchlistOnly && watchedAssets.size === 0
     ? 'Your watchlist is empty. Use the star beside an asset to add it.'
-    : 'No assets match these filters. Clear the search or choose another asset group.';
+    : 'No assets match these filters. Clear the search or tick other asset types.';
 }
 
 // Columns: a column per (chosen) venue, to read rates across venues at a
@@ -777,7 +801,7 @@ document.getElementById('highlights').addEventListener('click', e => {
   window.open(el.dataset.href2, '_blank', 'noopener');
 });
 
-const rateMenus = [...document.querySelectorAll('[data-rate-menu]')].map(control => radioMenu(control,
+const rateMenus = [...document.querySelectorAll('[data-rate-menu]')].map(control => optionMenu(control,
   option => option.dataset.rateOption === rateMode,
   option => setRateMode(option.dataset.rateOption)));
 

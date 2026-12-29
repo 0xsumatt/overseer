@@ -92,14 +92,23 @@ async def test_parse_taker_side_accounts_and_liquidations() -> None:
 
     ts = datetime.fromtimestamp(1796999407.892, tz=timezone.utc)
     assert trades == [
+        Trade(Exchange.LIGHTER, MarketType.PERP, "ETH", "43046722038", Decimal("1448.31"),
+              Decimal("0.0236"), Side.SELL, datetime.fromtimestamp(1796999407.999, tz=timezone.utc),
+              buyer="513030", seller="281474976425339", liquidation=True),
         Trade(Exchange.LIGHTER, MarketType.PERP, "ETH", "43046888861", Decimal("1440.10"),
               Decimal("0.5554"), Side.SELL, ts, buyer="513030", seller="281474976425339"),
         Trade(Exchange.LIGHTER, MarketType.PERP, "ETH", "43046888862", Decimal("1440.10"),
               Decimal("0.5554"), Side.BUY, ts, buyer="57890", seller="317068"),
-        Trade(Exchange.LIGHTER, MarketType.PERP, "ETH", "43046722038", Decimal("1448.31"),
-              Decimal("0.0236"), Side.SELL, datetime.fromtimestamp(1796999407.999, tz=timezone.utc),
-              buyer="513030", seller="281474976425339", liquidation=True),
     ]
+
+
+async def test_parse_returns_trades_in_the_order_they_were_made() -> None:
+    stream = await discovered("ETH")
+    # Lighter lists a frame's trades newest first. The minute's open and close
+    # depend on it, as an order's fills share one timestamp.
+    rows = [trade_row(trade_id, 0, maker_ask=True) for trade_id in (101, 100, 99)]
+    frame = json.dumps({"type": "update/trade", "trades": rows, "liquidation_trades": []}).encode()
+    assert [trade.trade_id for trade in stream.parse(frame)] == ["99", "100", "101"]
 
 
 async def test_parse_ignores_snapshot_and_control_messages() -> None:

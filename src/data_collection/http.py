@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import itertools
 import random
-from collections.abc import Awaitable
+import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiosonic import HTTPClient, TCPConnector
@@ -12,6 +13,7 @@ from aiosonic.connection import Connection
 from aiosonic.timeout import Timeouts
 
 from data_collection.ratelimit import RateLimiter
+from data_collection.uptime import ANSWERED, FAILED, REFUSED
 
 # OSError covers dropped connections and the event loop's own timeouts.
 _RETRYABLE_EXC = (_aio.BaseTimeout, _aio.ConnectionDisconnected, _aio.HttpParsingError, OSError)
@@ -84,6 +86,9 @@ class HttpClient:
         self._max_retries = max_retries
         self._timeouts = Timeouts(sock_connect=connect_timeout, sock_read=read_timeout)
         self._client = HTTPClient(connector=TCPConnector(timeouts=self._timeouts, connection_cls=_Connection))
+        # Told what each try came to and how many milliseconds it took
+        # (data_collection/uptime.py), where anyone is keeping count.
+        self.watch: Callable[[str, float], None] | None = None
 
     def pause(self, seconds: float) -> None:
         """Push an application-level backoff (e.g. a venue's in-envelope rate
@@ -97,6 +102,10 @@ class HttpClient:
         this client: opening a socket counts against the same limit."""
         if self._limiter is not None:
             await self._limiter.acquire(weight)
+
+    def _tell(self, outcome: str, began: float) -> None:
+        if self.watch is not None:
+            self.watch(outcome, (time.monotonic() - began) * 1000)
 
     async def request(
         self,
@@ -114,13 +123,16 @@ class HttpClient:
         for attempt in itertools.count():
             await self.admit(weight)
             wait = None
+            began = time.monotonic()
             try:
                 resp = await call(url, params=params, headers=merged, timeouts=self._timeouts, **body)
             except _RETRYABLE_EXC as exc:
+                self._tell(FAILED, began)
                 if attempt >= self._max_retries:
                     raise HttpError(None, f"network error after {attempt} retries: {exc!r}") from exc
             else:
                 status = resp.status_code
+                self._tell(FAILED if status >= 500 else REFUSED if status == 429 else ANSWERED, began)
                 if 200 <= status < 300:
                     return resp
                 if status == 429:

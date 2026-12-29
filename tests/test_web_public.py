@@ -364,3 +364,20 @@ def test_every_page_asset_url_carries_a_version(client) -> None:
     assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', html)
     assert assets
     assert all("?v=" in url for url in assets), assets
+
+
+def test_trade_flow_keeps_builder_exchanges_apart(app, client, monkeypatch) -> None:
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+
+    def flow(exchange: str, symbol: str) -> dict:
+        return {"exchange": exchange, "symbol": symbol, "ts": now, "trades": 1, "volume": 1, "buy_volume": 1,
+                "sell_volume": 0, "notional": 1, "large_trades": 0, "imbalance_pct": 100, "large_imbalance_pct": None,
+                "max_trade_notional": 1}
+
+    # TradeXYZ and Entropy are both stored as Hyperliquid's. One line drawn from
+    # the two would name each minute twice, which the chart refuses.
+    monkeypatch.setattr(app.extensions["read_storage"], "trade_flow_multi", lambda symbols, **_: [
+        flow("binance", "NVDA/USDT"), flow("hyperliquid", "io:NVDA"), flow("hyperliquid", "xyz:NVDA")])
+    series = client.get("/api/trade-flow?asset=NVDA").json["series"]
+    assert {venue: len(rows) for venue, rows in series.items()} == {
+        "binance": 1, "hyperliquid:io": 1, "hyperliquid:xyz": 1}

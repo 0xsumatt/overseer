@@ -31,10 +31,15 @@ def trade_flow():
     rows = store.trade_flow_multi(
         native_symbols, hours=hours, bucket_minutes=bucket_minutes)
 
+    def venue(row) -> str:
+        """HIP-3 deployers' markets stay apart from Hyperliquid's own, and from
+        each other's: TradeXYZ and Entropy both list NVDA."""
+        return registry.venue_identity(row["exchange"], row["symbol"]).key
+
     f = _float_or_none
     series: dict[str, list] = {}
     for r in rows:
-        series.setdefault(r["exchange"], []).append({
+        series.setdefault(venue(r), []).append({
             "time": int(r["ts"].timestamp()),
             "volume": f(r["volume"]),
             "notional": f(r["notional"]),
@@ -62,7 +67,7 @@ def trade_flow():
         t = anchor
         while t > start:
             t -= step
-        marks = settlements.setdefault(row["exchange"], [])
+        marks = settlements.setdefault(venue(row), [])
         while t <= now:
             if t >= start:
                 marks.append(int(t.timestamp()))

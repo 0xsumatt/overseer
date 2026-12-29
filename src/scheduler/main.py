@@ -19,7 +19,9 @@ from data_collection.exchanges.registry import LIQUIDATION_STREAM_REGISTRY, REGI
 from data_collection.positions.hyperliquid import HyperliquidPositions
 from data_collection.positions.lighter import LighterPositions
 from data_collection.execution_reader import ExecutionReader
+from data_collection.uptime import Uptime
 from scheduler.capture import SettlementCapture
+from scheduler.dividends import run_dividends
 from scheduler.jobs import (
     POSITION_SNAPSHOT_SECONDS,
     check_funding_units,
@@ -40,8 +42,11 @@ from scheduler.funding_payments import check_funding_payments
 from scheduler.listings import run_listings
 from scheduler.notify import Channel, DiscordNotifier
 from scheduler.price_gaps import PriceGapMonitor, check_price_gaps
+from scheduler.recorders import run_rules, run_uptime, scrape_every_book, scrape_every_market
 from scheduler.streams import run_stream
-from scheduler.targets import load_liquidation_targets, load_stream_targets, load_targets
+from scheduler.targets import (
+    load_liquidation_targets, load_recorder_targets, load_stream_targets, load_targets,
+)
 from scheduler.telegram import AlertBot, Telegram
 from scheduler.telegram_alerts import PersonalAlerts
 from scheduler.wrong_prices import WrongPriceMonitor, check_wrong_prices
@@ -74,7 +79,8 @@ def build_scheduler(
     scrapers, storage, notifier, state,
     ohlcv_targets, funding_targets, liquidity_targets, orderbook_targets,
     registry: SymbolRegistry, execution_reader: ExecutionReader, tvl: DefiLlamaTvl,
-    personal: PersonalAlerts | None = None,
+    personal: PersonalAlerts | None = None, *,
+    every_market=(), every_book=(), uptime: Uptime | None = None,
 ) -> AsyncIOScheduler:
     sched = AsyncIOScheduler(
         job_defaults={
@@ -90,12 +96,28 @@ def build_scheduler(
         (scrape_ohlcv, ohlcv_targets),
         (scrape_liquidity, liquidity_targets),
         (scrape_orderbook, orderbook_targets),
+        # What the exchanges do not keep (scheduler/recorders.py), from every
+        # market of theirs; the rules and uptime below are the rest of it.
+        (scrape_every_market, every_market),
+        (scrape_every_book, every_book),
     ):
         for t in targets:
             add(t.job_id, run_poll, IntervalTrigger(
                     seconds=t.poll_seconds, jitter=_jitter(t.poll_seconds),
                     start_date=now + timedelta(seconds=_offset(t.job_id, t.poll_seconds)),
                 ), scrape, scrapers[t.venue], storage, notifier, state, t)
+    if every_market:
+        # Hourly, though rules seldom change: a limit cut in a fall is often
+        # back within the day. Only a change is stored.
+        add("rules:hourly", run_rules, IntervalTrigger(hours=1, start_date=now + timedelta(seconds=90)),
+            scrapers, storage, notifier, state, [t.venue for t in every_market])
+    if uptime is not None:
+        add("uptime:minute", run_uptime, IntervalTrigger(seconds=60), uptime, storage, notifier, state)
+    if "backpack" in scrapers:
+        # Whose calendar of US stocks' dividends this is. A fund's can be announced
+        # as late as the evening before.
+        add("dividends:hourly", run_dividends, IntervalTrigger(hours=1, start_date=now + timedelta(seconds=45)),
+            scrapers["backpack"], storage, notifier, state)
     # Settlements land on the hour (8-hourly venues too), so settled funding is
     # read hourly: from 30 s past, giving venues time to publish, plus however
     # long the venue takes to finalise, spread over ten minutes. The live rate
@@ -193,20 +215,29 @@ async def main() -> None:
     targets = load_targets(symbols)
     stream_targets = load_stream_targets(symbols)
     liquidation_targets = load_liquidation_targets(symbols)
+    every_market, every_book = load_recorder_targets(symbols)
     log.info(
         "loaded %d ohlcv + %d funding + %d liquidity + %d orderbook targets, %d stream(s) and "
-        "%d liquidation stream(s) from %s",
-        *map(len, targets), len(stream_targets), len(liquidation_targets), symbols.path,
+        "%d liquidation stream(s), every market of %d venue(s) and every book of %d from %s",
+        *map(len, targets), len(stream_targets), len(liquidation_targets),
+        len(every_market), len(every_book), symbols.path,
     )
 
+    uptime = Uptime()
+
+    def open_scraper(venue: str):
+        scraper = REGISTRY[venue]()
+        scraper.http.watch = partial(uptime.note, scraper.exchange, "api")
+        return scraper
+
     # one scraper instance per venue, shared across every target kind.
-    scrapers = {venue: REGISTRY[venue]() for venue in {t.venue for kind in targets for t in kind}}
+    scrapers = {venue: open_scraper(venue) for venue in {t.venue for kind in targets for t in kind}}
 
     def scraper_for(venue: str):
         """The venue's one REST scraper, created on first need, so streams and
         account jobs share its rate limiter with the polling."""
         if venue not in scrapers:
-            scrapers[venue] = REGISTRY[venue]()
+            scrapers[venue] = open_scraper(venue)
         return scrapers[venue]
 
     state: dict[str, str] = {}      # job_id -> last status, for edge-triggered alerts
@@ -221,7 +252,8 @@ async def main() -> None:
         bot = AlertBot(telegram, storage, symbols.registry)
         personal = PersonalAlerts(bot, storage, notifier, state, symbols.registry)
     sched = build_scheduler(
-        scrapers, storage, notifier, state, *targets, symbols.registry, execution_reader, tvl, personal)
+        scrapers, storage, notifier, state, *targets, symbols.registry, execution_reader, tvl, personal,
+        every_market=every_market, every_book=every_book, uptime=uptime)
     # Jobs hold heartbeats and alerts; these write and post them in batches.
     flushers_stop = asyncio.Event()
     flushers = [
@@ -275,7 +307,7 @@ async def main() -> None:
                 run_stream(stream, storage, notifier, state, stop,
                            gate=capture if target.capture else None,
                            wallets=target.wallets, large_trade_usd=target.large_trade_usd,
-                           liquidation_usd=target.liquidation_usd, backfill=backfill),
+                           liquidation_usd=target.liquidation_usd, backfill=backfill, uptime=uptime),
                 name=stream.stream_id,
             )
         )
@@ -285,7 +317,7 @@ async def main() -> None:
         stream = LIQUIDATION_STREAM_REGISTRY[target.venue](venue=target.venue)
         log.info("stream %s: liquidations from %s", stream.stream_id, target.min_usd)
         stream_tasks.append(asyncio.create_task(
-            run_stream(stream, storage, notifier, state, stop, liquidation_usd=target.min_usd),
+            run_stream(stream, storage, notifier, state, stop, liquidation_usd=target.min_usd, uptime=uptime),
             name=stream.stream_id,
         ))
 

@@ -63,15 +63,40 @@ class OrderBookTarget:
 
 
 @dataclass(frozen=True)
+class EveryMarketTarget:
+    """The price, funding, open interest and volume of every perp a venue lists
+    (scheduler/recorders.py), and by the same setting its rules."""
+
+    venue: str
+    poll_seconds: int = 300
+
+    @property
+    def job_id(self) -> str:
+        return f"markets:{self.venue}"
+
+
+@dataclass(frozen=True)
+class EveryBookTarget:
+    """The whole order book of every perp a venue lists."""
+
+    venue: str
+    poll_seconds: int = 900
+
+    @property
+    def job_id(self) -> str:
+        return f"books:{self.venue}"
+
+
+@dataclass(frozen=True)
 class StreamTarget:
     """One websocket feed. `capture` means the stream stays connected but only
     writes inside funding-settlement windows (scheduler/capture.py); False is
     the continuous tape, which is a much larger storage commitment.
 
     `all_markets` subscribes every market as well (on Hyperliquid, the HIP-3
-    `dexes` too): tracked `wallets` (lower-cased account references) and
-    trades of at least `large_trade_usd` are kept from all of them, while the
-    flow and the tape stay on the configured `symbols`."""
+    `dexes` too): the 1-minute flow, tracked `wallets` (lower-cased account
+    references) and trades of at least `large_trade_usd` are kept from all of
+    them, while the tape stays on the configured `symbols`."""
 
     venue: str
     symbols: tuple[str, ...]
@@ -266,3 +291,27 @@ def load_targets(symbols: SymbolsFile) -> tuple[
         raise ValueError(f"symbols config {symbols.path} produced no targets")
 
     return ohlcv, funding, liquidity, orderbooks
+
+def load_recorder_targets(symbols: SymbolsFile) -> tuple[list[EveryMarketTarget], list[EveryBookTarget]]:
+    """Venues to record every market of (`every_market`), and those to record
+    every order book of (`every_book`)."""
+    errors: list[str] = []
+    markets: list[EveryMarketTarget] = []
+    books: list[EveryBookTarget] = []
+    for venue, section in symbols.venues.items():
+        reader = REGISTRY.get(venue)     # load_targets reports an unknown venue
+        if reader is None:
+            continue
+        if section.get("every_market"):
+            if Capability.LIQUIDITY in reader.capabilities:
+                markets.append(EveryMarketTarget(venue))
+            else:
+                errors.append(f"[venues.{venue}] has every_market = true but lists no perps")
+        if section.get("every_book"):
+            if hasattr(reader, "fetch_book"):
+                books.append(EveryBookTarget(venue))
+            else:
+                errors.append(f"[venues.{venue}] has every_book = true but its adapter has no fetch_book")
+    if errors:
+        raise ValueError(f"invalid symbols config ({symbols.path}):\n  - " + "\n  - ".join(errors))
+    return markets, books

@@ -16,19 +16,19 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Any
 
 from core.asset_summary import QUOTE_SIZE
 from core.config import SITE_URL
-from core.dividends import WARNING, is_stock
+from core.dividends import WARNING, Dividends
 from core.formats import bps, usd_price
 from core.funding_payments import Payment
 from core.price_gaps import HISTORY, Gap, Pair, newest_gap, usual_gaps
 from core.symbols import SymbolRegistry
-from scheduler.dividends import likely_dividends
+from scheduler.dividends import read_dividends, taken_off
 from scheduler.funding_payments import described, venue_market
 from scheduler.jobs import JobOutcome, _record_and_alert
 from scheduler.notify import DiscordNotifier, pack
@@ -73,9 +73,9 @@ class PersonalAlerts:
         gaps close within ten minutes."""
         await self._run("telegram:gaps", asset, self._check_prices(asset))
 
-    async def payments_found(self, payments: Mapping[str, Payment], at: datetime) -> None:
+    async def payments_found(self, payments: Mapping[str, Payment], at: datetime, dividends: Dividends) -> None:
         """Pass on the funding payments worth collecting at `at`, just before it."""
-        await self._run("telegram:funding", "", self._pass_on(payments, at))
+        await self._run("telegram:funding", "", self._pass_on(payments, at, dividends))
 
     async def _run(self, job_id: str, part: str, check: Awaitable[int]) -> None:
         """One check, never raising into the scheduler. The job counts as failing
@@ -93,9 +93,9 @@ class PersonalAlerts:
 
     # -- what there is to say ------------------------------------------------------------
 
-    async def _pass_on(self, payments: Mapping[str, Payment], at: datetime) -> int:
+    async def _pass_on(self, payments: Mapping[str, Payment], at: datetime, dividends: Dividends) -> int:
         news = {asset: News(payment.left_bps, "\n".join([
-            described(self._registry, asset, at, payment, lambda venue: self._name(asset, venue), ("<b>", "</b>")),
+            described(dividends, asset, at, payment, lambda venue: self._name(asset, venue), ("<b>", "</b>")),
             f'<a href="{SITE_URL}/perps/{asset.lower()}">See both exchanges</a>',
         ])) for asset, payment in payments.items()}
         return await self._tell("funding", await self._storage.telegram_alerts("funding", list(news)), news)
@@ -108,22 +108,25 @@ class PersonalAlerts:
         gap = newest_gap(await self._storage.recent_fills(asset, QUOTE_SIZE, now - HISTORY),
                          usual_gaps(await self._storage.usual_costs(asset)),
                          self._registry.metadata(asset).asset_class)
-        pair = gap.moving_pair() if gap else None
-        if pair is None or pair.left_bps < min(alert["level"] for alert in alerts):
+        pair, least = gap.moving_pair() if gap else None, min(alert["level"] for alert in alerts)
+        if pair is None or pair.left_bps < least:
             return 0
-        if await likely_dividends(self._storage, self._registry, [asset], now):
+        dividends = await read_dividends(self._storage, self._registry, [asset], now)
+        if dividend := dividends.current(asset):
+            pair = replace(pair, dividend_bps=dividend.bps(gap.prices[pair.buy].mid))
+        if pair.left_bps < least:
             return 0
         return await self._tell("gap", alerts, {
-            asset: News(pair.left_bps, await self._gap_text(asset, gap, pair, now))})
+            asset: News(pair.left_bps, await self._gap_text(asset, gap, pair, now, dividends))})
 
-    async def _gap_text(self, asset: str, gap: Gap, pair: Pair, now: datetime) -> str:
+    async def _gap_text(self, asset: str, gap: Gap, pair: Pair, now: datetime, dividends: Dividends) -> str:
         lines = [
             f"<b>{asset} price gap: {bps(pair.left_bps)} left after costs</b>",
             f"Buy on {self._name(asset, pair.buy)} at {usd_price(gap.prices[pair.buy].buy)}, "
             f"{bps(gap.beyond[pair.buy], 1, True)} from its usual price",
             f"Sell on {self._name(asset, pair.sell)} at {usd_price(gap.prices[pair.sell].sell)}, "
             f"{bps(gap.beyond[pair.sell], 1, True)} from its usual price",
-            f"Costs of {bps(pair.cost_bps)} are taken off.",
+            taken_off(pair, dividends.current(asset)),
         ]
         yearly = {(row["exchange"], row["symbol"]): float(row["rate"]) * 8760 / row["interval_hours"]
                   for row in await self._storage.latest_current_funding_rows(now - FUNDING_FRESH)}
@@ -132,7 +135,7 @@ class PersonalAlerts:
             # The long pays one rate and the short is paid the other.
             a_day = (sell - buy) / 365 * 10_000
             lines[-1] += f" Funding {'pays' if a_day >= 0 else 'costs'} {bps(abs(a_day))} a day while it is open."
-        if is_stock(self._registry, asset):
+        if dividends.unsure(asset):
             lines.append(WARNING)
         return "\n".join([*lines, f'<a href="{SITE_URL}/price-gaps">Check it now</a>'])
 

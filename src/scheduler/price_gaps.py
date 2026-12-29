@@ -27,7 +27,7 @@ from typing import Any
 
 from core.symbols import SymbolRegistry
 from core.trade_links import trade_url
-from scheduler.dividends import likely_dividends
+from scheduler.dividends import read_dividends
 from scheduler.jobs import _fmt_px
 from scheduler.notify import Channel, DiscordNotifier
 from storage.writers import Storage
@@ -219,8 +219,10 @@ async def check_price_gaps(
         if quote is not None:
             latest[(quote.exchange, quote.symbol)] = quote
     gaps = monitor.observe(latest.values(), now)
-    # A stock about to pay a dividend is far apart between venues with nothing to be had.
-    paying = await likely_dividends(storage, monitor.registry, {gap.asset for gap in gaps}, now)
+    # A stock about to pay a dividend is far apart between venues with nothing to be
+    # had. One of less than half what we report cannot be most of a gap.
+    dividends = await read_dividends(storage, monitor.registry, {gap.asset for gap in gaps}, now)
     for gap in gaps:
-        if gap.asset not in paying:
+        dividend = dividends.current(gap.asset)
+        if dividend is None or dividend.bps(gap.median) < THRESHOLD_BPS["traditional"] / 2:
             await notifier.digest(monitor.message(gap), Channel.FUNDING)
