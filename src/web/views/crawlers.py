@@ -10,7 +10,7 @@ from web.views.assets import asset_slugs
 bp = Blueprint("crawlers", __name__)
 
 PUBLIC_PAGES = (
-    "pages.dashboard", "assets.index", "price_gaps.table", "pages.funding", "pages.execution", "pages.depth",
+    "assets.index", "pages.dashboard", "price_gaps.table", "pages.funding", "pages.execution", "pages.depth",
     "pages.margin", "pages.basis", "pages.flow", "pages.large_trades", "pages.wallets", "pages.positions",
     "pages.about",
 )

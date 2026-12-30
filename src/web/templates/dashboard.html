@@ -1,12 +1,9 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}Perp prices, spreads and volume across exchanges · Overseer{% endblock %}
-{# The home page's link stands for the whole site. #}
-{% set heading, summary = 'Overseer: perp markets across exchanges', 'Compare prices, funding, order books and trade flow across Hyperliquid, Binance, Bybit, Lighter and more. No account needed.' %}
+{% set heading, summary = 'Cross-venue prices', 'Compare one market across venues, or chart up to four assets side by side.' %}
 {% block content %}
-{% call ui.page_header('Cross-venue prices',
-                       'Compare one market across venues, or chart up to four assets side by side.',
-                       title_id='dashboard-title') %}
+{% call ui.page_header(heading, summary, title_id='dashboard-title') %}
   <div class="segmented segmented-view" role="group" aria-label="Dashboard view">
     <button id="view-overview" type="button" aria-pressed="true">Overview</button>
     <button id="view-charts" type="button" aria-pressed="false">Charts</button>

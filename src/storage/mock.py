@@ -724,7 +724,7 @@ class MockStorage:
         today = datetime.now(UTC).date()
         rows: list[Row] = []
         for ago in range(min(12, (today - since).days + 1)):
-            for page, weight in (("/", 30), ("/funding", 22), ("/perps", 14), ("/perps/btc", 9), ("/perps/nvda", 7),
+            for page, weight in (("/", 30), ("/funding", 22), ("/charts", 14), ("/perps/btc", 9), ("/perps/nvda", 7),
                                  ("/execution", 8), ("/large-trades", 4), ("/depth", 3), ("/about", 2)):
                 for source, share in (("", 1.0), ("direct", 0.6), ("t.co", 2.5 if ago <= 5 else 0.05),
                                       ("google.com", 0.2), ("news.ycombinator.com", 0.1), ("unnamed", 0.08)):

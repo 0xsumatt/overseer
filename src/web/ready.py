@@ -1,5 +1,5 @@
-"""Keeps ready the answers that the front page and the Funding page open with, so that
-whoever comes after a quiet spell does not wait for the database. One thread in one of
+"""Keeps ready the answers that Charts and the Funding page open with, so that whoever
+comes after a quiet spell does not wait for the database. One thread in one of
 the web workers has each worked out again shortly before it runs out
 (deploy/gunicorn.conf.py starts it)."""
 from __future__ import annotations

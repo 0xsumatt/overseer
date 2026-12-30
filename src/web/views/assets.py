@@ -190,9 +190,9 @@ def _index_rows() -> list[dict[str, Any]]:
         markets = asset_markets(registry, asset, costs[asset])
         aprs = [market["now"]["apr_pct"] for market in markets if market["now"]]
         rows.append({
-            **choice, "exchanges": len(markets),
+            **choice, "exchanges": {market["key"] for market in markets},
             "price": _middle_price(quotes(newest_capture(fills[asset]), choice["asset_class"])),
-            "cheapest": {size: next(iter(_by_cost(markets, size)), None) for size in INDEX_SIZES},
+            "cheapest": {size: _by_cost(markets, size) for size in INDEX_SIZES},
             "funding": (min(aprs), max(aprs)) if aprs else None,
             "open_interest": _total(markets, "open_interest"), "volume_24h": _total(markets, "volume_24h"),
         })
@@ -210,14 +210,21 @@ def _tools(asset: str) -> list[tuple[str, str]]:
 
 
 @bp.get("/perps")
+def former_index():
+    """Links from before the front page was the assets."""
+    return redirect(url_for("assets.index", **request.args.to_dict()), 301)
+
+
+@bp.get("/")
 def index():
     # The go-to prompt's `assets nvda` arrives as ?args=nvda.
     slugs = asset_slugs(current_app.extensions["symbols"])
     wanted = request.args.get("args", "").lower().split()
     if wanted and wanted[0] in slugs:
         return redirect(url_for("assets.asset", slug=wanted[0]))
-    return render_template("assets.html", assets=_memo("index", _index_rows), class_names=CLASS_NAMES,
-                           sizes=INDEX_SIZES)
+    assets = _memo("index", _index_rows)
+    return render_template("assets.html", assets=assets, class_names=CLASS_NAMES, sizes=INDEX_SIZES,
+                           exchanges=len(set().union(*(asset["exchanges"] for asset in assets))))
 
 
 @bp.get("/perps/<slug>")

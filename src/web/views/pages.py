@@ -89,7 +89,7 @@ def login():
         )
         if user is not None:
             login_user(user)
-            return redirect(request.args.get("next") or url_for("pages.dashboard"))
+            return redirect(request.args.get("next") or url_for("assets.index"))
         flash("Invalid email or password.")
     return render_template("login.html")
 
@@ -125,7 +125,7 @@ def _chart_series_with_assets() -> list[dict]:
     ]
 
 
-@bp.get("/")
+@bp.get("/charts")
 def dashboard():
     return render_template("dashboard.html", series=_chart_series_with_assets())
 

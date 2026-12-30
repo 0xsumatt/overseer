@@ -161,7 +161,7 @@ funding out. It adds about 505,000 rows a day, compressed after two days.
 
 ## Price charts
 
-**Charts** (`/`) go back to 13 July 2026, our first candles. Windows of up to 30 days
+**Charts** (`/charts`) go back to 13 July 2026, our first candles. Windows of up to 30 days
 are merged from the 1-minute rows as they are read. Longer ones come from `ohlcv_1h`,
 hourly candles the database keeps ready and brings up to date every hour, old ones too
 when a minute in them changes (migration 030). Merged from minutes, one market's five
@@ -177,9 +177,10 @@ Until 30 November 2026 some candles of Extended, BULK and QFEX were stored under
 another of their markets. `deploy/repair-candles.py` puts them right, and its first
 lines say how. `ohlcv_replaced` keeps every row it changes.
 
-## Asset pages
+## Assets
 
-`/perps` lists every asset the cost history covers and where it is cheapest.
+The front page lists every asset the cost history covers, and where it is cheapest and
+dearest.
 `/perps/nvda` compares one asset on every exchange: the usual (median) cost to open
 and close over the past 24 hours, how far each price sits from the middle one now
 and usually, depth near the price, funding now and paid so far, open interest,
@@ -505,10 +506,10 @@ once, one request works an answer out: the others get the last one meanwhile, or
 where there is none. **[retry]**, the feed age and the live fills read the database, at
 most once every five seconds.
 
-Nobody waits for the front page or the Funding page, even after a quiet spell: a thread
-in one of the web workers has what they open with worked out again just before it runs
-out (`web/ready.py`). By timing each answer on 30 December 2026, that is about a second
-of the server's work in every 20. It goes by exact address, so a change to what those
+Nobody waits for Charts or the Funding page, even after a quiet spell: a thread in one
+of the web workers has what they open with worked out again just before it runs out
+(`web/ready.py`). By timing each answer on 30 December 2026, that is about a second of
+the server's work in every 20. It goes by exact address, so a change to what those
 pages first ask for belongs there too; an answer that was ready says
 `X-Overseer-Cache: HIT`.
 
@@ -524,9 +525,8 @@ skipped. GitHub runs the same on every push, with `ruff`, a check that the page
 scripts parse and `app.css` is rebuilt, and a test build of the scheduler's image.
 
 `deploy/crowd-check.py` sends pretend visitors to the running site, on the server, and
-says how quick pages are and whether prices keep arriving. On a copy matched to the
-server's speed, 50 people at once had the front page in 0.6 seconds, 1 in 20 of them
-in 4, and nothing failed (30 December 2026).
+says how quick pages are and whether prices keep arriving. On 30 December 2026, 50
+people at once had Charts in 0.2 seconds, 1 in 20 of them in 2.7, and nothing failed.
 
 Every Monday it also checks every locked package for known vulnerabilities and
 emails you if it finds one (locally: `uv audit`, `npm audit`). Raise the package
@@ -549,7 +549,7 @@ Gunicorn listens only on `127.0.0.1:8000`.
 
    ```sh
    cd /opt/overseer
-   uv sync --frozen
+   sudo runuser -u overseer -- uv sync --frozen --no-cache
    ```
 
 2. Populate `/opt/overseer/.env`. `DATABASE_URL` and a stable,

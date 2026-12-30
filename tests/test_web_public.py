@@ -18,7 +18,7 @@ from web.views.crawlers import COUNTED_PAGES
 
 
 def test_analytics_are_public_but_health_remains_internal(client) -> None:
-    for path in ("/", "/basis", "/funding", "/flow", "/large-trades", "/wallets", "/about"):
+    for path in ("/", "/charts", "/basis", "/funding", "/flow", "/large-trades", "/wallets", "/about"):
         response = client.get(path)
         assert response.status_code == 200
         assert b"OVERSEER" in response.data
@@ -43,7 +43,7 @@ def test_referral_links_reach_only_visitors_known_to_be_outside_the_uk(client, p
     assert ("https://example.com/join/OVER" in html) is shown
 
 
-@pytest.mark.parametrize("path", ["/", "/funding", "/flow", "/large-trades", "/wallets", "/depth", "/execution",
+@pytest.mark.parametrize("path", ["/", "/charts", "/funding", "/flow", "/large-trades", "/wallets", "/depth", "/execution",
                                   "/margin", "/positions"])
 def test_every_methodology_leads_to_about_and_names_referrals_only_to_those_who_may_see_them(client, path) -> None:
     app = client.application

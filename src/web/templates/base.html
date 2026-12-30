@@ -34,7 +34,7 @@
   <meta name="theme-color" content="#201D36">
 </head>
 <body class="flex min-h-full flex-col font-sans text-body antialiased">
-  {% set links = [('pages.dashboard','charts'), ('assets.index','assets'),
+  {% set links = [('assets.index','assets'), ('pages.dashboard','charts'),
                   ('pages.basis','basis'), ('pages.funding','funding')] %}
   {% set tools = [('price_gaps.table','Price gaps'), ('pages.flow','Trade flow'), ('pages.large_trades','Large trades'),
                   ('pages.wallets','Tracked wallets'), ('pages.positions','Positions'),
@@ -65,7 +65,7 @@
   {% block nav %}
   <nav class="border-b border-line-soft bg-panel" aria-label="Primary">
     <div class="shell flex h-12 items-center gap-4 lg:grid lg:grid-cols-[1fr_auto_1fr]">
-      <a href="{{ url_for('pages.dashboard') }}" class="wordmark justify-self-start">
+      <a href="{{ url_for('assets.index') }}" class="wordmark justify-self-start">
         OVERSEER<span class="cursor" aria-hidden="true"></span>
       </a>
 

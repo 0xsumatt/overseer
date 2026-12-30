@@ -285,6 +285,29 @@ def test_costs_are_listed_cheapest_first_and_mark_the_best_at_each_size(client) 
         assert [cost for cost, best in column if best] == [min(column)[0]]
 
 
+def test_the_front_page_has_both_ends_of_what_an_assets_own_page_ranks(client) -> None:
+    front = _text(client.get("/").get_data(as_text=True))
+    for slug in ("btc", "nvda", "tqqq"):
+        body = client.get(f"/perps/{slug}").get_data(as_text=True).split('id="asset-costs-title"')[1].split("</tbody>")[0]
+        ranked: dict[int, list[tuple[float, str, str]]] = {1: [], 2: []}        # by the column of each size
+        for row in body.split("<tbody>")[1].split("</tr>")[:-1]:
+            exchange = re.search(r'class="venue-heading"><span[^>]*></span>([^<]+)<', row)[1]
+            for column, cell in enumerate(re.findall(r"<td.*?</td>", row, re.S)):
+                if column in ranked and (cost := re.search(r"\$([\d,.]+)", cell)):
+                    ranked[column].append((float(cost[1].replace(",", "")), cost[0], exchange))
+        shown = " ".join(f"{low} {best} {high} on {dearest}" for (_, low, best), (_, high, dearest) in (
+            (min(costs), max(costs)) for costs in ranked.values()))
+        assert shown in front
+
+
+def test_a_cost_on_one_exchange_alone_is_not_compared_with_itself(client, monkeypatch) -> None:
+    store = client.application.extensions["read_storage"]
+    usual = store.usual_costs
+    monkeypatch.setattr(store, "usual_costs", lambda assets: [row for row in usual(assets) if row["venue"] == "lighter"])
+    front = _text(client.get("/").get_data(as_text=True))
+    assert re.search(r"BTC \$[\d,.]+ \$[\d,.]+ Lighter \$", front) and " on Lighter" not in front
+
+
 @pytest.mark.parametrize(("country", "shown"), [("US", True), ("GB", False), (None, False)])
 def test_asset_pages_offer_sign_up_links_only_outside_the_uk(client, country, shown) -> None:
     app = client.application
@@ -307,7 +330,7 @@ def test_an_asset_nobody_has_captured_yet_still_has_a_page(client, monkeypatch) 
     for read in ("usual_costs", "recent_fills", "usual_depth", "funding_table",
                  "settled_funding_rates", "liquidation_totals"):
         monkeypatch.setattr(store, read, lambda *args: [])
-    page, index = client.get("/perps/btc"), client.get("/perps")
+    page, index = client.get("/perps/btc"), client.get("/")
     assert (page.status_code, index.status_code) == (200, 200)
     text = _text(page.get_data(as_text=True))
     assert "no price in the past 15 minutes" in text and "unavailable" in text
@@ -317,8 +340,11 @@ def test_an_asset_nobody_has_captured_yet_still_has_a_page(client, monkeypatch) 
 def test_each_asset_has_one_address_and_the_prompt_reaches_it(client) -> None:
     capitals = client.get("/perps/NVDA")
     assert (capitals.status_code, capitals.headers["Location"]) == (301, "/perps/nvda")
-    assert client.get("/perps?args=nvda").headers["Location"] == "/perps/nvda"
-    assert client.get("/perps?args=nothing").status_code == 200
+    assert client.get("/?args=nvda").headers["Location"] == "/perps/nvda"
+    assert client.get("/?args=nothing").status_code == 200
+    # Where the list was before it became the front page.
+    former = client.get("/perps?args=nvda")
+    assert (former.status_code, former.headers["Location"]) == (301, "/?args=nvda")
     assert client.get("/perps/nothing").status_code == 404
 
 
@@ -348,6 +374,6 @@ def test_search_engines_are_given_every_public_page_and_kept_off_the_data(client
     data = client.get("/api/venue-volume")
     assert data.headers["X-Robots-Tag"] == "noindex"
     assert client.get("/api/venue-volume").headers["X-Robots-Tag"] == "noindex"      # from the cache too
-    assert "X-Robots-Tag" not in client.get("/perps").headers
+    assert "X-Robots-Tag" not in client.get("/").headers
     # Pages draw themselves from /api/, so crawlers must be free to fetch it.
     assert "/api" not in robots.get_data(as_text=True)

@@ -5,7 +5,7 @@ you say:
     sudo runuser -u overseer -- .venv/bin/python deploy/crowd-check.py
     sudo runuser -u overseer -- .venv/bin/python deploy/crowd-check.py 25
 
-They open the front page, other charts and the pages of assets, as people do, and never
+They open the front page, charts and the pages of assets, as people do, and never
 the live tools, so no exchange is asked for anything. It stops by itself when requests
 fail or prices stop arriving. Its visits are not counted.
 """
@@ -29,8 +29,8 @@ PRICES_LATE = 180               # seconds without a new candle
 registry = read_symbols(Path(__file__).resolve().parents[1] / "symbols.toml").registry
 ASSETS = registry.assets()
 POPULAR = [asset for asset in ("BTC", "ETH", "SOL", "HYPE", "NVDA", "ZEC", "MU", "SP500", "XAU") if asset in ASSETS]
-FRONT = ["/api/funding", "/api/volume-oi-ratio?hours=48", "/api/venue-volume", "/api/freshness"]
-opened: dict[str, list[float]] = {"front page": [], "another chart": [], "funding page": [], "other pages": []}
+CHARTS = ["/api/funding", "/api/volume-oi-ratio?hours=48", "/api/venue-volume", "/api/freshness"]
+opened: dict[str, list[float]] = {"front page": [], "charts": [], "another chart": [], "funding page": [], "other pages": []}
 asked, failed, oldest = 0, [], 0.0
 stopped = ""
 
@@ -74,20 +74,19 @@ def liked() -> str:
 
 async def person(end: float) -> None:
     await asyncio.sleep(random.uniform(0, 10))
-    front = random.random() < 0.6
+    page = "/" if random.random() < 0.6 else ""
     while time.monotonic() < end and not stopped:
-        if front:
-            await look("front page", "/", FRONT + chart("BTC", 48))
+        page = page or random.choice(["/charts", "/charts", "/funding", "/funding", "/price-gaps", *[f"/perps/{liked().lower()}"] * 3])
+        if page == "/charts":
+            await look("charts", page, CHARTS + chart("BTC", 48))
             await asyncio.sleep(random.uniform(4, 12))
             if not stopped and random.random() < 0.45:
                 await look("another chart", None, chart(liked(), random.choice([48, 48, 48, 24, 168, 720, 2160])))
+        elif page == "/funding":
+            await look("funding page", page, ["/api/funding-markets", "/api/freshness"])
         else:
-            page = random.choice(["/funding", "/funding", "/perps", "/price-gaps", f"/perps/{liked().lower()}", f"/perps/{liked().lower()}"])
-            if page == "/funding":
-                await look("funding page", page, ["/api/funding-markets", "/api/freshness"])
-            else:
-                await look("other pages", page, ["/api/freshness"])
-        front = random.random() < 0.2
+            await look("front page" if page == "/" else "other pages", page, ["/api/freshness"])
+        page = "/" if random.random() < 0.2 else ""
         await asyncio.sleep(min(8 + random.expovariate(1 / 40), max(0, end - time.monotonic())))
 
 

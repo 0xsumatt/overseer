@@ -116,7 +116,7 @@ def looks(app, monkeypatch, tmp_path):
     return run
 
 
-def test_what_the_front_and_funding_pages_open_with_never_runs_out(app, looks) -> None:
+def test_what_charts_and_the_funding_page_open_with_never_runs_out(app, looks) -> None:
     visitor, opening = app.test_client(), {*opening_requests(app), "/api/funding", "/api/funding-markets"}
     for _ in range(4):
         assert looks(1) == [LOOK_SECONDS]
