@@ -3,6 +3,7 @@ is one for every process that draws on it."""
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -11,6 +12,7 @@ import pytest
 
 from data_collection.ratelimit import SharedRateLimiter
 from web.cache import Memo, ResponseCache
+from web.ready import LOOK_SECONDS, REST_SECONDS, _keep, opening_requests
 
 PATH = "/api/venue-volume"
 
@@ -84,6 +86,77 @@ def test_only_one_worker_has_the_claim_to_an_answer(tmp_path) -> None:
     assert (freed := theirs.claim("key")) is not None
     os.close(another)
     os.close(freed)
+
+
+class Rested(Exception):
+    """Ends the thread's loop, which has no end of its own."""
+
+
+@pytest.fixture
+def looks(app, monkeypatch, tmp_path):
+    """Runs the thread that keeps answers ready for so many looks, on a clock of its own.
+    Returns how long it rested after each."""
+    clock = [1_000.0]
+    monkeypatch.setattr("web.cache.time", lambda: clock[0])
+
+    def run(times: int) -> list[float]:
+        rests: list[float] = []
+
+        def rest(seconds: float) -> None:
+            clock[0] += seconds
+            rests.append(seconds)
+            if len(rests) == times:
+                raise Rested
+
+        monkeypatch.setattr("web.ready.sleep", rest)
+        with pytest.raises(Rested):
+            _keep(app, str(tmp_path / "shared" / "ready.lock"))
+        return rests
+
+    return run
+
+
+def test_what_the_front_and_funding_pages_open_with_never_runs_out(app, looks) -> None:
+    visitor, opening = app.test_client(), {*opening_requests(app), "/api/funding", "/api/funding-markets"}
+    for _ in range(4):
+        assert looks(1) == [LOOK_SECONDS]
+        # Just before the next look, everything is there, and no older than it may be.
+        answers = [visitor.get(path) for path in opening]
+        assert {answer.headers["X-Overseer-Cache"] for answer in answers} == {"HIT"} and len(answers) > 15
+        assert all(int(answer.headers["Age"]) < answer.cache_control.max_age for answer in answers)
+
+
+def test_an_answer_is_worked_out_again_only_when_it_is_about_to_run_out(app, looks, monkeypatch) -> None:
+    store, reads = app.extensions["read_storage"], []
+    read = store.volume_oi_ratio
+    monkeypatch.setattr(store, "volume_oi_ratio", lambda **asked: reads.append(asked) or read(**asked))
+    monkeypatch.setattr("web.ready.opening_requests", lambda app: ["/api/volume-oi-ratio?hours=48"])
+    looks(13)                                                   # 260 seconds: it lasts 300
+    assert len(reads) == 1
+    looks(1)
+    looks(1)
+    assert len(reads) == 2
+
+
+def test_after_a_failure_it_rests_and_tries_again(app, looks, monkeypatch) -> None:
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+    store, tries = app.extensions["read_storage"], []
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "candles", lambda *args, **kwargs: tries.append(args) or 1 / 0)
+        assert looks(3) == [REST_SECONDS] * 3 and len(tries) == 3       # not every answer each time
+    assert looks(1) == [LOOK_SECONDS]
+
+
+def test_one_worker_at_a_time_keeps_them_ready(app, looks, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("web.ready.opening_requests", lambda app: [])       # a look then takes no time
+    (tmp_path / "shared").mkdir()
+    with ThreadPoolExecutor(1) as worker:
+        with open(tmp_path / "shared" / "ready.lock", "w") as theirs:
+            fcntl.flock(theirs, fcntl.LOCK_EX)
+            ours = worker.submit(looks, 1)
+            with pytest.raises(TimeoutError):
+                ours.result(0.2)
+        assert ours.result(5) == [LOOK_SECONDS]                 # once the other worker has ended
 
 
 def test_a_page_figure_is_worked_out_once_for_everyone_waiting() -> None:

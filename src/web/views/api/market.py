@@ -200,7 +200,7 @@ def liquidity_history_multi():
     bucket_minutes = max(bucket, math.ceil(hours * 60 / MAX_OI_BARS))
     registry = current_app.extensions["symbols"]
     store = _store()
-    native_symbols = _funding_symbols_for_asset(store, registry, requested_asset)
+    native_symbols = _funding_symbols_for_asset(registry, requested_asset)
     rows = store.liquidity_series_multi(native_symbols, hours=hours, bucket_minutes=bucket_minutes)
     if markets := untracked_markets(requested_asset):
         rows += [row for row in store.market_history(markets, hours=hours, bucket_minutes=bucket_minutes)

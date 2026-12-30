@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import current_app, jsonify, request
 from web.views.api.common import (
-    _float_or_none, _store, bp, int_arg,
+    _float_or_none, _store, bp, funding_table, int_arg,
 )
 
 
@@ -55,7 +55,7 @@ def trade_flow():
     now = datetime.now(timezone.utc)
     start = now - timedelta(hours=hours)
     settlements: dict[str, list[int]] = {}
-    for row in store.funding_table():
+    for row in funding_table():
         if row["symbol"] not in native_symbols:
             continue
         anchor = row.get("funding_ts") or row.get("next_funding_at")

@@ -31,13 +31,11 @@ def _kind(said: Iterable[str]) -> tuple[str, str, str]:
     said = {word.upper() for word in said}
     if "ETF" in said:
         return "traditional", "equity", "etfs"
-    if "PREMARKET" in said:
-        return "traditional", "equity", "pre_ipo"
     if "COMMODITY" in said:
         return "traditional", "commodity", "commodities"
     if said & {"FOREX", "FX"}:
         return "traditional", "fx", "currencies"
-    if said & {"STOCK", "RWA"} or any(word.endswith("EQUITY") for word in said):
+    if said & {"STOCK", "RWA", "PREMARKET"} or any(word.endswith("EQUITY") for word in said):
         return "traditional", "equity", "stocks"
     return "crypto", "crypto", "crypto"
 
@@ -67,7 +65,8 @@ def _read() -> Board:
         best = {registry.venue_identity(market.exchange, market.symbol).key: readings[market.exchange, market.symbol]
                 for market in sorted(found, key=lambda market: (market.symbol in own.values(), market.volume_24h))}
         markets[asset] = list(best.values())
-    return Board(registry.knowing(metadata), markets)
+    symbols = {row["symbol"]: asset for asset in metadata for row in markets[asset]}
+    return Board(registry.knowing(metadata, symbols), markets)
 
 
 def board() -> Board:
@@ -86,28 +85,23 @@ def untracked_markets(asset: str) -> list[tuple[str, str]]:
 
 def stock_dividends(board: Board, tracked: Dividends) -> dict[str, Dividend]:
     """asset -> the dividend its funding reflects today, for the stocks that have one.
-    `tracked` knows the tracked ones'. For the others there is the calendar and, where it
-    may lack one, a guess: longs being paid as fast as a dividend would pay them."""
-    def pays(asset: str) -> bool:
-        return is_stock(board.registry, asset) and board.registry.metadata(asset).group != "pre_ipo"
+    `tracked` knows the tracked ones'. For the others there is the calendar and, as it
+    misses half of funds', a guess: a fund whose longs were paid as much as by one within
+    a day, and still are. The rate alone would nearly always be something else, as would
+    either on the foreign companies the calendar lacks (README, Dividends)."""
+    stocks = [asset for asset in board.markets if is_stock(board.registry, asset)]
 
     def read() -> Dividends:
-        now = datetime.now(UTC)
-        return Dividends(board.registry, now, current_app.extensions["read_storage"].dividend_calendar(
-            [asset for asset in board.markets if pays(asset)], (now - PAYMENTS_FOR).date()))
+        now, store = datetime.now(UTC), current_app.extensions["read_storage"]
+        paying = [(row["exchange"], row["symbol"]) for asset in stocks
+                  if board.registry.metadata(asset).group == "etfs" and not board.registry.listings(asset)
+                  for row in board.markets[asset]
+                  if (row["volume_24h"] or 0) >= BUSY and -row["rate"] / row["interval_hours"] * 24 * 10_000 >= PAID_BPS]
+        # A rate is for its whole interval, and these are an hour's each.
+        paid = [{**row, "rate": row["rate"] / row["interval_hours"]}
+                for row in store.market_history(paying, hours=24, bucket_minutes=60)] if paying else []
+        return Dividends(board.registry, now, store.dividend_calendar(stocks, (now - PAYMENTS_FOR).date()), paid)
 
     others = current_app.extensions["market_facts"].get("dividends", read)
-    out = {}
-    for asset, readings in board.markets.items():
-        if not pays(asset):
-            continue
-        known = tracked if board.registry.listings(asset) else others
-        found = known.current(asset)
-        if found is None and known.unsure(asset):
-            # A rate nobody trades at can be anything.
-            paid = max((-row["rate"] * 24 / row["interval_hours"] * 10_000 for row in readings
-                        if (row["volume_24h"] or 0) >= BUSY), default=0.0)
-            found = Dividend(paid_bps=paid) if paid >= PAID_BPS else None
-        if found is not None:
-            out[asset] = found
-    return out
+    found = {asset: (tracked if board.registry.listings(asset) else others).current(asset) for asset in stocks}
+    return {asset: dividend for asset, dividend in found.items() if dividend is not None}

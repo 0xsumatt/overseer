@@ -4,10 +4,12 @@ import os
 import re
 import struct
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
 from flask import Response, request, url_for
+from PIL import Image
 
 from web import create_app
 from web.cache import ResponseCache
@@ -297,9 +299,14 @@ def test_every_public_page_has_a_link_preview_that_crawlers_can_use(monkeypatch)
     assert len({(tags["title"], tags["description"]) for tags in previews.values()}) == len(previews)
     for path, tags in previews.items():
         assert tags["url"] == f"https://overseer.example{path}"
-        assert tags["image"].startswith("https://overseer.example/static/")
+        assert tags["image"].startswith("https://overseer.example/")
         image = crawler.get(tags["image"].removeprefix("https://overseer.example")).data
+        assert image.startswith(b"\x89PNG")
         assert struct.unpack(">II", image[16:24]) == (int(tags["image:width"]), int(tags["image:height"]))
+        if own := "/static/" not in tags["image"]:
+            # X writes the page's title here, so nothing to read may be under it.
+            assert len(Image.open(BytesIO(image)).crop((0, 520, 560, 630)).getcolors()) == 1
+        assert own == (path in ("/funding", "/perps/nvda"))
 
 
 def test_response_cache_is_size_bounded_and_never_replays_cookies(tmp_path) -> None:

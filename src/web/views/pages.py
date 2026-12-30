@@ -20,8 +20,11 @@ from core.execution_funding import HOLDS
 from core.execution_history import HISTORY_NOTIONALS, HISTORY_WINDOWS_DAYS, history_assets
 from data_collection.exchanges.registry import REGISTRY
 from scheduler.targets import load_targets
-from web import maker_taker
+from web import maker_taker, pictures
+from web.market_board import BUSY
+from web.pictures import picture_response, picture_url
 from web.views.api.common import _store
+from web.views.api.funding import funding_rows
 from web.views.api.large_trades import LIQUIDATION_DEFAULT_USD
 from web.views.api.wallets import FILL_HISTORY_DAYS, fill_rollup, wallet_groups
 from web.views.execution import execution_assets
@@ -136,7 +139,27 @@ def basis():
 def funding():
     # data comes client-side from /api/funding-markets; the page is just the shell,
     # plus this visitor's referral links for the venue headers
-    return render_template("funding.html", referrals=referral_links())
+    return render_template("funding.html", referrals=referral_links(), picture=picture_url("pages.funding_picture"))
+
+
+@bp.get("/funding/picture.png")
+def funding_picture():
+    """What a link to the Funding page shows: the top of its table as it opens, where
+    each asset trades BUSY, less those whose rates only reflect a dividend."""
+    def draw() -> bytes:
+        traded, widest = 0, []
+        for asset, rows in funding_rows().items():
+            rates = sorted((row["apr_pct"], row["venue_label"]) for row in rows if row.get("volume_24h", 0) >= BUSY)
+            if len(rates) < 2:
+                continue
+            traded += 1
+            if "dividend" not in rows[0]:
+                (low, lowest), (high, highest) = rates[0], rates[-1]
+                widest.append((high - low, asset, (highest, high), (lowest, low)))
+        widest.sort(reverse=True)
+        return pictures.funding_picture(traded, [row[1:] for row in widest], datetime.now(UTC))
+
+    return picture_response(current_app.extensions["asset_pages"].get("funding picture", draw))
 
 
 @bp.get("/about")

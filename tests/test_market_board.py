@@ -124,26 +124,28 @@ def test_the_page_has_every_tracked_asset_and_what_else_trades_enough_on_two_exc
     assert [row["exchange"] for row in page["PEPE"] if "oi_notional" not in row] == ["binance"]
 
 
-def test_a_stocks_dividend_is_flagged_by_its_date_or_guessed_from_what_its_longs_are_paid(client, listed, monkeypatch) -> None:
-    paying, usual = -200, 10            # 0.55% a day to longs, and 0.03% to those short
-    listed(*(
-        (exchange, f"{name}/USDT", kind, apr, volume)
-        for name, kind, apr, volume in (
-            ("FUND", "ETF", paying, 1e6), ("QUIET", "ETF", paying, 1e3), ("CALM", "ETF", usual, 1e6),
-            ("FIRM", "stock", paying, 1e6), ("DATED", "stock", usual, 1e6), ("FOREIGN", "KR_EQUITY", paying, 1e6),
-            ("STARTUP", "PREMARKET", paying, 1e6), ("TOKEN", "COIN", paying, 1e6))
-        for exchange, apr, volume in (("rise", apr, volume), ("binance", usual, 1e6), ("bybit", usual, 1e6))))
+def test_a_stocks_dividend_is_flagged_by_its_date_or_guessed_from_what_a_funds_longs_were_paid(
+        client, listed, monkeypatch) -> None:
+    # On RISEx longs are paid 0.55% a day at the moment; what they were yesterday is below.
+    stocks = {"FUND": "ETF", "SPIKE": "ETF", "OVER": "ETF", "QUIET": "ETF", "PAID": "ETF", "FIRM": "stock",
+              "DATED": "stock", "FOREIGN": "KR_EQUITY", "STARTUP": "PREMARKET", "TOKEN": "COIN"}
+    listed(*((exchange, f"{name}/USDT", kind, 10 if name == "OVER" else apr, 1e3 if name == "QUIET" else 1e6)
+             for name, kind in stocks.items() for exchange, apr in (("rise", -200), ("backpack", 10))),
+           *((exchange, f"{name}/USDT", "", 10, 1e6) for name in stocks for exchange in ("binance", "bybit")))
     store = client.application.extensions["read_storage"]
-    tomorrow = NOW.date() + timedelta(days=1)
-    # The calendar has the US companies, and one dividend.
-    monkeypatch.setattr(store, "dividend_calendar", lambda stocks, since: [
-        {"stock": stock, "checked_at": NOW, "ex_date": tomorrow if stock == "DATED" else None, "per_share": 1}
-        for stock in ("FIRM", "DATED") if stock in stocks])
+    midnight = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
+    # The calendar has the US companies, and two dividends: tomorrow's and yesterday's.
+    dates = {"FIRM": None, "DATED": NOW.date() + timedelta(days=1), "PAID": NOW.date() - timedelta(days=1)}
+    monkeypatch.setattr(store, "dividend_calendar", lambda asked, since: [
+        {"stock": stock, "checked_at": NOW, "ex_date": ex_date, "per_share": 1}
+        for stock, ex_date in dates.items() if stock in asked])
+    # There longs got 2 bps an hour all yesterday, or for four hours of it.
+    monkeypatch.setattr(store, "market_history", lambda markets, hours, bucket_minutes: [
+        {"exchange": exchange, "symbol": symbol, "ts": midnight - timedelta(hours=hour), "rate": -0.0016, "interval_hours": 8}
+        for exchange, symbol in markets if exchange == "rise" for hour in range(1, 5 if symbol == "SPIKE/USDT" else 25)])
     page = client.get("/api/funding-markets").get_json()
-    flagged = {asset: rows[0].get("dividend") for asset, rows in page.items()}
-    assert {name: flagged[name] for name in ("FUND", "QUIET", "CALM", "FIRM", "DATED", "FOREIGN", "STARTUP", "TOKEN")} == {
-        "FUND": {"ex_date": None}, "FOREIGN": {"ex_date": None}, "DATED": {"ex_date": tomorrow.isoformat()},
-        "QUIET": None, "CALM": None, "FIRM": None, "STARTUP": None, "TOKEN": None}
+    assert {name: dividend for name in stocks if (dividend := page[name][0].get("dividend"))} == {
+        "FUND": {"ex_date": None}, "DATED": {"ex_date": dates["DATED"].isoformat()}}
 
 
 def test_history_is_what_was_paid_or_the_live_rate_where_that_is_not_collected(client, listed) -> None:
@@ -156,3 +158,19 @@ def test_history_is_what_was_paid_or_the_live_rate_where_that_is_not_collected(c
         if path == "funding":
             assert {venue for venue, points in gold.items() if points[0]["kind"] == "reading"} == {"backpack"}
             assert {point["kind"] for points in pepe.values() for point in points} == {"reading"}
+
+
+def test_the_picture_for_links_to_the_page_has_its_widest_differences_less_the_dividends(client, listed, monkeypatch) -> None:
+    listed(*((exchange, f"{name}/USDT", "COIN", apr, volume) for name, *rates in (
+        ("WIDE", ("binance", 900, 1e6), ("bybit", -900, 1e6), ("rise", 9000, 1e3)),         # hardly traded on RISEx
+        ("NEXT", ("binance", -5, 1e6), ("bybit", 800, 1e6)),
+    ) for exchange, apr, volume in rates))
+    drawn = []
+    monkeypatch.setattr("web.pictures.funding_picture", lambda *shown: drawn.append(shown) or b"")
+    assert client.get("/funding/picture.png").mimetype == "image/png"
+    [(assets, widest, _)] = drawn
+    assert widest[:2] == [("WIDE", ("Binance", 900), ("Bybit", -900)), ("NEXT", ("Bybit", 800), ("Binance", -5))]
+    page = client.get("/api/funding-markets").get_json()
+    paying = {asset for asset, rows in page.items() if "dividend" in rows[0]}
+    assert "NVDA" in paying and paying.isdisjoint(asset for asset, *_ in widest)
+    assert assets == sum(sum(row.get("volume_24h", 0) >= 1e6 for row in rows) > 1 for rows in page.values()) > len(widest)

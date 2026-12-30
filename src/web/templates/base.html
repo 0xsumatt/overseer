@@ -7,7 +7,8 @@
   <title>{% block title %}Overseer{% endblock %}</title>
   {# How search results and shared links describe this page. Every public page
      sets `heading` and `summary`, and `description` where the summary under its
-     heading says too little on its own; the image's address has to be absolute. #}
+     heading says too little on its own; a view with a picture of its own gives its
+     address as `picture` (web/pictures.py). The address has to be absolute. #}
   {% if summary %}
   <link rel="canonical" href="{{ request.base_url }}">
   <meta name="description" content="{{ description or summary }}">
@@ -16,10 +17,10 @@
   <meta property="og:title" content="{{ heading }}">
   <meta property="og:description" content="{{ description or summary }}">
   <meta property="og:url" content="{{ request.base_url }}">
-  <meta property="og:image" content="{{ url_for('static', filename='img/share.png', _external=True) }}">
+  <meta property="og:image" content="{{ picture or url_for('static', filename='img/share.png', _external=True) }}">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Overseer: perp markets, compared across exchanges">
+  <meta property="og:image:alt" content="{{ summary if picture else 'Overseer: perp markets, compared across exchanges' }}">
   <meta name="twitter:card" content="summary_large_image">
   {% endif %}
   {# Before the stylesheet, so a saved palette never flashes the default. #}

@@ -6,7 +6,7 @@ from flask import current_app, jsonify, request
 from core.positions import asset_id
 from web.market_board import board, stock_dividends, untracked_markets
 from web.views.api.common import (
-    _float_or_none, _funding_symbols_for_asset, _maybe_csv, _store, bp, int_arg,
+    _float_or_none, _funding_symbols_for_asset, _maybe_csv, _store, bp, funding_table, int_arg,
 )
 from web.views.assets import dividends
 
@@ -18,7 +18,7 @@ def funding():
     venue symbols such as DOGE, DOGE/USDT, and DOGE-USD on one funding row."""
     registry = current_app.extensions["symbols"]
     f = _float_or_none
-    rows = _store().funding_table()
+    rows = funding_table()
     out: dict[str, list] = {}
     for r in rows:
         asset = asset_id(registry, r["symbol"])
@@ -56,11 +56,11 @@ def funding():
     return jsonify(out)
 
 
-@bp.get("/funding-markets")
-def funding_markets():
-    """The Funding page's table: the tracked assets as /funding has them, with any other
-    exchange that lists them, and every other asset that trades enough
-    (web/market_board.py). Fields without a figure are left out: it is 1,500 rows."""
+def funding_rows() -> dict[str, list[dict]]:
+    """asset -> its row on each exchange, for the Funding page: the tracked assets as
+    /funding has them, with any other exchange that lists them, and every other asset that
+    trades enough (web/market_board.py). Fields without a figure are left out: it is 1,500
+    rows."""
     latest = board()
     registry = latest.registry
     reflected = stock_dividends(latest, dividends())
@@ -84,13 +84,18 @@ def funding_markets():
         }
         out.setdefault(asset, {}).setdefault(venue.key, {name: value for name, value in row.items() if value is not None})
 
-    for r in _store().funding_table():
+    for r in funding_table():
         add(asset_id(registry, r["symbol"]), r, r["rate_kind"], r["rate_ts"],
             funding_ts=r["funding_ts"], next_funding_at=r["next_funding_at"])
     for asset, readings in latest.markets.items():
         for r in readings:
             add(asset, r, "current", r["ts"])
-    return jsonify({asset: list(rows.values()) for asset, rows in out.items()})
+    return {asset: list(rows.values()) for asset, rows in out.items()}
+
+
+@bp.get("/funding-markets")
+def funding_markets():
+    return jsonify(funding_rows())
 
 
 @bp.get("/funding-history")
@@ -117,7 +122,7 @@ def funding_history_multi():
     hours = int_arg("hours", 48, 1, 24 * 30)
     registry = current_app.extensions["symbols"]
     store = _store()
-    native_symbols = _funding_symbols_for_asset(store, registry, requested_asset)
+    native_symbols = _funding_symbols_for_asset(registry, requested_asset)
     rows = [("settled", row) for row in store.funding_series_multi(native_symbols, hours=hours)]
     if markets := untracked_markets(requested_asset):
         rows += [("reading", row) for row in store.market_history(markets, hours=hours, bucket_minutes=60)]

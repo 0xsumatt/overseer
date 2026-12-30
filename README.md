@@ -28,7 +28,8 @@ for f in migrations/*.sql; do psql "$DATABASE_URL" -f "$f"; done
 On the server, pull an update as the user that owns `/opt/overseer`:
 `sudo runuser -u overseer -- git pull`. When it adds a migration, apply that before
 restarting the scheduler and reloading the web app:
-`psql "$DATABASE_URL" -f migrations/0NN_name.sql`.
+`psql "$DATABASE_URL" -f migrations/0NN_name.sql`. When it changes `uv.lock`, install
+what is new first: `sudo runuser -u overseer -- uv sync --frozen --no-cache`.
 
 Configuration is env-driven (see `.env.example` — nothing auto-loads a .env
 file; export the vars or use `uv run --env-file .env`):
@@ -276,6 +277,12 @@ ahead on SAMSUNG and four on EWY, and met within the hour once it was paid. But 
 measured against the past 24 hours, so for half a day after they seem to part the other
 way, by up to 646 bps on EWY: hence the whole ex-date.
 
+On the Funding page's other stocks the guess is for funds alone, and only while an
+exchange still pays that fast. Over 60 days of trade.xyz's and Entropy's funding to 30
+December 2026, 40 bps or more within a day was a dividend 6 times in 8 on those funds,
+and at most once in 17 on foreign companies the calendar lacks (GigaDevice, MiniMax,
+Unitree, Zhipu). Judged by the rate at one moment it was wrong nine times in ten.
+
 Others looked at: Bybit's `/v5/market/corporate-action` had only stock splits, and
 QFEX's `/calendar` has earnings. RISEx's `/v1/dividend-history` lists each dividend as
 it is applied, too late to warn of it but good for checking.
@@ -479,9 +486,12 @@ with the rules they enforce, so look there before adding something new:
   `funding binance risex`, `depth eth bybit`.
 * `templates/base.html`: how a page looks in search results and when shared on X,
   Discord and the like. Every public page sets its title, `heading` and `summary`,
-  plus a `description` where the summary says too little on its own. The picture,
-  `img/share.png`, and the icons have the colours baked in, so redraw them if
-  those change.
+  plus a `description` where the summary says too little on its own. Links to an asset's
+  page show a picture of where it is cheapest to trade, and links to the Funding page its
+  widest differences, both drawn from the figures of the moment (`web/pictures.py`); the
+  rest share `img/share.png`. Those and the icons have the colours baked in, so change
+  them too if the colours change. X keeps the first picture it sees of an address for
+  about a week: add something to the link, as `/funding?x=2`, for a newer one.
 
 On screen, **Asset** and **Window** name those pickers, "Unknown" is a value that
 exists but isn't known and "Unavailable" one that couldn't be fetched. Peach is
@@ -494,6 +504,13 @@ changes more slowly (`CACHE_SECONDS`, `web/views/api/common.py`). However many a
 once, one request works an answer out: the others get the last one meanwhile, or wait
 where there is none. **[retry]**, the feed age and the live fills read the database, at
 most once every five seconds.
+
+Nobody waits for the front page or the Funding page, even after a quiet spell: a thread
+in one of the web workers has what they open with worked out again just before it runs
+out (`web/ready.py`). By timing each answer on 30 December 2026, that is about a second
+of the server's work in every 20. It goes by exact address, so a change to what those
+pages first ask for belongs there too; an answer that was ready says
+`X-Overseer-Cache: HIT`.
 
 ## Checks
 

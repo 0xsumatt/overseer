@@ -161,9 +161,9 @@ class SymbolRegistry:
             ),
         )
 
-    def knowing(self, metadata: Mapping[str, AssetMetadata]) -> SymbolRegistry:
-        """A copy that can also tell what these untracked assets are."""
-        return replace(self, _metadata={**metadata, **self._metadata})
+    def knowing(self, metadata: Mapping[str, AssetMetadata], symbols: Mapping[str, str]) -> SymbolRegistry:
+        """A copy that can also tell what these untracked assets are, and whose these symbols."""
+        return replace(self, _metadata={**metadata, **self._metadata}, _by_symbol={**symbols, **self._by_symbol})
 
     def _hip3_label(self, deployer: str) -> str:
         return f"hip3:{self._hyperliquid_deployers.get(deployer, deployer).lower()}"

@@ -38,3 +38,11 @@ access_log_format = '%(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms'
 errorlog = "-"
 capture_output = True
 proc_name = "overseer-web"
+
+
+def post_worker_init(worker):
+    """Runs in each worker once it has the site. One of them keeps the front page's
+    answers ready for the next visitor (web/ready.py)."""
+    from web.ready import keep_ready
+
+    keep_ready(worker.wsgi, os.path.join(os.environ["OVERSEER_CACHE_DIR"], "ready.lock"))

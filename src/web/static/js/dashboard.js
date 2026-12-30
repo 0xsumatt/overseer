@@ -127,6 +127,9 @@ const CANDLE_OVERLAP = 5;
 const CANDLE_RELOAD_MS = 15 * 60_000;
 
 // Each fetch answers with the venues it covers: [{ exchange, points }, …].
+// web/ready.py keeps what a first visitor asks for ready, by its exact address: a
+// change to these arguments or their order, to loadBasis's or to the asset and window
+// the page opens with belongs there too.
 async function fetchCandles(series, hours, refresh, held) {
   const { exchange } = series;
   const qs = new URLSearchParams({

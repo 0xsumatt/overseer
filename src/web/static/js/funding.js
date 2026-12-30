@@ -100,11 +100,11 @@ function coinName(coin, [{ asset_label: label }]) {
 }
 
 // A stock's dividend is paid through funding, by whoever is short, so its rates
-// around one are no profit. Without a date it is a guess, from what longs are paid.
+// around one are no profit. Without a date it is a guess, from what longs were paid.
 function dividendOf([{ dividend }]) {
   if (!dividend) return null;
   if (!dividend.ex_date) {
-    return { tag: 'dividend?', note: 'Longs are paid as much as before a dividend. Check for one: whoever is short pays it.' };
+    return { tag: 'dividend?', note: 'Longs were paid 0.4% or more in a day, as before a dividend. Check for one: whoever is short pays it.' };
   }
   const day = Fmt.date(`${dividend.ex_date}T00:00:00Z`).replace(/ \d{4}$/, '');     // days away: no year needed
   return { tag: `dividend ${day}`, note: `The dividend of ${day} is paid through funding, by whoever is short.` };

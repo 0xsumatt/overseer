@@ -21,8 +21,9 @@ from core.execution_history import HISTORY_NOTIONALS, history_assets
 from core.price_gaps import usual_gaps
 from core.trade_links import trade_url
 from data_collection.exchanges.registry import REGISTRY
+from web.pictures import cost_picture, picture_response, picture_url
 from web.referrals import referral_links
-from web.views.api.common import _store
+from web.views.api.common import _store, funding_table
 from web.views.execution import execution_assets
 
 bp = Blueprint("assets", __name__)
@@ -58,7 +59,7 @@ def funding_now() -> dict[tuple[str, str], dict[str, Any]]:
             "apr_pct": float(row["apr_pct"]), "interval_hours": row["interval_hours"],
             "open_interest": None if row["oi_notional"] is None else float(row["oi_notional"]),
             "volume_24h": None if row["volume_24h"] is None else float(row["volume_24h"]),
-        } for row in _store().funding_table()}
+        } for row in funding_table()}
     return _memo("funding", read)
 
 
@@ -229,6 +230,7 @@ def asset(slug: str):
         return redirect(url_for("assets.asset", slug=slug.lower()), 301)
     asset_id = slugs[slug]
     metadata = registry.metadata(asset_id)
+    figures = _memo(("asset", asset_id), lambda: _asset_figures(asset_id))
     return render_template(
         "asset.html", asset=asset_id, sizes=SIZES, funding_days=FUNDING_DAYS, depth_bps=DEPTH_BPS,
         name=asset_id if metadata.label == asset_id else f"{metadata.label} ({asset_id})",
@@ -236,5 +238,19 @@ def asset(slug: str):
         related=[other for other in slugs.values()
                  if other != asset_id and registry.metadata(other).asset_class == metadata.asset_class],
         live_tools=_tools(asset_id), referrals=referral_links(),
-        **_memo(("asset", asset_id), lambda: _asset_figures(asset_id)),
+        picture=picture_url("assets.picture", slug=slug) if len(figures["cheapest"][QUOTE_SIZE]) > 1 else None,
+        **figures,
     )
+
+
+@bp.get("/perps/<slug>/picture.png")
+def picture(slug: str):
+    """What a link to the asset's page shows: where it is cheapest to trade."""
+    asset_id = asset_slugs(current_app.extensions["symbols"]).get(slug)
+    if asset_id is None:
+        abort(404)
+    figures = _memo(("asset", asset_id), lambda: _asset_figures(asset_id))
+    costs = [(market["label"], market["trips"][QUOTE_SIZE].usd) for market in figures["cheapest"][QUOTE_SIZE]]
+    if not costs:
+        abort(404)
+    return picture_response(_memo(("picture", asset_id), lambda: cost_picture(asset_id, costs, datetime.now(UTC))))

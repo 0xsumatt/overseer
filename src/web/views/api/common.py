@@ -29,7 +29,8 @@ CACHE_SECONDS = {
     "api.execution_history": 300,           # days of five-minute captures
     "api.funding_history_multi": 300,       # hourly settlements
     "api.liquidity_history_multi": 120,     # five-minute snapshots
-    "api.funding_markets": 60,              # the same
+    "api.funding": 60,                      # the same
+    "api.funding_markets": 60,
 }
 # Served from cache even to a no-cache request: the wallets page's heaviest read.
 ALWAYS_CACHED = frozenset({"api.large_trade_accounts"})
@@ -134,7 +135,13 @@ def float_arg(name: str, default: float | None, low: float | None, high: float |
     return _number_arg(name, default, low, high, float, "a number")
 
 
-def _funding_symbols_for_asset(store, registry, requested_asset: str) -> list[str]:
+def funding_table() -> list[dict]:
+    """ReadStorage.funding_table(), read once a minute however many ask: it sorts a whole
+    day of snapshots, and those come every five minutes."""
+    return current_app.extensions["market_board"].get("funding table", _store().funding_table)
+
+
+def _funding_symbols_for_asset(registry, requested_asset: str) -> list[str]:
     """Resolve every current venue symbol represented by one funding asset."""
     if not requested_asset:
         return []
@@ -142,7 +149,7 @@ def _funding_symbols_for_asset(store, registry, requested_asset: str) -> list[st
     symbols = {requested_asset, asset, *registry.listings(asset).values()}
     symbols.update(
         row["symbol"]
-        for row in store.funding_table()
+        for row in funding_table()
         if asset_id(registry, row["symbol"]) == asset
     )
     symbols.discard("")
