@@ -32,19 +32,21 @@ class HyperliquidHTTP:
             }}], "marginSummary": {"accountValue": "500"}},
         }
         self.calls = []
+        self.spent = 0
 
-    async def post_json(self, url, *, json):
+    async def admit(self, weight):
+        self.spent += weight
+
+    async def post_json(self, url, *, json, weight):
         assert url == "https://api.hyperliquid.xyz/info"
         self.calls.append(json)
+        self.spent += weight
         kind = json["type"]
         if kind == "spotMeta":
             return {"tokens": [{"index": 0, "name": "USDC"}, {"index": 1, "name": "USDT"}]}
-        if kind == "perpDexs":
-            return [None, {"name": "cash"}]
-        if kind == "metaAndAssetCtxs":
-            dex = json["dex"]
-            return [{"universe": [{"name": "cash:TSLA" if dex else "BTC"}],
-                     "collateralToken": 1 if dex else 0}, [{}]]
+        if kind == "allPerpMetas":
+            return [{"universe": [{"name": "BTC"}], "collateralToken": 0},
+                    {"universe": [{"name": "cash:TSLA"}], "collateralToken": 1}]
         if kind == "userAbstraction":
             return "unifiedAccount"
         if kind == "clearinghouseState":
@@ -103,6 +105,18 @@ async def test_hyperliquid_inclusive_pagination_deduplicates_boundary_and_restor
     assert continuation.coverage_since == SINCE
     assert len(continuation.events) == 1
     assert continuation.events[0].amount == Decimal("-0.77")
+
+
+async def test_hyperliquid_requests_count_what_they_cost_the_shared_limit():
+    # 20 each for the token list, every DEX's markets and the account mode; 2 for each
+    # DEX's positions and the balances. Then 20 a page of funding and 1 per 20 rows.
+    http = HyperliquidHTTP()
+    adapter = HyperliquidPositions(http)
+    await adapter.fetch_positions(ADDRESS)
+    assert http.spent == 3 * 20 + 3 * 2
+    http.funding = [[hl_funding(i) for i in range(500)]]
+    await adapter.fetch_funding(ADDRESS, SINCE, UNTIL)
+    assert http.spent == 66 + 20 + 25
 
 
 async def test_hyperliquid_nonprogress_page_is_error_not_completion():

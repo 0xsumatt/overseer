@@ -211,7 +211,8 @@ async def test_binance_and_bybit_use_market_order_caps_not_limit_order_caps():
 
 async def test_hyperliquid_full_precision_quanto_and_hip3_collateral_metadata():
     http = FakeHTTP({
-        "metaAndAssetCtxs": [{"collateralToken": 1, "universe": [{"name": "BTC", "maxLeverage": 40}, {"name": "xyz:BTC", "maxLeverage": 20}]}, [{}, {}]],
+        "allPerpMetas": [{"collateralToken": 0, "universe": [{"name": "BTC", "maxLeverage": 40}]},
+                         {"collateralToken": 1, "universe": [{"name": "xyz:BTC", "maxLeverage": 20}]}],
         "spotMeta": {"tokens": [{"index": 1, "name": "USDT"}]},
         "l2Book": {"coin": "BTC", "time": 1791807763567, "levels": [[{"px": "99", "sz": "1"}], [{"px": "101", "sz": "2"}]]},
     })
@@ -233,8 +234,8 @@ async def test_hyperliquid_full_precision_quanto_and_hip3_collateral_metadata():
 async def test_hip3_books_carry_their_markets_fee_factor(dex, scale, growth, factor):
     venue, symbol = f"hyperliquid_{dex}", f"{dex}:NVDA"
     http = FakeHTTP({
-        "metaAndAssetCtxs": [{"collateralToken": 1, "universe": [
-            {"name": symbol, "maxLeverage": 10, "deployerFeeScale": scale, "growthMode": growth}]}, [{}]],
+        "allPerpMetas": [{"collateralToken": 1, "universe": [
+            {"name": symbol, "maxLeverage": 10, "deployerFeeScale": scale, "growthMode": growth}]}],
         "spotMeta": {"tokens": [{"index": 1, "name": "USDC"}]},
         "l2Book": {"coin": symbol, "time": 1791807763567,
                    "levels": [[{"px": "134", "sz": "1"}], [{"px": "134.1", "sz": "2"}]]},
@@ -260,7 +261,7 @@ async def test_hyperliquid_uses_grouped_books_only_when_labelled_at_their_worst_
         3: {"coin": "BTC", "levels": [_side("100", "50"), _side("100", "50")]},
     }
     http = FakeHTTP({
-        "metaAndAssetCtxs": [{"collateralToken": 1, "universe": [{"name": "BTC", "maxLeverage": 40}]}, [{}]],
+        "allPerpMetas": [{"collateralToken": 1, "universe": [{"name": "BTC", "maxLeverage": 40}]}],
         "spotMeta": {"tokens": [{"index": 1, "name": "USDT"}]},
         "l2Book": lambda sent: books[sent.get("nSigFigs")],
     })

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from concurrent.futures import Future
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
@@ -17,6 +18,17 @@ from data_collection.http import HttpError
 from data_collection.ratelimit import RateLimiter
 
 FX_URL = "https://api.coinbase.com/v2/exchange-rates"
+
+# The most a reader asks of each exchange, (a minute, at once), unless it is given a
+# share (web/limits.py). Hyperliquid native and deployers count together.
+LIMITS = {
+    "binance_perp": (1200, 80), "bybit_perp": (300, 10), "hyperliquid": (600, 60),
+    # Of the 60 a minute our IP gets, more once the scheduler's polling has a token of
+    # its own (exchanges/lighter.py).
+    "lighter": (24 if settings.lighter_token else 12, 6),
+    "extended": (300, 10), "rise": (300, 20), "bullet": (300, 10), "bulk": (300, 20),
+    "phoenix": (300, 20), "qfex": (120, 10), "backpack": (300, 20), "fx": (60, 2),
+}
 
 
 class ReaderFailure(RuntimeError):
@@ -38,8 +50,9 @@ class ExecutionReader:
     max_waiting = 10         # request threads per worker; the rest stay free for stored data
     fx_ttl = 30
 
-    def __init__(self, metadata_ttl: float = 60):
+    def __init__(self, metadata_ttl: float = 60, share: Callable[[str], RateLimiter] | None = None):
         self._metadata_ttl = metadata_ttl
+        self._share = share or (lambda venue: RateLimiter.per_minute(*LIMITS[venue]))
         self._loop = LoopThread("execution-reader", self._close_clients)
         self._lock = threading.Lock()
         self._waiting = threading.BoundedSemaphore(self.max_waiting)
@@ -53,27 +66,10 @@ class ExecutionReader:
     async def _ensure_clients(self):
         if self._provider is not None:
             return
-        # Separate venue buckets; Hyperliquid native and deployers share one.
-        limits = {
-            "binance_perp": RateLimiter.per_minute(1200, burst=80),
-            "bybit_perp": RateLimiter.per_second(5, burst=10),
-            "hyperliquid": RateLimiter.per_minute(600, burst=60),
-            # Of the 60 a minute our IP gets, all the website's once the
-            # scheduler has a token of its own (exchanges/lighter.py).
-            "lighter": RateLimiter.per_minute(24 if settings.lighter_token else 12, burst=6),
-            "extended": RateLimiter.per_second(5, burst=10),
-            "rise": RateLimiter.per_minute(300, burst=20),
-            "bullet": RateLimiter.per_second(5, burst=10),
-            "bulk": RateLimiter.per_minute(300, burst=20),
-            "phoenix": RateLimiter.per_minute(300, burst=20),
-            "qfex": RateLimiter.per_minute(120, burst=10),
-            "backpack": RateLimiter.per_minute(300, burst=20),
-            "fx": RateLimiter.per_minute(60, burst=2),
-        }
         self._clients = {
-            venue: DecimalHttpClient(limiter=limiter, max_retries=0, connect_timeout=4, read_timeout=8,
+            venue: DecimalHttpClient(limiter=self._share(venue), max_retries=0, connect_timeout=4, read_timeout=8,
                                      default_headers={"User-Agent": "overseer/0.1"})
-            for venue, limiter in limits.items()
+            for venue in LIMITS
         }
         self._provider = ExecutionDepth(self._clients, self._metadata_ttl)
 

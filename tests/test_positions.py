@@ -361,7 +361,7 @@ def live_reader_app(anonymous_app, monkeypatch):
     import web.position_reader as module
     transport = PublicLighterTransport()
     monkeypatch.setattr(module, "HttpClient", lambda **kwargs: transport)
-    anonymous_app.extensions["position_reader"] = PositionReader()
+    anonymous_app.extensions["position_reader"] = PositionReader(lambda exchange: None)
     return anonymous_app, transport
 
 

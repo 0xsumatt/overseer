@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import struct
 import time
 
 
@@ -21,12 +23,10 @@ class RateLimiter:
         self._capacity = float(capacity) if capacity is not None else float(rate)
         if self._capacity <= 0:
             raise ValueError("capacity must be > 0")
-        self._tokens = self._capacity           
+        self._tokens = self._capacity
         self._updated = time.monotonic()
-        self._blocked_until = 0.0                
+        self._blocked_until = 0.0
         self._lock = asyncio.Lock()
-
- 
 
     @classmethod
     def per_second(cls, n: float, burst: float | None = None) -> "RateLimiter":
@@ -62,24 +62,40 @@ class RateLimiter:
         # still run concurrently up to whatever the bucket admits.
         async with self._lock:
             while True:
-                now = time.monotonic()
-
                 # honour a server-imposed pause first
-                if now < self._blocked_until:
-                    await asyncio.sleep(self._blocked_until - now)
-                    continue
-
-                # refill, capped at capacity
-                self._tokens = min(
-                    self._capacity,
-                    self._tokens + (now - self._updated) * self._rate,
-                )
-                self._updated = now
-
-                if self._tokens >= weight:
-                    self._tokens -= weight
+                if (paused := self._blocked_until - time.monotonic()) > 0:
+                    await asyncio.sleep(paused)
+                elif wait := self._take(weight):
+                    await asyncio.sleep(wait)
+                else:
                     return
 
-                # not enough yet — wait for the deficit to refill, then re-check
-                deficit = weight - self._tokens
-                await asyncio.sleep(deficit / self._rate)
+    def _take(self, weight: float) -> float:
+        """Take ``weight`` from the bucket, or say how many seconds until it holds that much."""
+        now = time.monotonic()
+        tokens = min(self._capacity, self._tokens + max(0.0, now - self._updated) * self._rate)
+        enough = tokens >= weight
+        self._tokens, self._updated = tokens - weight if enough else tokens, now
+        return 0.0 if enough else (weight - tokens) / self._rate
+
+
+class SharedRateLimiter(RateLimiter):
+    """One bucket for several processes, kept in the file ``path``: an exchange counts
+    everything our address sends, whichever process sends it."""
+
+    def __init__(self, path: str, rate: float, capacity: float | None = None) -> None:
+        super().__init__(rate, capacity)
+        self._path = path
+
+    def _take(self, weight: float) -> float:
+        with open(self._path, "a+b") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)        # until it closes
+            file.seek(0)
+            saved = file.read()
+            if len(saved) == struct.calcsize("dd"):
+                self._tokens, self._updated = struct.unpack("dd", saved)
+            wait = super()._take(weight)
+            file.seek(0)
+            file.truncate()
+            file.write(struct.pack("dd", self._tokens, self._updated))
+        return wait

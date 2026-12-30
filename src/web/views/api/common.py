@@ -11,9 +11,12 @@ from __future__ import annotations
 import csv
 import io
 import math
+import os
+import time
 
-from flask import Blueprint, Response, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, g, jsonify, request
 from core.positions import asset_id
+from web.cache import SPARE_SECONDS
 
 bp = Blueprint("api", __name__, url_prefix="/api")
 
@@ -32,6 +35,9 @@ ALWAYS_CACHED = frozenset({"api.large_trade_accounts"})
 # Any other no-cache request reads storage unless the shared copy is newer than
 # this, so however hard someone reloads, a query runs once in that time.
 FRESH_SECONDS = 5
+# How long a request waits for another to work out the same answer, when there is no
+# earlier one to give: as long as a page waits for it.
+WAIT_SECONDS = 12
 
 
 def _cache_key() -> str:
@@ -39,12 +45,28 @@ def _cache_key() -> str:
 
 
 @bp.before_request
-def _serve_cached_response() -> Response | None:
-    cached = current_app.extensions["response_cache"].get(_cache_key())
-    if (cached is not None and request.cache_control.no_cache and request.endpoint not in ALWAYS_CACHED
-            and int(cached.headers["Age"]) >= FRESH_SECONDS):
-        return None
-    return cached
+def _serve_cached_response():
+    """A ready-made answer, or none for the one request that is to work it out. Until it
+    has, the others get the last answer, or wait where there is none."""
+    cache, key = current_app.extensions["response_cache"], _cache_key()
+    anew = request.cache_control.no_cache and request.endpoint not in ALWAYS_CACHED
+    patience = time.monotonic() + WAIT_SECONDS
+    g.claim = None
+    while True:
+        cached = cache.get(key)
+        if cached is not None and not (anew and int(cached.headers["Age"]) >= FRESH_SECONDS):
+            return cached
+        if g.claim is not None:
+            return None
+        g.claim = cache.claim(key)
+        if g.claim is not None:
+            continue                    # it may have come just before the claim did
+        if not anew and (spare := cache.get(key, spare=SPARE_SECONDS)) is not None:
+            return spare
+        if time.monotonic() > patience:
+            # Working it out here too would only slow the one that is.
+            return jsonify(error="This is taking longer than usual. Try again shortly."), 503
+        time.sleep(0.05)
 
 
 @bp.after_request
@@ -53,6 +75,12 @@ def _cache_successful_response(response: Response) -> Response:
         return response
     return current_app.extensions["response_cache"].put(
         _cache_key(), response, ttl_seconds=CACHE_SECONDS.get(request.endpoint))
+
+
+@bp.teardown_request
+def _give_back_claim(_error: BaseException | None) -> None:
+    if (claim := g.pop("claim", None)) is not None:
+        os.close(claim)
 
 
 def _store():

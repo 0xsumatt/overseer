@@ -253,22 +253,20 @@ class ExecutionDepth:
     # ---- shared market metadata: one cached read serves depth and margin ----
 
     async def _hl_meta(self, dex):
-        http = self.clients["hyperliquid"]
-        async def load():
-            params = {"type": "metaAndAssetCtxs"}
-            if dex:
-                params["dex"] = dex
-            response = await http.post_json(f"{HyperliquidScraper.base_url}/info", json=params, weight=20)
-            meta = response[0]
-            if dex:
-                spot = await self._cached("hl_spot", lambda: http.post_json(
-                    f"{HyperliquidScraper.base_url}/info", json={"type": "spotMeta"}, weight=20))
-                tokens = {int(row["index"]): row["name"] for row in spot["tokens"]}
-                accounting = currency(tokens[int(meta["collateralToken"])])
-            else:
-                accounting = "USDC"
-            return meta, accounting
-        return await self._cached(("hl", dex), load)
+        """A DEX's markets and its collateral, out of one read for every DEX."""
+        def info(kind):
+            return lambda: self.clients["hyperliquid"].post_json(
+                f"{HyperliquidScraper.base_url}/info", json={"type": kind}, weight=20)
+        for meta in await self._cached("hl", info("allPerpMetas")):
+            if meta["universe"] and HyperliquidScraper._dex_for_symbol(meta["universe"][0]["name"]) == dex:
+                break
+        else:
+            raise DepthUnavailable("Hyperliquid lists no market of this deployer.")
+        if not dex:
+            return meta, "USDC"
+        spot = await self._cached("hl_spot", info("spotMeta"))
+        tokens = {int(row["index"]): row["name"] for row in spot["tokens"]}
+        return meta, currency(tokens[int(meta["collateralToken"])])
 
     async def _lighter_markets(self, venue):
         return await self._cached(venue, lambda: self.lighter._market_map(refresh=True))

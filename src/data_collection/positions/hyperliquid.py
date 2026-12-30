@@ -15,6 +15,8 @@ from data_collection.ratelimit import RateLimiter
 
 _INFO = "https://api.hyperliquid.xyz/info"
 _METADATA_TTL = 1800
+# What it counts against our address's 1,200 a minute, 20 for any other request.
+_WEIGHTS = {"clearinghouseState": 2, "spotClearinghouseState": 2}
 
 
 def _object(value: Any) -> dict:
@@ -63,7 +65,7 @@ class HyperliquidPositions:
 
     def __init__(self, http: HttpClient | None = None) -> None:
         self.http = http if http is not None else HttpClient(
-            limiter=RateLimiter.per_minute(60, burst=2)
+            limiter=RateLimiter.per_minute(200, burst=100)
         )
         self._metadata_at = 0.0
         self._tokens: dict[int, str] = {}
@@ -74,7 +76,7 @@ class HyperliquidPositions:
 
     async def _info(self, kind: str, **params: Any) -> Any:
         try:
-            return await self.http.post_json(_INFO, json={"type": kind, **params})
+            return await self.http.post_json(_INFO, json={"type": kind, **params}, weight=_WEIGHTS.get(kind, 20))
         except Exception:
             raise PositionReadError("Hyperliquid account read failed.") from None
 
@@ -90,33 +92,19 @@ class HyperliquidPositions:
                 if index in tokens:
                     raise PositionReadError("Hyperliquid returned duplicate token metadata.")
                 tokens[index] = _text(row["name"])
-            dexes = _array(await self._info("perpDexs"))
-            if not dexes or dexes[0] is not None:
-                raise PositionReadError("Hyperliquid did not return the full DEX universe.")
-            names = [""]
-            for raw in dexes[1:]:
-                name = _text(_object(raw)["name"])
-                if name in names:
-                    raise PositionReadError("Hyperliquid returned duplicate DEX metadata.")
-                names.append(name)
             scopes: dict[str, tuple[str, set[str]]] = {}
-            for dex in names:
-                # metaAndAssetCtxs explicitly supplies collateralToken for native
-                # and HIP-3 markets, unlike older examples of the meta endpoint.
-                meta_contexts = _array(await self._info("metaAndAssetCtxs", dex=dex))
-                if len(meta_contexts) != 2:
-                    raise PositionReadError("Hyperliquid returned malformed DEX metadata.")
-                meta = _object(meta_contexts[0])
-                collateral = tokens[_integer(meta["collateralToken"])]
-                universe = _array(meta["universe"])
-                if len(_array(meta_contexts[1])) != len(universe):
-                    raise PositionReadError("Hyperliquid returned incomplete DEX metadata.")
-                symbols = {_text(_object(row)["name"]) for row in universe}
-                if len(symbols) != len(universe):
-                    raise PositionReadError("Hyperliquid returned duplicate market metadata.")
-                if any((symbol.split(":", 1)[0] if ":" in symbol else "") != dex for symbol in symbols):
+            # Every DEX in one answer. One with no market can hold no position.
+            for raw in _array(await self._info("allPerpMetas")):
+                meta = _object(raw)
+                symbols = [_text(_object(row)["name"]) for row in _array(meta["universe"])]
+                if not symbols:
+                    continue
+                dexes = {symbol.split(":", 1)[0] if ":" in symbol else "" for symbol in symbols}
+                if len(dexes) != 1 or dexes <= scopes.keys() or len(set(symbols)) != len(symbols):
                     raise PositionReadError("Hyperliquid returned inconsistent DEX metadata.")
-                scopes[dex] = (collateral, symbols)
+                scopes[dexes.pop()] = (tokens[_integer(meta["collateralToken"])], set(symbols))
+            if "" not in scopes:
+                raise PositionReadError("Hyperliquid did not return the full DEX universe.")
             self._tokens, self._scopes = tokens, scopes
             self._metadata_at = time.monotonic()
 
@@ -234,6 +222,8 @@ class HyperliquidPositions:
                 raise PositionReadError("Hyperliquid funding date range is invalid.")
             # userFunding covers every DEX; the coin namespace identifies scope.
             rows = _array(await self._info("userFunding", user=address, startTime=start, endTime=end))
+            if rows:
+                await self.http.admit(len(rows) / 20)       # one more for every 20 rows
             events: dict[str, FundingEvent] = {}
             boundary_ids: set[str] = set()
             last = start

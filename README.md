@@ -73,7 +73,10 @@ startup, because Lighter refuses every request that carries one.
 Hyperliquid allows 1,200 weight a minute per IP, visitors' requests included. The
 scheduler uses about 900 of it: 20 for every market's candle each minute, 2 for a
 book, and settled funding, 20 a market, spread over the first ten minutes of the
-hour. Add candles there with care; Entropy's markets have none for that reason.
+hour. Add candles there with care; Entropy's markets have none for that reason. The
+website gets at most 250 more, for Positions and the live tools together, and
+`web/limits.py` holds its share of every other exchange's limit. Past its share it
+waits, so a long funding history loads a page every ten seconds or so.
 
 Extended takes a full snapshot of each order book once a minute, and its REST
 endpoint serves only that. Its books and best prices come from its stream instead,
@@ -464,8 +467,10 @@ green and red are kept for money. A page's **How this works** holds only what th
 page can't show itself.
 
 API answers are shared between visitors for 30 seconds, or longer where the data
-changes more slowly (`CACHE_SECONDS`, `web/views/api/common.py`). **[retry]**, the
-feed age and the live fills read the database, at most once every five seconds.
+changes more slowly (`CACHE_SECONDS`, `web/views/api/common.py`). However many ask at
+once, one request works an answer out: the others get the last one meanwhile, or wait
+where there is none. **[retry]**, the feed age and the live fills read the database, at
+most once every five seconds.
 
 ## Checks
 
@@ -477,6 +482,11 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@localhost/overseer_test \
 Use a separate database; without `TEST_DATABASE_URL` the database tests are
 skipped. GitHub runs the same on every push, with `ruff`, a check that the page
 scripts parse and `app.css` is rebuilt, and a test build of the scheduler's image.
+
+`deploy/crowd-check.py` sends pretend visitors to the running site, on the server, and
+says how quick pages are and whether prices keep arriving. On a copy matched to the
+server's speed, 50 people at once had the front page in 0.6 seconds, 1 in 20 of them
+in 4, and nothing failed (30 December 2026).
 
 Every Monday it also checks every locked package for known vulnerabilities and
 emails you if it finds one (locally: `uv audit`, `npm audit`). Raise the package

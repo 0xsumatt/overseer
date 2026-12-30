@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +15,8 @@ from flask import Response
 
 # Headers that belong to one response, not to every visitor served its copy.
 _NOT_STORED = frozenset({"age", "content-length", "set-cookie", "x-overseer-cache"})
+# How long past its time an answer is kept, to be given while a new one is worked out.
+SPARE_SECONDS = 60
 
 
 class Memo:
@@ -27,19 +30,26 @@ class Memo:
         self.ttl_seconds = ttl_seconds
         self._entries: dict[Hashable, tuple[float, Any]] = {}
         self._lock = Lock()
+        self._working: dict[Hashable, Lock] = {}
+
+    def _fresh(self, key: Hashable) -> tuple[float, Any] | None:
+        entry = self._entries.get(key)
+        return entry if entry is not None and entry[0] > monotonic() else None
 
     def get(self, key: Hashable, compute: Callable[[], Any]) -> Any:
-        """The value for `key`, from `compute()` when missing or expired.
-        Concurrent misses each compute; the last to finish is kept."""
-        now = monotonic()
+        """The value for `key`, from `compute()` when missing or expired. One caller
+        works it out while the others wait for it."""
         with self._lock:
-            entry = self._entries.get(key)
-            if entry is not None and entry[0] > now:
+            if entry := self._fresh(key):
                 return entry[1]
-        value = compute()
-        with self._lock:
+            working = self._working.setdefault(key, Lock())
+        with working:
+            if entry := self._fresh(key):
+                return entry[1]
+            now = monotonic()
+            value = compute()
             self._entries[key] = (now + self.ttl_seconds, value)
-        return value
+            return value
 
 
 class ResponseCache:
@@ -76,11 +86,12 @@ class ResponseCache:
         name = hashlib.sha256(f"{self.generation}\n{key}".encode()).hexdigest()
         return os.path.join(self.directory, name)
 
-    def get(self, key: str) -> Response | None:
+    def get(self, key: str, spare: float = 0) -> Response | None:
+        """The answer stored for `key`, unless its time ran out over `spare` seconds ago."""
         now = time()
         try:
             with open(self._path(key), "rb") as file:
-                if os.fstat(file.fileno()).st_mtime <= now:
+                if os.fstat(file.fileno()).st_mtime + spare <= now:
                     return None
                 stored = json.loads(file.readline())
                 body = file.read()
@@ -90,6 +101,21 @@ class ResponseCache:
         response.headers["Age"] = str(max(0, int(now - stored["at"])))
         response.headers["X-Overseer-Cache"] = "HIT"
         return response
+
+    def claim(self, key: str) -> int | None:
+        """The right to work `key` out, given back with os.close(), or None while
+        another request in any worker has it. One that dies loses it."""
+        try:
+            os.makedirs(self.directory, mode=0o700, exist_ok=True)
+            claim = os.open(f"{self._path(key)}.claim", os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            return os.open(os.devnull, os.O_RDONLY)
+        try:
+            fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(claim)
+            return None
+        return claim
 
     def put(self, key: str, response: Response, ttl_seconds: int | None = None) -> Response:
         """Store a 200 response for `ttl_seconds`, the cache's default if None."""
@@ -119,17 +145,16 @@ class ResponseCache:
         return response
 
     def _trim(self, now: float) -> None:
-        """Delete expired files, then the soonest to expire until the rest fit.
-        Another worker may be trimming too, so a file can already be gone."""
+        """Delete what is a minute past its time, then the soonest to expire until the
+        rest fit. Another worker may be trimming too, so a file can already be gone."""
         kept = []
         for entry in os.scandir(self.directory):
             with suppress(FileNotFoundError):
                 info = entry.stat()
-                # A half-written file is another worker's, unless it was abandoned.
-                unfinished = entry.name.startswith(".")
-                if info.st_mtime <= (now - 60 if unfinished else now):
+                if info.st_mtime <= now - SPARE_SECONDS:
                     os.unlink(entry.path)
-                elif not unfinished:
+                # Not another request's half-written file or claim.
+                elif not entry.name.startswith(".") and not entry.name.endswith(".claim"):
                     kept.append((info.st_mtime, info.st_size, entry.path))
         total = sum(size for _, size, _ in kept)
         for index, (_, size, path) in enumerate(sorted(kept)):

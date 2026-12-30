@@ -35,6 +35,7 @@ from data_collection.execution_reader import ExecutionReader
 from storage.queries import ReadStorage
 from web import auth as auth_module
 from web.cache import Memo, ResponseCache
+from web.limits import website_shares
 from web.position_reader import PositionReader
 from web.referrals import load_referrals, referral_links
 from web.views import api, assets, crawlers, execution, margin, pages, positions, price_gaps
@@ -42,10 +43,10 @@ from web.views.api.wallets import FILL_ROLLUP_TTL_SECONDS
 from web.visits import count_visits
 
 
-def _cache_directory() -> str:
-    """Where the web workers share cached responses, as deploy/gunicorn.conf.py
-    sets it. A process on its own (dev, tests) gets a private one, removed on
-    exit."""
+def _shared_directory() -> str:
+    """Where the web workers share cached responses and each exchange's allowance, as
+    deploy/gunicorn.conf.py sets it. A process on its own (dev, tests) gets a private
+    one, removed on exit."""
     directory = os.getenv("OVERSEER_CACHE_DIR")
     if not directory:
         directory = tempfile.mkdtemp(prefix="overseer-cache-")
@@ -157,10 +158,12 @@ def create_app(database_url: str | None = None) -> Flask:
               if "liquidation_usd" in section]
     app.extensions["liquidation_floor"] = min(floors) if floors else None
     app.extensions["read_storage"] = storage
-    app.extensions["position_reader"] = PositionReader()
-    app.extensions["execution_reader"] = ExecutionReader()
+    shared = _shared_directory()
+    share = website_shares(os.path.join(shared, "limits"))
+    app.extensions["position_reader"] = PositionReader(share)
+    app.extensions["execution_reader"] = ExecutionReader(metadata_ttl=300, share=share)
     app.extensions["response_cache"] = ResponseCache(
-        _cache_directory(), ttl_seconds=30, generation=os.getenv("OVERSEER_CACHE_GENERATION", ""))
+        os.path.join(shared, "answers"), ttl_seconds=30, generation=os.getenv("OVERSEER_CACHE_GENERATION", ""))
     app.extensions["fill_rollup"] = Memo(ttl_seconds=FILL_ROLLUP_TTL_SECONDS)
     app.extensions["asset_pages"] = Memo(ttl_seconds=assets.ASSET_TTL_SECONDS)
     app.extensions["price_gaps"] = Memo(ttl_seconds=price_gaps.TABLE_TTL_SECONDS)

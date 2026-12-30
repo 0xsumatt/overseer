@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -38,10 +39,11 @@ class PositionReader:
 
     deadline = 25
 
-    def __init__(self):
-        self._loop = LoopThread("position-reader", self._close_client)
+    def __init__(self, share: Callable[[str], RateLimiter]):
+        self._share = share                 # exchange -> its limiter (web/limits.py)
+        self._loop = LoopThread("position-reader", self._close_clients)
         self._slots = threading.BoundedSemaphore(2)
-        self._http = None
+        self._clients = {}
         self._adapters = {}
         self._fx = None
         self._fx_at = 0.0
@@ -64,14 +66,16 @@ class PositionReader:
 
     async def _bounded(self, operation, args):
         async with asyncio.timeout(self.deadline):
-            if self._http is None:
-                self._http = HttpClient(limiter=RateLimiter.per_minute(60, burst=2), max_retries=0,
-                                        connect_timeout=3, read_timeout=20)
+            if not self._clients:
+                self._clients = {
+                    exchange: HttpClient(limiter=self._share(exchange), max_retries=0, connect_timeout=3, read_timeout=20)
+                    for exchange in ("hyperliquid", "lighter", "bulk", "rise", "fx")
+                }
                 self._adapters = {
-                    "hyperliquid": HyperliquidPositions(self._http),
-                    "lighter": LighterPositions(self._http),
-                    "bulk": BulkPositions(self._http),
-                    "risex": RisexPositions(self._http),
+                    "hyperliquid": HyperliquidPositions(self._clients["hyperliquid"]),
+                    "lighter": LighterPositions(self._clients["lighter"]),
+                    "bulk": BulkPositions(self._clients["bulk"]),
+                    "risex": RisexPositions(self._clients["rise"]),
                 }
             return await operation(*args)
 
@@ -133,7 +137,7 @@ class PositionReader:
     async def _exchange_rates(self):
         if self._fx is not None and time.monotonic() - self._fx_at < 300:
             return dict(self._fx, rates=dict(self._fx["rates"]))
-        payload = await self._http.get_json("https://api.coinbase.com/v2/exchange-rates", params={"currency": "USD"})
+        payload = await self._clients["fx"].get_json("https://api.coinbase.com/v2/exchange-rates", params={"currency": "USD"})
         if payload["data"]["currency"] != "USD":
             raise ValueError("Invalid FX base")
         rates = {}
@@ -147,9 +151,8 @@ class PositionReader:
         self._fx_at = time.monotonic()
         return dict(self._fx, rates=dict(rates))
 
-    async def _close_client(self):
-        if self._http is not None:
-            await self._http.aclose()
+    async def _close_clients(self):
+        await asyncio.gather(*(client.aclose() for client in self._clients.values()), return_exceptions=True)
 
     def close(self):
         self._loop.close()

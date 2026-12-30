@@ -204,12 +204,12 @@ PHOENIX_MARKETS = {"/v1/view/exchange/markets": [{
                       {"maxLeverage": D("40.0"), "maxSizeBaseLots": 7350672}]}]}
 
 
-HYPERLIQUID_META = {"metaAndAssetCtxs": [{
+HYPERLIQUID_META = {"allPerpMetas": [{
     "universe": [{"name": "BTC", "maxLeverage": 40, "marginTableId": 56},
                  {"name": "SOL", "maxLeverage": 20, "marginTableId": 20}],
     "marginTables": [[56, {"description": "tiered 40x", "marginTiers": [
         {"lowerBound": "0.0", "maxLeverage": 40}, {"lowerBound": "150000000.0", "maxLeverage": 20}]}]],
-}, [{}, {}]]}
+}]}
 
 
 @pytest.mark.parametrize("venue, symbol, responses, notional, max_leverage, maintenance", [

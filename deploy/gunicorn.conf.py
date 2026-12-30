@@ -5,9 +5,10 @@ import os
 import tempfile
 import time
 
-# Both workers share one cache of API responses (web/cache.py): files in the
-# service's private /tmp. This file runs again on reload, and each run begins a
-# new generation, so a deploy never serves what the old code stored.
+# Both workers share one cache of API responses (web/cache.py) and each exchange's
+# allowance (web/limits.py): files in the service's private /tmp. This file runs again
+# on reload, and each run begins a new generation of responses, so a deploy never
+# serves what the old code stored.
 os.environ["OVERSEER_CACHE_DIR"] = os.path.join(tempfile.gettempdir(), "overseer-cache")
 os.environ["OVERSEER_CACHE_GENERATION"] = str(time.time_ns())
 
