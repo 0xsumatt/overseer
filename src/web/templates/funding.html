@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}Perp funding rates compared across exchanges · Overseer{% endblock %}
-{% set heading, summary = 'Funding rates', 'Compare carry and liquidity across venues.' %}
-{% set description = 'Compare perp funding rates, open interest and volume across Hyperliquid, Binance, Bybit, Lighter and more, for crypto, stocks, gold and oil.' %}
+{% set heading, summary = 'Funding rates', 'Every perp that trades $1M a day on two exchanges or more.' %}
+{% set description = 'Compare perp funding rates, open interest and volume on hundreds of coins, stocks, funds and commodities across Hyperliquid, Binance, Bybit, Lighter and more.' %}
 {% block content %}
 {% call ui.page_header(heading, summary) %}
   <div class="segmented segmented-view" role="tablist" aria-label="Funding view" aria-orientation="horizontal">
@@ -40,7 +40,7 @@
         </button>
         <div class="mx-2 my-1 border-t border-line-soft" role="separator"></div>
         <div class="px-3 pb-1 pt-2 font-mono text-label uppercase tracking-label text-faint">Traditional</div>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="commodity index equity"
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="commodity index equity fx"
                 class="menu-item whitespace-nowrap">
           <span class="mr-auto">All traditional</span><span class="tabular-nums text-faint">0</span>
         </button>
@@ -56,8 +56,23 @@
                 class="menu-item whitespace-nowrap">
           <span class="mr-auto">Equities</span><span class="tabular-nums text-faint">0</span>
         </button>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="fx"
+                class="menu-item whitespace-nowrap">
+          <span class="mr-auto">Currencies</span><span class="tabular-nums text-faint">0</span>
+        </button>
       </div>
     </div>
+    <label class="field">
+      <span class="field-label">Traded</span>
+      <span class="select-shell">
+        <select id="ftraded" class="select select-polished" title="The least an exchange has to trade of an asset for its rate to show">
+          <option value="1000000" selected>$1M+ a day</option>
+          <option value="10000000">$10M+ a day</option>
+          <option value="100000000">$100M+ a day</option>
+          <option value="0">Any volume</option>
+        </select>
+      </span>
+    </label>
     <div class="field relative" data-rate-menu>
       <span id="table-rate-label" class="field-label">Rate</span>
       <button type="button" data-rate-trigger
@@ -229,10 +244,13 @@
   <summary>How this works</summary>
   <div class="disclosure-body">
     <p>Each venue settles on its own interval, so the table compares annualised rates by default.</p>
+    <p>Exchanges give one asset different names, and different assets one name, so markets are matched by name and
+      price.</p>
+    <p>A stock's dividend is paid through funding, by whoever is short, so its rates around one are no profit.
+      “Dividend?” is a guess, where we have no date and longs are paid 0.4% a day or more.</p>
     <p>In the Summary layout the strip runs from −20% to +60%, and a venue beyond either end sits there as a
       square.</p>
-    <p>History lines are smoothed (EWMA, α = 0.35) unless you pick Raw. The legend always shows the raw
-      settlement.</p>
+    <p>History lines are smoothed (EWMA, α = 0.35) unless you pick Raw. The legend always shows the raw rate.</p>
     {{ ui.about_note() }}
   </div>
 </details>

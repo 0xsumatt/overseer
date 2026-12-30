@@ -272,6 +272,76 @@ class ReadStorage:
             (symbols, hours),
         )
 
+    def every_market(self) -> list[Row]:
+        """The latest reading of every perp the exchanges list, tracked or not
+        (market_snapshots): what its exchange calls the underlying (`name`, None until
+        the daily listings check has seen it), its price, live funding, 24h volume and
+        open interest, and how that changed in a day. Readings come every five minutes;
+        a market without one for twenty is left out. Binance gives no open interest here."""
+        return self._fetch(
+            """
+            WITH latest AS (
+                SELECT DISTINCT ON (exchange, symbol) *
+                FROM market_snapshots
+                WHERE ts > now() - interval '20 minutes'
+                  AND mark_price > 0 AND funding_rate IS NOT NULL AND funding_interval_hours > 0
+                ORDER BY exchange, symbol, ts DESC
+            ),
+            day_ago AS (
+                SELECT DISTINCT ON (exchange, symbol) exchange, symbol, open_interest
+                FROM market_snapshots
+                WHERE ts > now() - interval '24 hours 20 minutes' AND ts <= now() - interval '24 hours'
+                  AND open_interest > 0
+                ORDER BY exchange, symbol, ts DESC
+            ),
+            names AS (
+                SELECT DISTINCT ON (exchange, symbol) split_part(venue, '_', 1) AS exchange, symbol, base
+                FROM venue_listings
+                WHERE venue NOT LIKE '%%spot'
+            )
+            SELECT exchange, symbol, latest.ts, base AS name, mark_price, index_price,
+                   funding_rate AS rate, funding_interval_hours AS interval_hours, volume_24h,
+                   latest.open_interest * mark_price AS oi_notional,
+                   (latest.open_interest / day_ago.open_interest - 1) * 100 AS oi_delta_pct
+            FROM latest
+            LEFT JOIN day_ago USING (exchange, symbol)
+            LEFT JOIN names USING (exchange, symbol)
+            """
+        )
+
+    def market_kinds(self) -> list[Row]:
+        """What Binance, Bybit and Extended say each of their perps is on, a coin or a
+        stock, and its full name where they give one, from their rules (market_rules)."""
+        return self._fetch(
+            """
+            SELECT DISTINCT ON (venue, symbol) split_part(venue, '_', 1) AS exchange, symbol,
+                   COALESCE(rules->>'underlyingType', rules->>'symbolType', rules->>'category') AS kind,
+                   rules->>'description' AS label
+            FROM market_rules
+            WHERE venue IN ('binance_perp', 'bybit_perp', 'extended') AND symbol <> '' AND rules IS NOT NULL
+            ORDER BY venue, symbol, seen_at DESC
+            """
+        )
+
+    def market_history(self, markets: list[tuple[str, str]], hours: int, bucket_minutes: int) -> list[Row]:
+        """The live rate at the end of each bucket and the open interest in it, for
+        (exchange, symbol) pairs whose settled funding is not collected."""
+        return self._fetch(
+            """
+            SELECT exchange, symbol, time_bucket(%s::interval, ts) AS ts,
+                   last(funding_rate, ts) AS rate, last(funding_interval_hours, ts) AS interval_hours,
+                   avg(open_interest * mark_price) AS oi_notional
+            FROM market_snapshots
+            WHERE (exchange, symbol) IN (SELECT * FROM unnest(%s::text[], %s::text[]))
+              AND ts >= now() - make_interval(hours => %s)
+              AND funding_rate IS NOT NULL AND funding_interval_hours > 0
+            GROUP BY exchange, symbol, 3
+            ORDER BY exchange, symbol, 3
+            """,
+            (f"{bucket_minutes} minutes", [exchange for exchange, _ in markets],
+             [symbol for _, symbol in markets], hours),
+        )
+
     def dividend_calendar(self, stocks: list[str], since: date) -> list[Row]:
         """Those of `stocks` the calendar covers, each with its dividends from
         `since` on, as Storage.dividend_calendar has them for alerts."""
@@ -344,42 +414,32 @@ class ReadStorage:
         )
 
     def volume_oi_ratio(self, hours: int, bucket_minutes: int) -> list[Row]:
-        """Reported 24h perp volume divided by OI notional, per exchange.
+        """Reported 24h perp volume divided by OI notional, per exchange, from each
+        exchange's totals at every reading (venue_turnover, migration 031).
 
-        Each market contributes its latest snapshot inside the bucket. Venue
-        totals are calculated before division so small markets cannot carry
-        the same weight as large ones.
+        The last reading inside a bucket counts. Totals are added up before
+        division so small markets cannot carry the same weight as large ones.
         """
-        bucket = f"{bucket_minutes} minutes"
         return self._fetch(
             """
-            WITH market_buckets AS (
-                SELECT exchange, symbol, time_bucket(%s::interval, ts) AS ts,
+            WITH readings AS (
+                SELECT exchange, dex, time_bucket(%s::interval, ts) AS bucket,
                        last(volume_24h, ts) AS volume_24h,
-                       last(open_interest * mark_price, ts) AS oi_notional
-                FROM liquidity
+                       last(oi_notional, ts) AS oi_notional
+                FROM venue_turnover
                 WHERE ts >= now() - make_interval(hours => %s)
-                  AND volume_24h IS NOT NULL
-                  AND volume_24h >= 0
-                  AND open_interest > 0
-                  AND mark_price > 0
-                GROUP BY exchange, symbol, 3
-            ),
-            venue_buckets AS (
-                SELECT exchange, ts,
-                       sum(volume_24h) AS volume_24h,
-                       sum(oi_notional) AS oi_notional
-                FROM market_buckets
-                GROUP BY exchange, ts
+                GROUP BY exchange, dex, 3
             )
-            SELECT exchange, ts, volume_24h, oi_notional,
-                   volume_24h / NULLIF(oi_notional, 0) AS ratio
-            FROM venue_buckets
-            WHERE oi_notional > 0
-            ORDER BY exchange, ts
+            SELECT exchange, bucket AS ts,
+                   sum(volume_24h) AS volume_24h,
+                   sum(oi_notional) AS oi_notional,
+                   sum(volume_24h) / sum(oi_notional) AS ratio
+            FROM readings
+            GROUP BY exchange, bucket
+            ORDER BY exchange, bucket
             LIMIT 20000
             """,
-            (bucket, hours),
+            (f"{bucket_minutes} minutes", hours),
         )
 
     def trade_flow_multi(self, symbols: list[str], hours: int, bucket_minutes: int) -> list[Row]:

@@ -327,6 +327,27 @@ def _mock_fill(address: str, slot: int, shifted_from: float) -> dict | None:
     }
 
 
+# What only the Funding page covers: (what exchanges call it, full name, price, usual APR,
+# a day's volume on each exchange that lists it). PEPE goes by two names, DRAM's longs
+# are paid as before a dividend, and THIN trades too little to show.
+_UNTRACKED = {
+    "ADA": ("COIN", "Cardano", 0.61, 8, {"binance": 310e6, "bybit": 120e6, "hyperliquid": 14e6, "extended": 2e6}),
+    "SUI": ("COIN", "Sui", 3.4, 14, {"binance": 520e6, "bybit": 210e6, "hyperliquid": 88e6, "lighter": 9e6}),
+    "TAO": ("COIN", "Bittensor", 311, 22, {"binance": 96e6, "bybit": 41e6, "hyperliquid": 23e6}),
+    "PEPE": ("COIN", "Pepe", 0.0000091, 31, {"binance": 180e6, "bybit": 75e6, "hyperliquid": 12e6, "backpack": 1.4e6}),
+    "INIT": ("COIN", "Initia", 0.19, 240, {"binance": 61e6, "bybit": 33e6}),
+    "TSLA": ("EQUITY", "Tesla", 402, 11, {"binance": 72e6, "bybit": 38e6, "hyperliquid": 140e6, "lighter": 22e6, "qfex": 6e6}),
+    "COIN": ("EQUITY", "Coinbase", 281, 17, {"binance": 24e6, "bybit": 9e6, "hyperliquid": 31e6, "extended": 0.3e6}),
+    "DRAM": ("ETF", "Roundhill Memory ETF", 38.5, -310, {"bybit": 12e6, "hyperliquid": 88e6, "lighter": 3e6, "qfex": 4e6}),
+    "COPPER": ("COMMODITY", "Copper", 5.5, 4, {"binance": 11e6, "bybit": 4e6, "hyperliquid": 19e6}),
+    "EURUSD": ("FX", "Euro", 1.06, 2, {"bybit": 7e6, "lighter": 21e6}),
+    "THIN": ("COIN", "Thinly Traded", 1.2, 900, {"binance": 0.4e6, "bybit": 0.2e6}),
+}
+_UNTRACKED_SYMBOLS = {"PEPE": {"binance": "1000PEPE/USDT", "bybit": "1000PEPE/USDT", "hyperliquid": "kPEPE",
+                               "backpack": "kPEPE_USDC_PERP"},
+                      "TSLA": {"hyperliquid": "xyz:TSLA"}, "COIN": {"hyperliquid": "xyz:COIN"},
+                      "DRAM": {"hyperliquid": "xyz:DRAM"}, "COPPER": {"hyperliquid": "xyz:COPPER"}}
+
 _VENUES = [
     # venue_id        exchange       market_type  symbol pattern      funding_h
     ("binance_spot",  "binance",     "spot", "{a}/USDT", None),
@@ -632,6 +653,51 @@ class MockStorage:
             })
         rows.sort(key=lambda r: (r["symbol"], r["exchange"]))
         return rows
+
+    def _untracked(self):
+        """(asset, exchange, symbol, name there, price there, usual APR, volume, kind, full name)"""
+        patterns = {exchange: pattern for _, exchange, kind, pattern, _ in _VENUES if kind == "perp"} | {"qfex": "{a}-USD"}
+        for asset, (kind, label, price, apr, volumes) in _UNTRACKED.items():
+            for exchange, volume in volumes.items():
+                symbol = _UNTRACKED_SYMBOLS.get(asset, {}).get(exchange) or patterns[exchange].format(a=asset)
+                many = 1000 if "PEPE" in symbol else 1
+                name = symbol.split(":")[-1].split("/")[0].split("-")[0].split("_")[0].upper()
+                yield asset, exchange, symbol, name, price * many, apr, volume, kind, label
+
+    def every_market(self) -> list[Row]:
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        rows = [{"exchange": r["exchange"], "symbol": r["symbol"], "ts": now, "name": None,
+                 "mark_price": float(r["mark_price"]), "index_price": float(r["index_price"]),
+                 "rate": float(r["rate"]), "interval_hours": r["interval_hours"], "volume_24h": float(r["volume_24h"]),
+                 "oi_notional": float(r["oi_notional"]), "oi_delta_pct": float(r["oi_delta_pct"])}
+                for r in self.funding_table() if r["mark_price"] is not None and self._registry.asset_for(r["symbol"])]
+        for _, exchange, symbol, name, price, apr, volume, *_ in self._untracked():
+            hours = 8 if exchange in ("binance", "bybit") else 1
+            apr *= 1 + 0.9 * _u(f"apr:{exchange}:{symbol}", 1)
+            rows.append({"exchange": exchange, "symbol": symbol, "ts": now, "name": name,
+                         "mark_price": price * (1 + 0.001 * _u(symbol, 2)), "index_price": price,
+                         "rate": apr / 100 * hours / 8760, "interval_hours": hours, "volume_24h": volume,
+                         "oi_notional": None if exchange == "binance" else volume * 0.4,
+                         "oi_delta_pct": None if exchange == "binance" else 20 * _u(f"oidelta:{exchange}:{symbol}", 6)})
+        return rows
+
+    def market_kinds(self) -> list[Row]:
+        return [{"exchange": exchange, "symbol": symbol, "kind": kind, "label": label}
+                for _, exchange, symbol, _, _, _, _, kind, label in self._untracked()]
+
+    def market_history(self, markets: list[tuple[str, str]], hours: int, bucket_minutes: int) -> list[Row]:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        latest = {(row["exchange"], row["symbol"]): row for row in self.every_market()}
+        out: list[Row] = []
+        for exchange, symbol in markets:
+            row = latest[exchange, symbol]
+            for k in range(hours * 60 // bucket_minutes, -1, -1):
+                ts = now - timedelta(minutes=k * bucket_minutes)
+                sway = 1 + 0.4 * math.sin(ts.timestamp() / 20_000) + 0.2 * _u(f"{exchange}{symbol}", int(ts.timestamp()))
+                out.append({"exchange": exchange, "symbol": symbol, "ts": ts, "rate": row["rate"] * sway,
+                            "interval_hours": row["interval_hours"],
+                            "oi_notional": None if row["oi_notional"] is None else row["oi_notional"] * (1 + 0.1 * sway)})
+        return out
 
     # -- health ---------------------------------------------------------------------
 

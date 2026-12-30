@@ -167,9 +167,10 @@ when a minute in them changes (migration 030). Merged from minutes, one market's
 months took the server half a second, so four charts of ten exchanges took about ten,
 close to the twelve the page waits; ready made, they take a twentieth of that.
 
-Three other charts share the window menu and go less far, which they mark "at most":
-bid–ask spreads 30 days, volatility and volume / open interest 7. Reading 30 days of
-the last took 15 seconds.
+Volume / open interest goes back as far, from each exchange's totals at every reading,
+which the database keeps ready too (`venue_turnover`, migration 031): reading 30 days
+of every market's took 15 seconds. Two other charts share the window menu and go less
+far, which they mark "at most": bid–ask spreads 30 days and volatility 7.
 
 Until 30 November 2026 some candles of Extended, BULK and QFEX were stored under
 another of their markets. `deploy/repair-candles.py` puts them right, and its first
@@ -194,6 +195,27 @@ themselves are all kept.
 to it. A new page needs adding to `PUBLIC_PAGES` in `web/views/crawlers.py`; asset
 pages add themselves. `/api/` stays open to crawlers, because the live tools are
 blank without it, but its answers are marked `noindex`.
+
+## Funding page
+
+`/funding` covers the assets in `symbols.toml` and every other perp that trades $1M a
+day on two exchanges: about 250 assets on 30 December 2026. An asset joins or leaves
+by itself as its volume changes (`web/market_board.py`). **Traded** hides the
+exchanges where an asset trades less than that, or $10M or $100M, since a rate nobody
+trades at can be anything.
+
+Exchanges give one asset different names (Brent is BZ, XBR and BRENTOIL) and different
+assets one name (QNT is a coin on Binance and a stock on Extended). So markets are
+matched by name and price, within 10% (`core/market_match.py`). What a name does not
+give away is listed under `[other_names]` in `symbols.toml`: if the page splits an asset
+in two, add its other name there. A second thing of the same name shows as
+"QNT (extended)".
+
+For the assets in `symbols.toml` History shows what was paid. On other markets it shows
+the live rate every hour, from `market_snapshots`, which began on 29 December 2026.
+
+A stock's row says when its rates only reflect a dividend (see Dividends), and
+"dividend?" where that is a guess.
 
 ## Price gaps
 
@@ -386,8 +408,9 @@ in can still be short of a few trades, on every venue.
 Most of what is stored here could be fetched again tomorrow. This could not: the
 exchanges do not serve its history, or only a few days of it, so it is worth more
 the longer it runs. It covers every perpetual a venue lists (Binance's and Bybit's in
-USDT), about 3,100, not only the assets in `symbols.toml`, and no page reads it yet
-(`scheduler/recorders.py`, migration 028).
+USDT), about 3,100, not only the assets in `symbols.toml`
+(`scheduler/recorders.py`, migration 028). So far only the Funding page reads any of
+it: the first row below, and from the rules whether a market is on a coin or a stock.
 
 | Kept | Where | How often | Why it cannot wait |
 | --- | --- | --- | --- |

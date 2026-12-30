@@ -36,6 +36,7 @@ from storage.queries import ReadStorage
 from web import auth as auth_module
 from web.cache import Memo, ResponseCache
 from web.limits import website_shares
+from web.market_board import BOARD_TTL_SECONDS, SLOW_TTL_SECONDS
 from web.position_reader import PositionReader
 from web.referrals import load_referrals, referral_links
 from web.views import api, assets, crawlers, execution, margin, pages, positions, price_gaps
@@ -168,6 +169,8 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["asset_pages"] = Memo(ttl_seconds=assets.ASSET_TTL_SECONDS)
     app.extensions["price_gaps"] = Memo(ttl_seconds=price_gaps.TABLE_TTL_SECONDS)
     app.extensions["live_price_gaps"] = Memo(ttl_seconds=price_gaps.LIVE_TTL_SECONDS)
+    app.extensions["market_board"] = Memo(ttl_seconds=BOARD_TTL_SECONDS)
+    app.extensions["market_facts"] = Memo(ttl_seconds=SLOW_TTL_SECONDS)
     app.extensions["country_lookup"] = CountryLookup(settings.geoip_db)
     app.extensions["referrals"] = load_referrals(symbols.tables)
     # For ui.about_note, which ends every page's "How this works".

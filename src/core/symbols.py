@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
@@ -124,6 +125,12 @@ class SymbolRegistry:
                 else:
                     deployer_labels[deployer] = label
 
+        other_names = data.get("other_names", {})
+        if not isinstance(other_names, dict) or any(
+                not isinstance(names, list) or not all(isinstance(name, str) and name for name in names)
+                for names in other_names.values()):
+            errors.append('[other_names] must map assets to lists of names, as BRENT = ["BZ"]')
+
         if errors:
             raise SymbolConfigError(
                 "invalid symbols config:\n  - " + "\n  - ".join(errors)
@@ -153,6 +160,10 @@ class SymbolRegistry:
                 label=asset,
             ),
         )
+
+    def knowing(self, metadata: Mapping[str, AssetMetadata]) -> SymbolRegistry:
+        """A copy that can also tell what these untracked assets are."""
+        return replace(self, _metadata={**metadata, **self._metadata})
 
     def _hip3_label(self, deployer: str) -> str:
         return f"hip3:{self._hyperliquid_deployers.get(deployer, deployer).lower()}"
@@ -197,6 +208,11 @@ class SymbolsFile:
     @property
     def venues(self) -> dict:
         return self.tables.get("venues", {})
+
+    @property
+    def other_names(self) -> dict[str, list[str]]:
+        """asset -> what else the exchanges call it (core/market_match.py)."""
+        return self.tables.get("other_names", {})
 
 
 def read_symbols(path: str | Path) -> SymbolsFile:

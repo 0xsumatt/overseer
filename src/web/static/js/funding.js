@@ -99,6 +99,21 @@ function coinName(coin, [{ asset_label: label }]) {
     ? `<span class="sr-only"> ${escapeHtml(label)}</span>` : ''}`;
 }
 
+// A stock's dividend is paid through funding, by whoever is short, so its rates
+// around one are no profit. Without a date it is a guess, from what longs are paid.
+function dividendOf([{ dividend }]) {
+  if (!dividend) return null;
+  if (!dividend.ex_date) {
+    return { tag: 'dividend?', note: 'Longs are paid as much as before a dividend. Check for one: whoever is short pays it.' };
+  }
+  const day = Fmt.date(`${dividend.ex_date}T00:00:00Z`).replace(/ \d{4}$/, '');     // days away: no year needed
+  return { tag: `dividend ${day}`, note: `The dividend of ${day} is paid through funding, by whoever is short.` };
+}
+function dividendTag(rows) {
+  const dividend = dividendOf(rows);
+  return dividend ? `<span class="coin-dividend" title="${escapeHtml(dividend.note)}">${dividend.tag}</span>` : '';
+}
+
 function watchButton(coin, [{ asset_label: label }]) {
   const watched = watchedAssets.has(coin);
   const action = `${watched ? 'Remove' : 'Add'} ${label} ${watched ? 'from' : 'to'} watchlist`;
@@ -136,7 +151,7 @@ function marketTableBody({ coins, venues }, compact) {
     const rank = rankingFor(rows);
     return `<tr>
       <td class="coin-col"><div class="coin-cell">
-        <div class="min-w-0 flex-1">${coinName(coin, rows)}</div>${watchButton(coin, rows)}
+        <div class="min-w-0 flex-1">${coinName(coin, rows)}${dividendTag(rows)}</div>${watchButton(coin, rows)}
       </div></td>
       ${venues.map(venue => cell(byVenue[venue.key], rank(byVenue[venue.key]), compact)).join('')}
     </tr>`;
@@ -180,7 +195,7 @@ function rateStrip(coin, rows, rank) {
 function summaryPair(row, rank, label) {
   const name = `<span class="funding-summary-label">${label}</span>`;
   return row
-    ? `<div class="funding-summary-pair rate-cell" ${rateTint(row, rank(row))}>${name}${rateLink(row, { venue: true })}</div>`
+    ? `<div class="funding-summary-pair rate-cell" ${rateTint(row, rank(row))}>${name}${rateLink(row, { compact: true, venue: true })}</div>`
     : `<div class="funding-summary-pair">${name}<span class="funding-summary-empty">—</span></div>`;
 }
 
@@ -198,7 +213,7 @@ function summaryRow(coin, rows) {
                 aria-controls="${detail}" title="Every venue for ${escapeHtml(coin)}">
           <svg class="funding-expand-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"
             fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span class="min-w-0 truncate">${coinName(coin, rows)}</span>
+          <span class="min-w-0 truncate">${coinName(coin, rows)}${dividendTag(rows)}</span>
         </button>${watchButton(coin, rows)}
       </div>
       ${rateStrip(coin, rows, rank)}
@@ -228,7 +243,7 @@ const storedFundingFilters = Overseer.filterState('funding');
 const fundingUrl = new URLSearchParams(window.location.search);
 const fundingFilterKeys = new Set([
   'search', 'view', 'family', 'assetClass', 'asset', 'hhours', 'hbucket',
-  'smoothing', 'venues', 'rate', 'compare', 'layout',
+  'smoothing', 'venues', 'rate', 'compare', 'layout', 'traded',
 ]);
 const hasFundingUrlState = [...fundingUrl.keys()].some(key => fundingFilterKeys.has(key));
 // The address bar's filters win over the saved ones; a change goes to both.
@@ -262,9 +277,9 @@ document.getElementById('ffilter').value = fundingFilters.get('search') || '';
 let activeView = fundingFilters.get('view') === 'history' ? 'history' : 'table';
 // The asset types ticked in the Assets menu. None shows all, as every one does.
 // Links from before several could be ticked can name a family instead.
-const ASSET_TYPES = ['crypto', 'commodity', 'index', 'equity'];
+const ASSET_TYPES = ['crypto', 'commodity', 'index', 'equity', 'fx'];
 const savedTypes = fundingFilters.get('assetClass')?.split(',')
-  ?? { crypto: ['crypto'], traditional: ['commodity', 'index', 'equity'] }[fundingFilters.get('family')] ?? [];
+  ?? { crypto: ['crypto'], traditional: ASSET_TYPES.slice(1) }[fundingFilters.get('family')] ?? [];
 const tickedTypes = new Set(ASSET_TYPES.filter(type => savedTypes.includes(type)));
 // Which to show, in the menu's order; empty for all of them.
 const shownTypes = () => (tickedTypes.size === ASSET_TYPES.length ? []
@@ -426,14 +441,17 @@ function activeComparedVenues(venues) {
   return new Set(venues.map(venue => venue.key).filter(key => comparedVenues.has(key)));
 }
 
-// One venue: assets listed on it. Several: assets listed on at least two,
-// so every row has a spread to compare.
-function venueScopedData(data, selected) {
-  if (!selected.size) return data;
-  const minimum = Math.min(selected.size, 2);
+// What to compare: the chosen venues, where the asset trades at least the chosen
+// volume, as a rate nobody trades at can be anything. One venue lists its assets;
+// otherwise an asset needs two, for a spread, unless any volume will do.
+const tradedSelect = document.getElementById('ftraded');
+function comparable(data, selected) {
+  const least = Number(tradedSelect.value);
+  const fewest = selected.size === 1 || !(least || selected.size) ? 1 : 2;
   return Object.fromEntries(Object.entries(data)
-    .map(([asset, rows]) => [asset, rows.filter(row => selected.has(row.venue_key))])
-    .filter(([, rows]) => rows.length >= minimum));
+    .map(([asset, rows]) => [asset, rows.filter(row =>
+      (!selected.size || selected.has(row.venue_key)) && (row.volume_24h ?? 0) >= least)])
+    .filter(([, rows]) => rows.length >= fewest));
 }
 
 function renderVenueCompare(venues, selected) {
@@ -492,11 +510,11 @@ let marketsWidth = 0;      // scroller width the current layout was chosen for
 function marketsEmptyCopy() {
   if (!marketsModel.hasFunding) return 'No funding rates yet. Settlements usually arrive within the hour.';
   if (marketsModel.comparing) {
-    return 'No assets match these venues and filters. Choose other venues or select All.';
+    return 'No assets match these venues and filters. Choose other venues, a lower volume or All.';
   }
   return watchlistOnly && watchedAssets.size === 0
     ? 'Your watchlist is empty. Use the star beside an asset to add it.'
-    : 'No assets match these filters. Clear the search or tick other asset types.';
+    : 'No assets match these filters. Clear the search, tick other asset types or choose a lower volume.';
 }
 
 // Columns: a column per (chosen) venue, to read rates across venues at a
@@ -539,15 +557,16 @@ function renderMarkets() {
     document.getElementById('fhead').innerHTML = marketTableHead(venues);
     marketsTable.hidden = false;
     marketsSummary.hidden = true;
-    for (const density of ['comfortable', 'compact']) {
+    // A few rows first: where they do not fit, the rest need not be drawn to know.
+    const fitsAt = density => {
       marketsTable.dataset.density = density;
-      body.innerHTML = marketTableBody(marketsModel, density === 'compact');
-      // A hidden tab measures zero; the layout is chosen again once it is shown.
-      if (!marketsWidth || marketsTable.offsetWidth <= marketsScroll.clientWidth) {
-        fits = true;
-        break;
-      }
-    }
+      return [coins.slice(0, 8), coins].every(some => {
+        body.innerHTML = marketTableBody({ coins: some, venues }, density === 'compact');
+        // A hidden tab measures zero; the layout is chosen again once it is shown.
+        return !marketsWidth || marketsTable.offsetWidth <= marketsScroll.clientWidth;
+      });
+    };
+    fits = ['comfortable', 'compact'].some(fitsAt);
   }
   if (fits) {
     marketsSummary.replaceChildren();
@@ -617,7 +636,7 @@ document.fonts?.ready.then(() => scheduleMarkets(true));
 async function load({ refresh = null } = {}) {
   fundingState.loading('Loading current funding rates');
   try {
-    const data = await Overseer.requestJSON('/api/funding', { refresh });
+    const data = await Overseer.requestJSON('/api/funding-markets', { refresh });
     reconcileWatchedAssetAliases(data);
     lastFundingData = data;
     populateCoinSelector(data);
@@ -661,7 +680,7 @@ function renderFunding(data) {
   const selected = activeComparedVenues(allVenues);
   renderVenueCompare(allVenues, selected);
   document.getElementById('table-help').textContent = tableHelpText(selected.size === 1);
-  const scoped = venueScopedData(data, selected);
+  const scoped = comparable(data, selected);
   renderAssetFilters(scoped);
   const coins = fundingEntries(scoped)
     .sort(([, ra], [, rb]) => spread(rb) - spread(ra));
@@ -696,13 +715,13 @@ function renderFunding(data) {
       <p class="kpi-label">${label}</p>
       <p class="kpi-value ${cls}">${big}</p>
       <p class="kpi-meta">${escapeHtml(sub)}</p></a>`;
+  const about = row => [row.coin, row.venue_label, dividendOf([row])?.tag].filter(Boolean).join(' · ');
   const aprCard = (label, row) => card(label, Fmt.signedPercent(row.apr_pct),
-    row.apr_pct > 0 ? 'text-gain' : row.apr_pct < 0 ? 'text-loss' : 'text-body',
-    `${row.coin} · ${row.venue_label}`, row);
+    row.apr_pct > 0 ? 'text-gain' : row.apr_pct < 0 ? 'text-loss' : 'text-body', about(row), row);
   document.getElementById('market-pulse').hidden = false;
   document.getElementById('highlights').innerHTML = [
     widest && card('Largest APR spread', Fmt.percent(hi.apr_pct - lo.apr_pct), 'text-body',
-      `${widestCoin} · ${hi.venue_label} vs ${lo.venue_label}`, hi, tradeUrl(lo)),
+      about({ ...hi, coin: widestCoin, venue_label: `${hi.venue_label} vs ${lo.venue_label}` }), hi, tradeUrl(lo)),
     aprCard('Highest APR', richest),
     aprCard('Lowest APR', mostNeg),
     mostLiq && card('Most liquid', Fmt.usdCompact(mostLiq.oi_notional), 'text-body',
@@ -759,7 +778,7 @@ function showFundingTip(el) {
         Fmt.signedPercent(v.oi_delta_pct, 1)}</span>
       <span>24h volume</span>
       <span class="text-right tabular-nums text-body">${Fmt.usdCompact(v.volume_24h)}</span>
-    </div>
+    </div>${dividendOf([v]) ? `<p class="mt-2 text-warn">${dividendOf([v]).note}</p>` : ''}
     <div class="mt-2 border-t border-line-soft pt-1.5 text-label ${freshness.stale ? 'text-loss' : 'text-faint'}">
       ${freshness.label} · ${current
         ? 'updated ' + Fmt.dateTime(v.rate_ts) + (v.next_funding_at ? ' · next ' + Fmt.dateTime(v.next_funding_at) : '')
@@ -851,6 +870,7 @@ document.getElementById('ffilter').addEventListener('input', event => {
   fundingFilters.set('search', event.target.value);
   refilter();
 });
+fundingFilters.bindSelect(tradedSelect, refilter, 'traded');
 Overseer.poll(load, 300);
 
 // ---- historic view: one funding-APR line per venue, per coin ----------------
@@ -934,6 +954,7 @@ async function loadHistory({ refresh = null } = {}) {
     ]);
     if (request !== historyRequest) return;
     lastHistory = history;
+    updateHistoryHelp();
     renderHistoryChart();
     fundingState.ready('history');
   } catch (error) {
@@ -987,12 +1008,18 @@ function renderOiStack(oiData, venueOrder) {
   return cumSeries.at(-1) ?? [];
 }
 
+// Markets that symbols.toml does not list have hourly readings of their live rate
+// instead of settlements (/api/funding-history-multi).
 function updateHistoryHelp() {
-  const rateLabel = rateMode === 'apr' ? 'Lines: annualised funding' : "Lines: each venue's rate per period";
-  const smoothingLabel = smoothMode === 'ewma' ? 'EWMA-smoothed per venue' : 'raw settlements';
+  const venues = Object.values(lastHistory?.[0] ?? {}).map(points => points[0]);
+  const read = venues.filter(point => point.kind === 'reading');
+  const names = read.length < venues.length ? `${read.map(point => point.venue_label).join(', ')}: ` : '';
   document.getElementById('history-help').innerHTML = [
-    rateLabel, smoothingLabel, 'Bars: open interest', 'Legend: latest raw settlement, or the hovered value',
-  ].map(text => `<span>${text}</span>`).join('');
+    rateMode === 'apr' ? 'Lines: annualised funding' : "Lines: each venue's rate per period",
+    read.length && `${names}the live rate every hour, kept since 29 December 2026`,
+    smoothMode === 'ewma' ? 'EWMA-smoothed per venue' : 'not smoothed',
+    'Bars: open interest', 'Legend: latest raw rate, or the hovered value',
+  ].filter(Boolean).map(text => `<span>${escapeHtml(text)}</span>`).join('');
 }
 
 function renderHistoryChart() {

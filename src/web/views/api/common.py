@@ -29,6 +29,7 @@ CACHE_SECONDS = {
     "api.execution_history": 300,           # days of five-minute captures
     "api.funding_history_multi": 300,       # hourly settlements
     "api.liquidity_history_multi": 120,     # five-minute snapshots
+    "api.funding_markets": 60,              # the same
 }
 # Served from cache even to a no-cache request: the wallets page's heaviest read.
 ALWAYS_CACHED = frozenset({"api.large_trade_accounts"})

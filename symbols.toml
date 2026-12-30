@@ -696,6 +696,59 @@ label = "Direxion South Korea Bull 3X ETF"
 ex_dates = [2026-12-29]
 
 
+# -- one asset, several names ----------------------------------------------------
+# The Funding page also covers markets that are not above, where they trade enough. It
+# matches them by name and price (core/market_match.py), so only what goes by another
+# name somewhere needs a line here: asset = what else it is called. "exchange:symbol" is
+# that one market, whatever its price: the name means something else elsewhere, or it is
+# priced in Hong Kong dollars or by the company's value.
+
+[other_names]
+ANTHROPIC   = ["ANT", "ANTHROP", "hyperliquid:io:ANTH"]
+BBX         = ["extended:BB-USD", "hyperliquid:xyz:BB", "lighter:BB", "qfex:BB-USD", "rise:BB/USDC"]   # BlackBerry; BB is BounceBit
+BEAMX       = ["bybit:BEAM/USDT"]
+BRKB        = ["BRK.B"]
+BROCCOLI    = ["BROCCOLI714"]
+COPPER      = ["XCU"]
+DATA        = ["DATAIP"]
+EURUSD      = ["EUR"]
+EWJ         = ["NIKKEI"]
+EWT         = ["TAIEX"]
+EWY         = ["KOSPI"]
+GBPUSD      = ["GBP"]
+GIGADEV     = ["GIGADEVICE"]
+HYUNDAI     = ["HYUNDAIUSD"]
+LAYER       = ["SOLAYER"]
+LENOVO      = ["binance:HK0992/USDT"]
+LONGXIA     = ["龙虾"]
+MARSCOIN    = ["MARS"]
+NDX         = ["XYZ100"]
+NEIRO       = ["NEIROCTO"]
+NIULAI      = ["牛来"]
+NOK         = ["NOKIA"]
+ON          = ["OROCHI"]
+ONSEMI      = ["bybit:ON/USDT", "extended:ON_24_5-USD"]
+OPENAI      = ["hyperliquid:io:OAI", "hyperliquid:xyz:OPENAI", "lighter:OPENAI"]
+PEARL       = ["hyperliquid:io:PRL", "lighter:PRL"]
+PLAY        = ["PLAYSOUT"]
+PUMP        = ["PUMPFUN"]
+PURR        = ["PURRDAT"]
+QNT         = ["QUANT"]
+QNTX        = ["extended:QNT-USD", "hyperliquid:xyz:QNT", "qfex:QNT-USD"]                              # Quantinuum; QNT is Quant
+RAY         = ["RAYDIUM", "RAYSOL"]
+SKHYNIX     = ["SKHX", "SKHYNIXUSD"]
+SKYAI       = ["SKYAI1"]
+SPCX        = ["SPACEX"]
+STXX        = ["hyperliquid:xyz:STX"]                                                                  # Seagate; STX is Stacks
+TENCENT     = ["binance:HK0700/USDT"]
+USDEX       = ["STABLECOINX", "qfex:USDE-USD"]
+USDJPY      = ["JPY"]
+VARIATIONAL = ["VAR"]
+XIAOMI      = ["binance:HK1810/USDT", "extended:XIAOMI-USD"]
+XPD         = ["PALLADIUM"]
+XPT         = ["PLATINUM"]
+
+
 # -- referral links -------------------------------------------------------------
 # Our sign-up links by exchange id; who sees them is up to web/referrals.py.
 

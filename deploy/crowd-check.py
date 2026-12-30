@@ -30,7 +30,7 @@ registry = read_symbols(Path(__file__).resolve().parents[1] / "symbols.toml").re
 ASSETS = registry.assets()
 POPULAR = [asset for asset in ("BTC", "ETH", "SOL", "HYPE", "NVDA", "ZEC", "MU", "SP500", "XAU") if asset in ASSETS]
 FRONT = ["/api/funding", "/api/volume-oi-ratio?hours=48", "/api/venue-volume", "/api/freshness"]
-opened: dict[str, list[float]] = {"front page": [], "another chart": [], "other pages": []}
+opened: dict[str, list[float]] = {"front page": [], "another chart": [], "funding page": [], "other pages": []}
 asked, failed, oldest = 0, [], 0.0
 stopped = ""
 
@@ -82,8 +82,11 @@ async def person(end: float) -> None:
             if not stopped and random.random() < 0.45:
                 await look("another chart", None, chart(liked(), random.choice([48, 48, 48, 24, 168, 720, 2160])))
         else:
-            page = random.choice(["/perps", "/price-gaps", "/funding", f"/perps/{liked().lower()}", f"/perps/{liked().lower()}"])
-            await look("other pages", page, ["/api/freshness"])
+            page = random.choice(["/funding", "/funding", "/perps", "/price-gaps", f"/perps/{liked().lower()}", f"/perps/{liked().lower()}"])
+            if page == "/funding":
+                await look("funding page", page, ["/api/funding-markets", "/api/freshness"])
+            else:
+                await look("other pages", page, ["/api/freshness"])
         front = random.random() < 0.2
         await asyncio.sleep(min(8 + random.expovariate(1 / 40), max(0, end - time.monotonic())))
 

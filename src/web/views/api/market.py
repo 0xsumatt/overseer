@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import current_app, jsonify, request
 from core.enums import Exchange, MarketType
+from web.market_board import untracked_markets
 from web.views.api.common import (
     _float_or_none, _funding_symbols_for_asset, _maybe_csv, _store, bp, float_arg, int_arg,
 )
@@ -200,9 +201,10 @@ def liquidity_history_multi():
     registry = current_app.extensions["symbols"]
     store = _store()
     native_symbols = _funding_symbols_for_asset(store, registry, requested_asset)
-    rows = store.liquidity_series_multi(
-        native_symbols, hours=hours, bucket_minutes=bucket_minutes
-    )
+    rows = store.liquidity_series_multi(native_symbols, hours=hours, bucket_minutes=bucket_minutes)
+    if markets := untracked_markets(requested_asset):
+        rows += [row for row in store.market_history(markets, hours=hours, bucket_minutes=bucket_minutes)
+                 if row["oi_notional"] is not None]
     out: dict[str, list] = {}
     for r in rows:
         venue = registry.venue_identity(r["exchange"], r["symbol"])
@@ -219,8 +221,9 @@ def liquidity_history_multi():
 @bp.get("/volume-oi-ratio")
 def volume_oi_ratio():
     """Tracked perpetual-market turnover: reported 24h volume / OI notional."""
-    hours = int_arg("hours", 48, 1, 24 * 30)
-    bucket_minutes = int_arg("bucket", 15 if hours <= 48 else 60 if hours <= 168 else 240, 1, 1440)
+    hours = int_arg("hours", 48, 1, 24 * 3660)
+    default = 15 if hours <= 48 else 60 if hours <= 168 else 240 if hours <= 2160 else 1440
+    bucket_minutes = int_arg("bucket", default, 1, 1440)
     rows = _store().volume_oi_ratio(hours=hours, bucket_minutes=bucket_minutes)
     grouped: dict[str, list] = {}
     for row in rows:

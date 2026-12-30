@@ -134,7 +134,7 @@ def basis():
 
 @bp.get("/funding")
 def funding():
-    # data comes client-side from /api/funding; the page is just the shell,
+    # data comes client-side from /api/funding-markets; the page is just the shell,
     # plus this visitor's referral links for the venue headers
     return render_template("funding.html", referrals=referral_links())
 

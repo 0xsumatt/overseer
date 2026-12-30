@@ -2,37 +2,22 @@
 what the minutes would, on the TimescaleDB that keeps them."""
 from __future__ import annotations
 
-import os
-import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from psycopg.conninfo import make_conninfo
 
 from core.enums import Exchange, MarketType, Timeframe
 from core.models import OHLCV
-from storage.queries import ReadStorage
 
-MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 # The hour now running, with at least two of its minutes past.
 THIS_HOUR = (datetime.now(timezone.utc) - timedelta(minutes=2)).replace(minute=0, second=0, microsecond=0)
 
 
 @pytest.fixture
-async def candles(database, storage):
-    if not await database.fetchval("SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'"):
-        pytest.skip("needs TimescaleDB")
-    path = f"{await database.fetchval('SELECT current_schema')}, public"
-    await database.execute(f"SET search_path TO {path}")
-    [table] = re.findall(r"^CREATE TABLE IF NOT EXISTS ohlcv .*?^\);", (MIGRATIONS / "001_data.sql").read_text(), re.S | re.M)
-    await database.execute(f"{table} SELECT create_hypertable('ohlcv', 'ts');")
-    for statement in (MIGRATIONS / "030_hourly_candles.sql").read_text().split(";"):
-        if statement.strip():
-            await database.execute(statement)
-    store = ReadStorage(make_conninfo(os.environ["TEST_DATABASE_URL"], options=f"-csearch_path={path.replace(' ', '')}"), max_size=1)
+async def candles(database, storage, ready_made):
+    await ready_made.add("ohlcv", "001_data.sql", "030_hourly_candles.sql")
 
     async def write(*minutes: tuple[datetime, float]) -> None:
         """One-minute candles from (when, price), each a point wide either side."""
@@ -46,13 +31,12 @@ async def candles(database, storage):
 
     def read(hours: int = 1) -> dict[int, tuple]:
         """Hours ago -> (open, high, low, close, volume) of the bar that starts then."""
-        rows = store.candles("bulk", "perp", "BTC-USD", "1m", since=THIS_HOUR - timedelta(days=60), limit=5000,
-                             bucket_seconds=hours * 3600)
+        rows = ready_made.store.candles("bulk", "perp", "BTC-USD", "1m", since=THIS_HOUR - timedelta(days=60),
+                                        limit=5000, bucket_seconds=hours * 3600)
         return {int((THIS_HOUR - row["ts"]).total_seconds() // 3600):
                 tuple(float(row[name]) for name in ("open", "high", "low", "close", "volume")) for row in rows}
 
-    yield SimpleNamespace(write=write, refresh=refresh, read=read)
-    store._pool.close()
+    return SimpleNamespace(write=write, refresh=refresh, read=read)
 
 
 async def test_ready_made_hours_have_the_newest_minute_and_follow_every_correction(candles) -> None:

@@ -84,8 +84,6 @@ const CURSOR_HTML = '<span class="cursor" aria-hidden="true"></span>';
 
 const hoursSelect = document.getElementById('hours');
 const windowLabel = () => hoursSelect.selectedOptions[0].textContent;
-// Reading 30 days of every market's open interest takes longer than a page waits.
-const VOLUME_OI_MAX_HOURS = 7 * 24;
 
 // The window chosen, or the longest a chart has where that is shorter, which its
 // note then says. "All" starts with our first candles for every market alike, so
@@ -892,7 +890,7 @@ async function loadVolumeOiRatio({ refresh = null } = {}) {
   const requestId = ++volumeOiRequest;
   const status = document.getElementById('volume-oi-status');
   status.innerHTML = `Loading${CURSOR_HTML}`;
-  const { hours, label, note } = chartWindow(VOLUME_OI_MAX_HOURS);
+  const { hours } = chartWindow();
   try {
     const payload = await Overseer.requestJSON(
       `/api/volume-oi-ratio?${new URLSearchParams({ hours })}`,
@@ -900,7 +898,8 @@ async function loadVolumeOiRatio({ refresh = null } = {}) {
     );
     if (requestId !== volumeOiRequest) return;
     renderVolumeOiRatio(payload);
-    status.textContent = `${note ? `${label}${note} · ` : ''}${payload.bucket_minutes}m buckets`;
+    const step = payload.bucket_minutes;
+    status.textContent = `${step < 60 ? `${step}m` : `${step / 60}h`} buckets`;
     payload.series.length
       ? dashboardState.ready('volume-oi')
       : dashboardState.empty(

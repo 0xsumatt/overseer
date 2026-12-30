@@ -8,10 +8,11 @@
   }
   .funding-search { @apply col-start-1 row-start-1 sm:w-64 lg:w-72; }
   .funding-menus {
-    @apply col-span-2 row-start-2 grid grid-cols-[minmax(0,1fr)_8.5rem] gap-3 sm:flex;
+    @apply col-span-2 row-start-2 grid grid-cols-2 gap-3 sm:flex;
   }
-  .funding-menus > :first-child { @apply sm:w-64; }
-  .funding-menus > :last-child { @apply sm:w-40; }
+  .funding-menus > * { @apply sm:w-36; }
+  .funding-menus > :first-child { @apply col-span-2 sm:w-56; }
+  .coin-dividend { @apply block whitespace-nowrap font-mono text-label font-normal text-warn; }
   .watchlist-toggle { @apply col-start-2 row-start-1 self-end sm:ml-auto; }
   .watchlist-toggle[aria-pressed="true"] { @apply border-line-strong bg-panel2; }
   .watchlist-toggle .star-filled,
@@ -100,9 +101,11 @@
      with the highest and lowest venue named beside it. Below lg the strip
      takes its own line and each figure carries its label. */
   .funding-summary { @apply divide-y divide-line-soft; }
+  /* Hundreds of rows: those off the screen are laid out when scrolled to. */
+  .funding-summary-row { content-visibility: auto; contain-intrinsic-size: auto 7.75rem; }
   .funding-summary-head,
   .funding-summary-main {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas: "coin spread" "strip strip" "short long";
     @apply grid items-center gap-x-3 gap-y-1.5 px-3;
   }
@@ -141,10 +144,11 @@
   .rate-strip-scale > span:first-child { @apply translate-x-0; }
   .rate-strip-scale > span:last-child { @apply -translate-x-full; }
 
-  /* The label sits above the venue and rate below lg (and is screen-reader
-     only from lg), so a narrow cell still names the venue. */
-  .funding-summary-pair { @apply flex min-w-0 flex-col overflow-hidden rounded; }
+  /* Below lg the label and rate share a line above the venue's name, which then
+     fits half a phone. From lg the label is for screen readers only. */
+  .funding-summary-pair { @apply relative flex min-w-0 flex-col overflow-hidden rounded; }
   .funding-summary-pair > .funding-summary-label { @apply px-2 pt-1; }
+  .funding-summary-pair .rate-value { @apply max-lg:absolute max-lg:right-2 max-lg:top-0.5; }
   /* Its own class: a utility in this selector (.text-faint) made Tailwind copy
      the padding onto every rule that applies text-faint. */
   .funding-summary-empty { @apply px-2 py-1 text-faint; }
@@ -177,6 +181,7 @@
       grid-template-areas: "coin strip short long spread";
       @apply gap-x-4;
     }
+    .funding-summary-row { contain-intrinsic-size: auto 2.875rem; }
     .funding-summary-head {
       box-shadow: inset 0 -1px 0 theme('colors.line');
       @apply sticky top-0 z-10 grid bg-panel py-2 font-mono text-label font-normal uppercase tracking-label text-faint;
