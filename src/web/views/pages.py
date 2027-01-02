@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
@@ -80,6 +81,12 @@ def _age(value: timedelta) -> str:
     return f"{seconds // 86_400}d"
 
 
+def _page_here(address: str | None) -> str | None:
+    """Where a sign-in link leads on to, if that is a page of ours: anyone can write one,
+    and browsers read several odd spellings of "//" as the start of another site's address."""
+    return address if address and re.fullmatch(r"/(?!/)[\w/?=&%.+-]*", address) else None
+
+
 @bp.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -88,7 +95,7 @@ def login():
         )
         if user is not None:
             login_user(user)
-            return redirect(request.args.get("next") or url_for("assets.index"))
+            return redirect(_page_here(request.args.get("next")) or url_for("assets.index"))
         flash("Invalid email or password.")
     return render_template("login.html")
 
@@ -115,11 +122,12 @@ def _collected_series() -> list[tuple[str, str, str, str]]:
 def _chart_series_with_assets() -> list[dict]:
     """Every collected series with its canonical asset, so venue-native symbols
     ("BTC/USDT", "BTC", "BTC-USD") group under one entry and the go-to
-    prompt's asset argument finds them."""
+    prompt's asset argument finds them, and with the venue it is shown as: a
+    HIP-3 deployer's own, though its bars are stored as Hyperliquid's."""
     registry = current_app.extensions["symbols"]
     return [
         {"exchange": exchange, "market_type": market_type, "symbol": symbol, "interval": interval,
-         "asset": registry.asset_for(symbol) or symbol}
+         "asset": registry.asset_for(symbol) or symbol, "venue": registry.venue_identity(exchange, symbol).key}
         for exchange, market_type, symbol, interval in _collected_series()
     ]
 
@@ -131,7 +139,10 @@ def dashboard():
 
 @bp.get("/basis")
 def basis():
-    return render_template("basis.html", series=_chart_series_with_assets())
+    # Only an asset with both a spot and a perp market has a basis.
+    series = _chart_series_with_assets()
+    spot, perp = ({one["asset"] for one in series if one["market_type"] == market} for market in ("spot", "perp"))
+    return render_template("basis.html", series=[one for one in series if one["asset"] in spot & perp])
 
 
 @bp.get("/funding")

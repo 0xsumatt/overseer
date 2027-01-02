@@ -11,6 +11,7 @@
 <section class="mb-6" aria-labelledby="assets-title">
   <h2 id="assets-title" class="section-label">{{ assets | length }} assets on {{ exchanges }} exchanges
     <span class="section-count">Usual cost to open and close on the cheapest and the dearest, fees included, past 24h</span></h2>
+  <p class="meta-line mb-2 sm:hidden"><span>Swipe for {{ sizes[1:] | map('usd_size') | join(', ') }}, funding and volume</span></p>
   <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="assets-title" tabindex="0">
     <table class="data-table">
       <thead><tr>
@@ -30,7 +31,7 @@
           <td colspan="{{ sizes | length + 4 }}"></td>
         </tr>
         {% for asset in members %}
-        <tr>
+        <tr class="cursor-pointer">
           <th scope="row" class="sticky-col whitespace-nowrap font-mono">
             <a href="{{ url_for('assets.asset', slug=asset.id | lower) }}" class="block">
               <span class="asset-link font-medium text-body">{{ asset.id }}</span>
@@ -75,5 +76,9 @@
 <script src="{{ url_for('static', filename='js/venues.js') }}"></script>
 <script>
   document.querySelectorAll('[data-venue]').forEach(dot => { dot.style.color = colorFor(dot.dataset.venue); });
+  // Anywhere on a row opens its asset, unless it is to copy a figure. The name is a link.
+  document.querySelector('.data-table').addEventListener('click', ({ target }) => {
+    if (!target.closest('a') && getSelection().isCollapsed) target.closest('tr').querySelector('a')?.click();
+  });
 </script>
 {% endblock %}

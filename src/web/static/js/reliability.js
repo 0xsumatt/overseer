@@ -88,6 +88,10 @@
       // "No trades for AAPL in 6h. Choose another asset or a longer window."
       empty(text, key = 'page') {
         successes.set(key, new Date());
+        this.ask(text, key);
+      },
+      // What the reader must change before there is anything to load.
+      ask(text, key = 'page') {
         failures.delete(key);
         empties.set(key, text);
         renderState();

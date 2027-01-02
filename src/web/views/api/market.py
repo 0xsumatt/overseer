@@ -99,17 +99,14 @@ def orderbook_spreads():
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     rows = _store().orderbook_spreads(market, [*registry.listings(asset).values()], since, bucket_minutes)
 
-    grouped: dict[tuple[str, str], list[dict]] = {}
+    # By the venue each is shown as, as on Trade flow: both HIP-3 deployers list NVDA.
+    grouped: dict[str, list[dict]] = {}
     for row in rows:
-        key = (row["exchange"], row["symbol"])
-        grouped.setdefault(key, []).append({
+        grouped.setdefault(registry.venue_identity(row["exchange"], row["symbol"]).key, []).append({
             "time": int(row["ts"].timestamp()),
             "spread_bps": round(float(row["spread_bps"]), 4),
         })
-    return jsonify(series=[
-        {"exchange": exchange, "symbol": symbol, "points": points}
-        for (exchange, symbol), points in grouped.items()
-    ])
+    return jsonify(series=[{"venue": venue, "points": points} for venue, points in grouped.items()])
 
 
 @bp.get("/basis")

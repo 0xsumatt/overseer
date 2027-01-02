@@ -62,10 +62,7 @@ if (commandArgs) {
     dashboardFilters.set('view', dashboardView);
     dashboardFilters.setList('assets', assets.slice(0, MAX_CHARTS));
   }
-  // HIP-3 listings are charted under their Hyperliquid series.
-  commandArgs.venues.filter(venue => venue.includes(':'))
-    .forEach(venue => commandArgs.skip(`Charts show ${labelFor(venue)} markets under Hyperliquid.`));
-  const venues = VENUE_ORDER.filter(venue => !venue.includes(':') && commandArgs.venues.includes(venue));
+  const venues = VENUE_ORDER.filter(venue => commandArgs.venues.includes(venue));
   if (venues.length) dashboardFilters.setList('exchanges', venues);
 }
 let stagedAssets = new Set();
@@ -124,32 +121,24 @@ function selectedExchanges() {
 const CANDLE_OVERLAP = 5;
 const CANDLE_RELOAD_MS = 15 * 60_000;
 
-// Each fetch answers with the venues it covers: [{ exchange, points }, …].
+// Each fetch answers with the venues it covers: [{ venue, points }, …].
 // web/ready.py keeps what a first visitor asks for ready, by its exact address: a
 // change to these arguments or their order, to loadBasis's or to the asset and window
 // the page opens with belongs there too.
-async function fetchCandles(series, hours, refresh, held) {
-  const { exchange } = series;
-  const qs = new URLSearchParams({
-    exchange,
-    market_type: series.market_type,
-    symbol: series.symbol,
-    interval: series.interval,
-    hours,
-    limit: 5000,
-  });
+async function fetchCandles({ venue, exchange, market_type, symbol, interval }, hours, refresh, held) {
+  const qs = new URLSearchParams({ exchange, market_type, symbol, interval, hours, limit: 5000 });
   if (held?.length) qs.set('since', (held.at(-CANDLE_OVERLAP) ?? held[0]).time);
   const rows = await Overseer.requestJSON(`/api/candles?${qs}`, { refresh });
-  if (!held?.length) return [{ exchange, points: rows }];
+  if (!held?.length) return [{ venue, points: rows }];
   const windowStart = Date.now() / 1000 - hours * 3600;
   const firstNew = rows[0]?.time ?? Infinity;
   const kept = held.filter(row => row.time >= windowStart && row.time < firstNew);
-  return [{ exchange, points: [...kept, ...rows] }];
+  return [{ venue, points: [...kept, ...rows] }];
 }
 
-async function fetchVolatility({ exchange, market_type, symbol }, hours, refresh, windowHours) {
+async function fetchVolatility({ venue, exchange, market_type, symbol }, hours, refresh, windowHours) {
   const qs = new URLSearchParams({ exchange, market_type, symbol, hours, window_hours: windowHours });
-  return [{ exchange, ...await Overseer.requestJSON(`/api/realised-volatility?${qs}`, { refresh }) }];
+  return [{ venue, ...await Overseer.requestJSON(`/api/realised-volatility?${qs}`, { refresh }) }];
 }
 
 async function fetchSpreads(asset, hours, refresh) {
@@ -259,11 +248,11 @@ class MarketChartCard {
       for (const series of SERIES) {
         if (series.market_type !== market || series.asset !== this.asset) continue;
         if (metric === 'volatility' && series.interval !== '1m') continue;
-        if (!byVenue[series.exchange] || series.interval === '1m') byVenue[series.exchange] = series;
+        if (!byVenue[series.venue] || series.interval === '1m') byVenue[series.venue] = series;
       }
       requests = Object.values(byVenue).map(series => metric === 'volatility'
         ? fetchVolatility(series, hours, refresh, windowHours)
-        : fetchCandles(series, hours, refresh, extend ? this.data[series.exchange] : null));
+        : fetchCandles(series, hours, refresh, extend ? this.data[series.venue] : null));
     }
     if (!requests.length) {
       this.metric = metric;
@@ -280,7 +269,7 @@ class MarketChartCard {
     this.metric = metric;
     this.window = shownWindow;
     this.volatilityWindow = windowHours;
-    this.data = Object.fromEntries(loaded.map(series => [series.exchange, series.points]));
+    this.data = Object.fromEntries(loaded.map(({ venue, points }) => [venue, points]));
     this.render();
 
     const { resource, none, empty } = METRICS[metric];
@@ -394,25 +383,28 @@ class MarketChartCard {
     return { from: range.from, to: atEnd ? this.shown.to : range.to };
   }
 
-  // The overview's four tiles, read from the venue with the most rows. With no
-  // data they are the same tiles, dashed, so the strip keeps its shape.
+  // The overview's four tiles, all read from one venue: the first listed with as good
+  // as all the values any has. The one with the most changes as bars arrive, and the
+  // figures would jump with it. With no data they are the same tiles, dashed, so the
+  // strip keeps its shape.
   renderStats(visible, why) {
-    const [reference] = [...visible].sort((a, b) => this.data[b].length - this.data[a].length);
+    const values = Object.fromEntries(visible.map(venue => [venue, this.data[venue].filter(hasValue).length]));
+    const most = Math.max(0, ...Object.values(values));
+    const reference = visible.find(venue => values[venue] && values[venue] >= most * 0.95);
     const rows = this.data[reference] ?? [];
     const venue = reference && Fmt.escape(labelFor(reference));
     const label = Fmt.escape(this.window.label);
-    const span = `${label} window`;
     const { value, format, ends } = METRICS[this.metric];
     let tiles;   // [label, value, meta, tone]
     if (ends) {
-      const values = rows.filter(hasValue).map(value);
-      const average = values.reduce((sum, each) => sum + each, 0) / values.length;
+      const plotted = rows.filter(hasValue).map(value);
+      const average = plotted.reduce((sum, each) => sum + each, 0) / plotted.length;
       const text = format.formatter;
       tiles = [
-        ['Last', text(values.at(-1)), venue],
+        ['Last', text(plotted.at(-1)), venue],
         [`Average <span class="unit">${label}</span>`, text(average), venue],
-        [ends[0], text(Math.max(...values)), span],
-        [ends[1], text(Math.min(...values)), span],
+        [ends[0], text(Math.max(...plotted)), `${venue}, ${label}`],
+        [ends[1], text(Math.min(...plotted)), `${venue}, ${label}`],
       ];
     } else {
       const last = rows.at(-1) ?? {};
@@ -427,8 +419,8 @@ class MarketChartCard {
         ['Last', price(last.close), venue],
         [from ? 'Change' : `<span class="unit">${label}</span> change`, Fmt.signedPercent(delta), from ?? 'since window open',
           delta > 0 ? 'text-gain' : delta < 0 ? 'text-loss' : 'text-body'],
-        ['High', price(high), from ?? span],
-        ['Low', price(low), from ?? span],
+        ['High', price(high), `${venue}, ${from ?? label}`],
+        ['Low', price(low), `${venue}, ${from ?? label}`],
       ];
     }
     if (!reference) tiles = tiles.map(([label], index) => [label, Fmt.DASH, index ? '' : why, 'text-dim']);

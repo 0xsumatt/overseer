@@ -883,8 +883,8 @@ function populateCoinSelector(data) {
     return `<option value="${escapeHtml(asset)}">${escapeHtml(text)}</option>`;
   }).join('');
   const names = assets.map(([asset]) => asset);
-  if (names.includes(prev)) sel.value = prev;
-  else if (names.includes(saved)) sel.value = saved;
+  const wanted = [prev, saved, 'BTC'].find(asset => names.includes(asset));
+  if (wanted) sel.value = wanted;
   fundingFilters.set('asset', sel.value || null);
 }
 

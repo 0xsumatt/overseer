@@ -258,6 +258,17 @@
       `${data.venues.filter(row => row.status === 'ok').length}/${data.venues.length} ranked`, 'fresh', 'Captured ');
     pageState.ready();
   }
+  // Nothing is coming to fill the rows a first load opens with.
+  function dropSkeleton() {
+    if (tbody.querySelector('.skeleton')) tbody.replaceChildren();
+  }
+  // A mistake is the reader's to fix, not a failed load: say what to enter,
+  // leaving the last results in place.
+  function ask(message) {
+    setStatus('invalid', 'Check settings', message, 'warning');
+    pageState.ask(message);
+    dropSkeleton();
+  }
   async function calculate() {
     syncControls();
     for (const input of Object.values(inputs)) input.removeAttribute('aria-invalid');
@@ -265,12 +276,10 @@
     try {
       body = requestBody();
     } catch (error) {
-      // A typing mistake is the reader's to fix, not a failed load: flag the
-      // field and say what to enter, leaving the last results in place.
       error.input.setAttribute('aria-invalid', 'true');
       // Any calculation still running no longer matches the settings shown.
       generation++;
-      setStatus('invalid', 'Check settings', error.message, 'warning');
+      ask(error.message);
       return;
     }
     for (const [name, input] of Object.entries(inputs)) filters.set(name, input.value);
@@ -289,14 +298,16 @@
         body: JSON.stringify(body), signal: controller.signal, cache: 'no-store', credentials: 'same-origin',
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : `Calculation failed (${response.status}).`);
-      if (current === generation && !queued) render(data, body);
+      if (current !== generation || queued) return;
+      if (response.status === 400) ask(data.error);       // a number out of range
+      else if (response.ok) render(data, body);
+      else throw new Error(typeof data.error === 'string' ? data.error : `Calculation failed (${response.status}).`);
     } catch (error) {
       if (current === generation && !queued) {
         setStatus('error', 'Calculation failed', error instanceof SyntaxError
           ? 'The calculator returned an unreadable response.' : (error.message || 'Calculation failed.'), 'error');
         pageState.error('Margin comparison', () => calculate());
-        if (tbody.querySelector('.skeleton')) tbody.replaceChildren();   // nothing is coming to fill them
+        dropSkeleton();
       }
     } finally {
       controller = null;

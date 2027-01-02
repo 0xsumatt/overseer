@@ -84,7 +84,7 @@
 
       if (!data.length) {
         basisState.empty(`No overlapping prices for ${ss} spot and ${ps} perp in ${windowLabel}. ` +
-          'Choose the same asset on both sides or a longer window.');
+          'Choose another exchange or a longer window.');
       } else {
         basisState.ready();
       }
@@ -93,22 +93,42 @@
       if (request === basisRequest) basisState.error('Basis data', load);
     }
   }
-  // Go-to prompt (`basis eth`): save each leg's market for the asset as if
-  // picked, keeping the leg's current exchange when it lists the asset.
+  // A leg's market for an asset, on the exchange the leg is on where that lists it.
+  function marketFor(id, asset) {
+    const control = document.getElementById(id);
+    const exchange = (basisFilters.get(id) || control.value).split('|')[0];
+    const options = [...control.options].filter(option => option.dataset.asset.toUpperCase() === asset.toUpperCase());
+    return options.find(option => option.value.split('|')[0] === exchange) || options[0];
+  }
+  // Two assets have no basis: where the legs differ, brings the other to this one's.
+  // The lists hold only assets that have both.
+  function follow(id) {
+    const other = document.getElementById(id === 'spot' ? 'perp' : 'spot');
+    const { asset } = document.getElementById(id).selectedOptions[0].dataset;
+    if (other.selectedOptions[0].dataset.asset === asset) return;
+    other.value = marketFor(other.id, asset).value;
+    basisFilters.set(other.id, other.value);
+  }
+  // Go-to prompt (`basis eth`): save each leg's market for the asset as if picked.
   const commandArgs = Overseer.commandArgs();
   if (commandArgs) {
     const [wanted, ...extra] = commandArgs.assets;
-    for (const id of wanted ? ['spot', 'perp'] : []) {
-      const control = document.getElementById(id);
-      const exchange = (basisFilters.get(id) || control.value).split('|')[0];
-      const options = [...control.options].filter(option => option.dataset.asset.toUpperCase() === wanted);
-      const option = options.find(o => o.value.split('|')[0] === exchange) || options[0];
-      if (option) basisFilters.set(id, option.value);
-      else commandArgs.skip(`${wanted} has no ${id} market on Basis.`);
+    const markets = wanted ? ['spot', 'perp'].map(id => [id, marketFor(id, wanted)]) : [];
+    if (markets.every(([, market]) => market)) {
+      for (const [id, market] of markets) basisFilters.set(id, market.value);
+    } else {
+      commandArgs.skip(`${wanted} has no spot market to compare its perps with.`);
     }
     for (const other of extra) commandArgs.skip(`Basis shows one asset; ${other} was not applied.`);
     for (const venue of commandArgs.venues) commandArgs.skip(`Basis has no venue filter; ${VENUE_LABELS[venue]} was not applied.`);
   }
-  for (const id of ['spot', 'perp', 'hours']) basisFilters.bindSelect(document.getElementById(id), load);
+  for (const id of ['spot', 'perp']) {
+    basisFilters.bindSelect(document.getElementById(id), () => {
+      follow(id);
+      load();
+    });
+  }
+  basisFilters.bindSelect(document.getElementById('hours'), load);
+  follow('spot');     // a choice saved while the legs could still differ
   Overseer.poll(load, 60);
 })();

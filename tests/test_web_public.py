@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import struct
@@ -164,11 +165,36 @@ def test_non_numeric_hours_is_a_bad_request(client, path) -> None:
     assert "hours" in response.get_json()["error"]
 
 
-def test_basis_opens_on_the_same_asset_for_both_legs(client) -> None:
+def test_basis_opens_on_binances_btc_and_only_offers_assets_with_both_legs(client) -> None:
     html = client.get("/basis").get_data(as_text=True)
-    opening = {leg: re.findall(r'data-asset="([^"]+)" selected', html.split(f'<select id="{leg}"')[1].split("</select>")[0])
-               for leg in ("spot", "perp")}
-    assert opening == {"spot": ["BTC"], "perp": ["BTC"]}
+    spot, perp = (re.findall(r'<option value="([^"]+)" data-asset="([^"]+)"( selected)?',
+                             html.split(f'<select id="{leg}"')[1].split("</select>")[0]) for leg in ("spot", "perp"))
+    for markets in (spot, perp):
+        assert [market for market, _, opening in markets if opening] == ["binance|BTC/USDT"]
+    assert {asset for _, asset, _ in spot} == {asset for _, asset, _ in perp}
+
+
+def test_charts_keep_hip3_exchanges_apart_from_hyperliquid(app, client, monkeypatch) -> None:
+    html = client.get("/charts").get_data(as_text=True)
+    series = json.loads(re.search(r'id="dashboard-config"[^>]*>(.*?)</script>', html, re.S)[1])["series"]
+    venues = {one["symbol"]: one["venue"] for one in series if one["exchange"] == "hyperliquid"}
+    assert venues["BTC"] == "hyperliquid" and venues["xyz:NVDA"] == "hyperliquid:xyz"
+    monkeypatch.setattr(app.extensions["read_storage"], "orderbook_spreads", lambda *_: [
+        {"exchange": "hyperliquid", "symbol": symbol, "ts": datetime.now(timezone.utc), "spread_bps": bps}
+        for symbol, bps in (("xyz:NVDA", 0.75), ("io:NVDA", 1.5))])
+    spreads = client.get("/api/orderbook-spreads?asset=NVDA").get_json()["series"]
+    assert {one["venue"]: one["points"][0]["spread_bps"] for one in spreads} == {
+        "hyperliquid:xyz": 0.75, "hyperliquid:io": 1.5}
+
+
+@pytest.mark.parametrize(("link", "leads_to"), [
+    ("/visits?days=30", "/visits?days=30"), ("https://example.com/", "/"), ("//example.com/", "/"),
+    ("/\\example.com/", "/"), ("/\t/example.com/", "/"), ("///example.com/", "/"),
+])
+def test_signing_in_only_leads_on_to_our_own_pages(client, link, leads_to) -> None:
+    response = client.post("/login", query_string={"next": link},
+                           data={"email": "mock@overseer.local", "password": "mock"})
+    assert response.headers["Location"] == leads_to
 
 
 def test_the_trading_bot_finds_what_it_reads(client) -> None:

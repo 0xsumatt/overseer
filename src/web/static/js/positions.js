@@ -1129,7 +1129,7 @@
     $('positions-refresh').disabled = resolving || Boolean(activeRead);
     try {
       if (!venues.length) throw new Error('Choose at least one compatible exchange. A Solana public key uses BULK; a known numeric index uses Lighter.');
-      const label = validLabel(rawLabel);
+      const label = validLabel(rawLabel || shortIdentity({address: rawAddress}));
       if (editId) {
         if (venues.length !== 1) throw new Error('Editing changes one existing account. Choose exactly one exchange.');
         const current = accounts.find(account => account.id === editId);
