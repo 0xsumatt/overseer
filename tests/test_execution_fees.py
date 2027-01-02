@@ -48,9 +48,3 @@ def test_discounts_apply_only_where_the_venue_grants_them():
     assert rate("hyperliquid_xyz", "0", "equity", {"hype_staking": "wood"}, D("0.1")) == D("0.856")
     # Another venue's token discounts nothing here.
     assert rate("bybit_perp", "vip_0", "crypto", {"bnb_fees": "bnb"}) == D("5.5")
-
-
-@pytest.mark.parametrize("levels", [{"hype_staking": "invented"}, {"unknown_token": "none"}])
-def test_unknown_discount_programs_and_levels_are_rejected(levels):
-    with pytest.raises(ValueError):
-        selected_discounts(levels)

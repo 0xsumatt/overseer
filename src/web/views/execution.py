@@ -75,14 +75,8 @@ def _request_parameters(registry):
     hold = body.get("hold_hours", 0)
     if type(hold) is not int or hold not in HOLD_HOURS:
         raise ValueError(f"Hold must be one of {', '.join(map(str, HOLD_HOURS))} hours.")
-    requested_fees = body.get("fees", {})
-    if not isinstance(requested_fees, dict):
-        raise ValueError("Fee selections must use supported venue IDs.")
-    requested_discounts = body.get("discounts", {})
-    if not isinstance(requested_discounts, dict):
-        raise ValueError("Discount selections must use supported program IDs.")
-    selected = execution_fees.selected_tiers(requested_fees)
-    discounts = execution_fees.selected_discounts(requested_discounts)
+    selected = execution_fees.selected_tiers(body.get("fees", {}))
+    discounts = execution_fees.selected_discounts(body.get("discounts", {}))
     return asset, trade, hold, execution_fees.execution_listings(registry, asset), selected, discounts
 
 
@@ -114,28 +108,6 @@ def holding_funding_for(listings, hold: int, long: bool, now: datetime) -> dict[
         hold, long, now,
         {venue: Decimal(execution_fees.funding_spread(venue)) for venue in listings},
     )
-
-
-_ONE_WAY_FIELDS = (
-    "average_price", "average_price_usd", "effective_price_usd", "top_of_book_price",
-    "top_of_book_price_usd", "fee_per_coin", "fee_per_coin_usd", "fee_usd", "price_impact_bps",
-    "all_in_cost_bps", "funding_bps", "funding_usd", "held_price_usd", "total_cost_bps",
-)
-_ROUND_TRIP_FIELDS = (
-    "short_side", "buy", "sell", "spread_slippage", "spread_slippage_usd", "spread_slippage_bps",
-    "fees_usd", "trading_cost_usd", "trading_cost_bps", "funding_bps", "funding_usd",
-    "total_cost_usd", "total_cost_bps",
-)
-
-
-def _unavailable_cells(quantities, round_trip: bool):
-    fields = _ROUND_TRIP_FIELDS if round_trip else _ONE_WAY_FIELDS
-    return [
-        {"notional_usd": str(notional), "quantity": quantity, "status": "unavailable",
-         "complete": False, "filled_quantity": "0", "fill_percent": "0",
-         **dict.fromkeys(fields), "best": False}
-        for notional, quantity in zip(NOTIONALS, quantities)
-    ]
 
 
 @bp.post("")
@@ -176,9 +148,10 @@ def quote():
         row = result["venues"].get(venue)
         if row is None:
             row = {
-                "status": "unavailable", "captured_at": None, "fetched_at": None,
-                "timestamp_basis": None,
-                "estimates": _unavailable_cells(result["quantities"], trade in ROUND_TRIPS),
+                "status": "unavailable", "captured_at": None, "fetched_at": None, "timestamp_basis": None,
+                "estimates": [{"notional_usd": str(notional), "quantity": quantity, "status": "unavailable",
+                               "complete": False, "best": False}
+                              for notional, quantity in zip(NOTIONALS, result["quantities"])],
             }
         identity = registry.venue_identity(REGISTRY[venue].exchange, symbol)
         row.update(
@@ -191,14 +164,12 @@ def quote():
             },
             depth={"bid_levels": len(book.bids) if book else 0, "ask_levels": len(book.asks) if book else 0},
             fee={"tier": tier["id"], "tier_label": tier["label"], "taker_bps": rates[venue],
-                 "discount": execution_fees.applied_discount(venue, tier, discounts),
-                 "source_url": schedule["source_url"], "checked_at": schedule["checked_at"]},
+                 "discount": execution_fees.applied_discount(venue, tier, discounts)},
             funding=funding.get(venue) if funding is not None else None,
         )
         rows.append(row)
     return jsonify(
-        asset=asset, asset_label=registry.metadata(asset).label, side=trade, hold_hours=hold,
-        completed_at=now.isoformat(),
-        reference_price_usd=result["reference_price_usd"], notionals=result["notionals"],
-        quantities=result["quantities"], fx=snapshot["fx"], venues=rows,
+        asset=asset, side=trade, hold_hours=hold, completed_at=now.isoformat(),
+        reference_price_usd=result["reference_price_usd"], quantities=result["quantities"],
+        fx=snapshot["fx"], venues=rows,
     )

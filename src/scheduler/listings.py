@@ -23,16 +23,14 @@ from typing import Any
 
 from core.models import Listing
 from core.symbols import VENUE_NAMES, SymbolRegistry
-from data_collection.base import Capability
 from scheduler.jobs import JobOutcome, _alert_venue_errors, _record_and_alert, _sweep_outcome
-from scheduler.notify import Channel, DiscordNotifier
+from scheduler.notify import Channel, DiscordNotifier, pack
 from storage.writers import Storage
 
 log = logging.getLogger("scheduler")
 
 SPREADING_EXCHANGES = 3   # untracked assets listed on at least this many exchanges
 SPREADING_DAYS = 7        # with a listing first seen within this many days
-_POST_LIMIT = 1900        # Discord takes 2,000 characters a post
 
 
 @dataclass(frozen=True)
@@ -164,13 +162,7 @@ def posts(found: Findings, labels: Mapping[str, str]) -> list[str]:
                      f"now on {SPREADING_EXCHANGES}+ exchanges")
         lines += [f"• {base}: {len(listed)} ({', '.join(listed)}), new on {', '.join(fresh)}"
                   for base, listed, fresh in found.spreading]
-    out: list[str] = []
-    for line in lines:
-        if out and len(out[-1]) + 1 + len(line) <= _POST_LIMIT:
-            out[-1] += "\n" + line
-        else:
-            out.append(line)
-    return out
+    return pack(lines, gap="\n")
 
 
 def _exchange(scraper: Any) -> str:
@@ -188,7 +180,7 @@ async def run_listings(
     state: dict[str, str], registry: SymbolRegistry,
 ) -> None:
     now = datetime.now(timezone.utc)
-    venues = sorted(v for v, s in scrapers.items() if Capability.MARKETS in s.capabilities)
+    venues = sorted(scrapers)
     markets: dict[str, Sequence[Listing]] = {}
     errors: dict[str, str] = {}
     for venue in venues:

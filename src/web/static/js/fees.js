@@ -1,12 +1,22 @@
-/* Fee settings: one table with each venue's tier and token discount, shared by
- * the execution and margin pages (format.js and venues.js load first). Rates
- * follow the asset classes in view; a capture can supply the rate one market
- * actually pays, such as trade[XYZ]'s growth-mode tenth. Choices live in page
- * memory only. */
+/* What the execution and margin pages share (format.js and venues.js load
+ * first): how a venue's market compared, or why it could not, and the fee
+ * settings. */
+const STATUS_LABELS = {
+  ok: 'Captured', stale: 'Quote expired', unavailable: 'Unavailable',
+  invalid_book: 'Book unavailable', invalid_timestamp: 'Unverified quote age',
+  fx_missing: 'USD conversion unavailable', fee_unknown: 'Fee unknown',
+  no_reference: 'No USD reference', insufficient_depth: 'Snapshot too shallow',
+  order_limit: 'Above venue limit', funding_unknown: 'Funding unknown', quoted: 'Quoted, not firm',
+  margin_unavailable: 'Margin rules unavailable', above_margin_limit: 'Above venue position limit',
+};
+const statusLabel = status => STATUS_LABELS[status] || 'Unavailable';
+
+/* One table with each venue's tier and token discount. Rates follow the asset
+ * classes in view; a capture can supply the rate one market actually pays, such
+ * as trade[XYZ]'s growth-mode tenth. Choices live in page memory only. */
 const FeeSettings = (() => {
   'use strict';
-  const supplied = value => value !== null && value !== undefined && value !== '';
-  const known = value => supplied(value) && Number.isFinite(Number(value));
+  const known = Fmt.finite;
   const {node} = Overseer;
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
@@ -35,19 +45,22 @@ const FeeSettings = (() => {
   function create({container, summary, reset, schedules, programs, identities, onChange}) {
     const tiers = Object.create(null);
     const discounts = Object.create(null);
-    for (const [venueId, schedule] of Object.entries(schedules)) tiers[venueId] = schedule.default_tier;
-    for (const [programId, program] of Object.entries(programs)) discounts[programId] = program.default_level;
+    function chooseDefaults() {
+      for (const [venueId, schedule] of Object.entries(schedules)) tiers[venueId] = schedule.default_tier;
+      for (const [programId, program] of Object.entries(programs)) discounts[programId] = program.default_level;
+    }
+    chooseDefaults();
     const captured = new Map();
     const rows = new Map();
     let classes = ['crypto'];
     let visible = null;
 
-    const nameOf = venueId => labelFor(identities[venueId] || venueId);
-    const tierOf = venueId => schedules[venueId]?.tiers?.find(tier => tier.id === tiers[venueId]);
-    const programOf = venueId => programs[schedules[venueId]?.discount?.program] || null;
+    const nameOf = venueId => labelFor(identities[venueId]);
+    const tierOf = venueId => schedules[venueId].tiers.find(tier => tier.id === tiers[venueId]);
+    const programOf = venueId => programs[schedules[venueId].discount?.program] || null;
     // A program can serve only some tiers: LIT staking, Lighter Premium.
     function serves(venueId) {
-      const link = schedules[venueId]?.discount;
+      const link = schedules[venueId].discount;
       return Boolean(programOf(venueId)) && (!link.tiers || link.tiers.includes(tiers[venueId]));
     }
     // The chosen level lowering this venue's rate at its tier, or null.
@@ -148,17 +161,9 @@ const FeeSettings = (() => {
       const schedule = schedules[venueId];
       const name = nameOf(venueId);
       const tr = node('tr');
-      tr.dataset.venue = venueId;
       const venueCell = node('th', null, 'sticky-col fee-cell-venue');
       venueCell.scope = 'row';
-      const heading = node('div', null, 'venue-heading');
-      const dot = node('span', null, 'status-dot');
-      dot.style.color = colorFor(identities[venueId] || venueId);
-      dot.setAttribute('aria-hidden', 'true');
-      const label = node('span', name, 'venue-name');
-      label.title = schedule.label;
-      heading.append(dot, label);
-      venueCell.append(heading);
+      venueCell.append(venueHeading(identities[venueId], schedule.label));
 
       const tierCell = node('td', null, 'fee-cell-tier');
       let tier;
@@ -175,7 +180,7 @@ const FeeSettings = (() => {
         shell.append(tier);
         tierCell.append(shell);
       } else {
-        tier = node('span', schedule.tiers[0]?.label || 'Unknown', 'fee-fixed');
+        tier = node('span', schedule.tiers[0].label);
         tierCell.append(tier);
       }
 
@@ -241,8 +246,7 @@ const FeeSettings = (() => {
     table.append(caption, colgroup, thead, tbody);
     container.replaceChildren(table);
     reset.addEventListener('click', () => {
-      for (const [venueId, schedule] of Object.entries(schedules)) tiers[venueId] = schedule.default_tier;
-      for (const [programId, program] of Object.entries(programs)) discounts[programId] = program.default_level;
+      chooseDefaults();
       for (const [venueId, row] of rows) if (row.tier instanceof HTMLSelectElement) row.tier.value = tiers[venueId];
       changed();
     });

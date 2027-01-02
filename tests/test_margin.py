@@ -374,11 +374,8 @@ def test_capital_cost_counts_once_a_rate_is_set(client):
 def test_least_capital_ranks_capital_needed_and_needs_published_rules(client):
     rows = venues(client.post("/api/margin", json={"position": btc(), "rank": "capital"}).get_json())
     assert best(rows) == ["bybit_perp"]
-    MarginReader.missing = {"bybit_perp"}
-    try:
-        unknown = venues(client.post("/api/margin", json={"position": btc(), "rank": "capital"}).get_json())
-    finally:
-        MarginReader.missing = set()
+    client.application.extensions["execution_reader"].missing = {"bybit_perp"}
+    unknown = venues(client.post("/api/margin", json={"position": btc(), "rank": "capital"}).get_json())
     assert unknown["bybit_perp"]["status"] == "margin_unavailable" and unknown["bybit_perp"]["combined"] is None
     assert best(unknown) == ["bulk"]
 

@@ -54,8 +54,8 @@ What gets scraped lives in `symbols.toml` (venues × assets), read once at
 startup: restart the scheduler and reload the web app after changing it. The
 scheduler refuses to start on a bad file.
 
-`[asset_metadata.*]` gives an asset its class, group and label, and in `ex_dates`
-the dividends our calendar lacks (see Dividends). Display names are
+`[asset_metadata.*]` gives an asset its class and label, and says what our dividend
+calendar lacks: `fund = true`, and in `ex_dates` the dates (see Dividends). Display names are
 `VENUE_NAMES` in `src/core/symbols.py`, and `[hyperliquid_deployers.*]` for HIP-3
 deployers (`hip3:tradexyz`). `[referrals]` maps an exchange id to our sign-up
 link, shown only to visitors known to be outside the UK (deployment step 7).
@@ -174,8 +174,8 @@ of every market's took 15 seconds. Two other charts share the window menu and go
 far, which they mark "at most": bid–ask spreads 30 days and volatility 7.
 
 Until 30 November 2026 some candles of Extended, BULK and QFEX were stored under
-another of their markets. `deploy/repair-candles.py` puts them right, and its first
-lines say how. `ohlcv_replaced` keeps every row it changes.
+another of their markets. They were put right on 30 December; `ohlcv_replaced` keeps
+every row that changed, as it was.
 
 ## Assets
 

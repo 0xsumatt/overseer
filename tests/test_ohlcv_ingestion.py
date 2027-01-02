@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
 
 import pytest
 
@@ -12,27 +11,15 @@ from core.models import OHLCV
 from data_collection.exchanges.binance import BinanceFuturesScraper
 from data_collection.exchanges.extended import ExtendedScraper
 from data_collection.exchanges.risex import RiseScraper
-
-
-class Http:
-    def __init__(self, payload: Any) -> None:
-        self.payload = payload
-        self.calls: list[tuple[dict[str, str], float]] = []
-
-    async def get_json(self, url: str, *, params: dict[str, str], weight: float = 1.0) -> Any:
-        self.calls.append((params, weight))
-        return self.payload
-
-    async def aclose(self) -> None:
-        pass
+from fakes import FakeHTTP
 
 
 async def test_candle_polls_ask_only_for_the_bars_since_the_last_stored_one() -> None:
     now = datetime.now(timezone.utc)
-    extended_http = Http({"status": "OK", "data": []})
-    binance_http = Http([])
-    extended = ExtendedScraper(extended_http)  # type: ignore[arg-type]
-    binance = BinanceFuturesScraper(binance_http)  # type: ignore[arg-type]
+    extended_http = FakeHTTP({"/candles/": {"status": "OK", "data": []}})
+    binance_http = FakeHTTP({"/klines": []})
+    extended = ExtendedScraper(extended_http)
+    binance = BinanceFuturesScraper(binance_http)
 
     for since in (now - timedelta(seconds=90), now - timedelta(days=3)):
         await extended.fetch_ohlcv("BTC-USD", Timeframe.M1, since)
@@ -40,22 +27,20 @@ async def test_candle_polls_ask_only_for_the_bars_since_the_last_stored_one() ->
 
     # 90 s behind: the stored bar, the current one and a spare. Binance charges
     # futures klines by the limit asked for: 1 under 100 bars, 5 for 1,000.
-    assert [params["limit"] for params, _ in extended_http.calls] == ["3", "1000"]
-    assert [(params["limit"], weight) for params, weight in binance_http.calls] == [
-        ("3", 1), ("1000", 5),
-    ]
+    assert [sent["limit"] for _, sent in extended_http.calls] == ["3", "1000"]
+    assert [sent["limit"] for _, sent in binance_http.calls] == ["3", "1000"] and binance_http.weights == [1, 5]
 
 
 async def test_risex_is_never_asked_for_less_than_one_bar() -> None:
     # It answers 400 to a shorter range, as when two polls land in one minute.
-    http = Http({"data": {"markets": [{"market_id": "1", "config": {"name": "BTC/USDC"}}], "data": []}})
-    rise = RiseScraper(http)  # type: ignore[arg-type]
+    http = FakeHTTP({"": {"data": {"markets": [{"market_id": "1", "config": {"name": "BTC/USDC"}}], "data": []}}})
+    rise = RiseScraper(http)
     now = datetime.now(timezone.utc)
 
     for since in (now, now - timedelta(minutes=10)):
         await rise.fetch_ohlcv("BTC/USDC", Timeframe.M1, since)
 
-    short, long = [(int(params["to"]) - int(params["from"])) / 1e9 for params, _ in http.calls if params]
+    short, long = [(int(sent["to"]) - int(sent["from"])) / 1e9 for _, sent in http.calls if sent]
     assert short == 60
     assert long == pytest.approx(600, abs=5)
 

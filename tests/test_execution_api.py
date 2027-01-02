@@ -9,9 +9,8 @@ from aiosonic.exceptions import BaseTimeout
 import pytest
 
 from core import execution_fees
-from core.execution import BookLevel, DepthBook
 from data_collection.http import HttpError
-from data_collection.execution_reader import ExecutionReader
+from fakes import FakeHTTP, flat_book, offline_reader
 
 D = Decimal
 
@@ -31,9 +30,7 @@ class SnapshotReader:
     def capture(self, listings):
         now = datetime.now(timezone.utc)
         def depth(venue, bid, ask, currency="USD"):
-            return DepthBook(venue, listings[venue], currency, now,
-                             (BookLevel(D(bid), D("2000000")),),
-                             (BookLevel(D(ask), D("2000000")),))
+            return flat_book(venue, bid, ask, symbol=listings[venue], currency=currency, at=now)
         books = [depth("binance_perp", "99", self.ask),
                  depth("bybit_perp", "99.002", self.ask + D("0.01"))]
         if self.add_unknown:
@@ -200,26 +197,8 @@ def public_reader(setup):
     readers = []
 
     def install(fetch, *, fx_error=None):
-        class Provider:
-            async def fetch(self, venue, symbol):
-                return await fetch(venue, symbol)
-
-        class ReferenceFX:
-            async def get_json(self, url, **kwargs):
-                if fx_error is not None:
-                    raise fx_error
-                return {"data": {"currency": "USD", "rates": {"USDC": "1", "USDT": "1"}}}
-
-            async def aclose(self):
-                pass
-
-        class OfflineReader(ExecutionReader):
-            async def _ensure_clients(self):
-                if self._provider is None:
-                    self._provider = Provider()
-                    self._clients = {"fx": ReferenceFX()}
-
-        reader = OfflineReader()
+        rates = {"data": {"currency": "USD", "rates": {"USDC": "1", "USDT": "1"}}}
+        reader = offline_reader(fetch, FakeHTTP({"exchange-rates": fx_error or rates}))
         # Keep production budget proportions but avoid multi-second suite waits.
         reader.individual_timeout *= 0.05
         readers.append(reader)
@@ -229,12 +208,6 @@ def public_reader(setup):
     yield client, install
     for reader in readers:
         reader.close()
-
-
-def public_book(venue, symbol, currency="USD"):
-    return DepthBook(venue, symbol, currency, datetime.now(timezone.utc),
-                     (BookLevel(D("99"), D("2000000")),),
-                     (BookLevel(D("100"), D("2000000")),))
 
 
 def test_hanging_provider_preserves_healthy_rows_and_finishes_cancellation(public_reader):
@@ -250,7 +223,7 @@ def test_hanging_provider_preserves_healthy_rows_and_finishes_cancellation(publi
             finally:
                 await asyncio.sleep(0.01)
                 cleaned.append(venue)
-        return public_book(venue, symbol)
+        return flat_book(venue, 99, 100, symbol=symbol)
 
     reader = install(fetch)
     reader.individual_timeout = 0.03
@@ -263,7 +236,7 @@ def test_hanging_provider_preserves_healthy_rows_and_finishes_cancellation(publi
     assert result["binance_perp"]["estimates"][0]["complete"]
     failed = result["bybit_perp"]
     assert failed["status"] == "unavailable"
-    assert all(not cell["best"] and cell["effective_price_usd"] is None for cell in failed["estimates"])
+    assert all(not cell["best"] and cell.get("effective_price_usd") is None for cell in failed["estimates"])
     assert cleaned == ["bybit_perp"]
     assert all(count == 1 for count in calls.values())
     # A completed timeout must not keep its caller's place.
@@ -291,7 +264,7 @@ def test_upstream_failures_are_safe_and_do_not_hide_healthy_rows(public_reader, 
             if cause is not None:
                 raise error from cause(secret)
             raise error
-        return public_book(venue, symbol)
+        return flat_book(venue, 99, 100, symbol=symbol)
 
     install(fetch)
     response = client.post("/api/execution", json={"asset": "BTC", "side": "buy"})
@@ -301,7 +274,7 @@ def test_upstream_failures_are_safe_and_do_not_hide_healthy_rows(public_reader, 
     if status is not None:
         assert str(status) in result["bybit_perp"]["error"]
     assert result["bybit_perp"]["status"] == "unavailable"
-    assert all(not cell["best"] and cell["effective_price_usd"] is None
+    assert all(not cell["best"] and cell.get("effective_price_usd") is None
                for cell in result["bybit_perp"]["estimates"])
     assert "private.invalid" not in response.get_data(as_text=True)
     assert "private upstream payload" not in response.get_data(as_text=True)
@@ -319,7 +292,7 @@ def test_reference_fx_failures_are_safe_without_inventing_rates(public_reader, s
         error.__cause__ = cause("private transport message")
 
     async def fetch(venue, symbol):
-        return public_book(venue, symbol, "USDC")
+        return flat_book(venue, 99, 100, symbol=symbol, currency="USDC")
 
     install(fetch, fx_error=error)
     response = client.post("/api/execution", json={"asset": "BTC", "side": "buy"})

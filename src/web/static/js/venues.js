@@ -1,7 +1,4 @@
-/* Venue identity colours — the single source of truth.
- *
- * Was duplicated across dashboard.html, funding.html and flow.html, which is
- * how the three drifted. Colour follows the ENTITY: a venue must be the same
+/* Venue identity colours. Colour follows the ENTITY: a venue must be the same
  * hue on every page, and a filter that hides some venues must never repaint
  * the ones that remain — so always iterate VENUE_ORDER, never the keys of
  * whatever the API happened to return.
@@ -84,6 +81,18 @@ const labelFor = (venue) => VENUE_LABELS[venue] ||
 const venueCell = venue => `<span class="legend-swatch align-middle" data-shape="dot"
     style="--swatch:${colorFor(venue)}"></span>
   <span class="ml-2 align-middle text-body">${Fmt.escape(labelFor(venue))}</span>`;
+/* The same dot and name as an element, for a comparison's rows; `product` is
+ * the venue's product name, its tooltip. */
+function venueHeading(venue, product) {
+  const dot = Overseer.node('span', null, 'status-dot');
+  dot.style.color = colorFor(venue);
+  dot.setAttribute('aria-hidden', 'true');
+  const name = Overseer.node('span', labelFor(venue), 'venue-name');
+  name.title = product;
+  const heading = Overseer.node('div', null, 'venue-heading');
+  heading.append(dot, name);
+  return heading;
+}
 const marketCell = ({ symbol, asset }) => (asset && asset !== symbol
   ? `${Fmt.escape(symbol)} <span class="text-faint">${Fmt.escape(asset)}</span>`
   : Fmt.escape(symbol));

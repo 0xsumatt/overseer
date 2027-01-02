@@ -1,20 +1,16 @@
 from __future__ import annotations
 
-import os
 import re
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from psycopg.conninfo import make_conninfo
 
 from core import formats
 from core.asset_summary import funding_paid, newest_capture, quotes, round_trip
 from core.execution_history import history_assets
 from fakes import FakeNotifier
 from scheduler.jobs import run_usual_costs
-from storage.queries import ReadStorage
 
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
 
@@ -109,7 +105,7 @@ def test_server_written_figures_follow_the_formats_the_scripts_use(text, expecte
 
 
 @pytest.fixture
-async def store(database):
+async def store(database, migrate, site):
     """The site's reads, on an empty schema with the tables they need as plain
     ones: hypertables need TimescaleDB."""
     await database.execute(
@@ -124,12 +120,9 @@ async def store(database):
             exchange text, symbol text, ts timestamptz, side text, price numeric, amount numeric);
         """
     )
-    for migration in ("024_usual_costs", "026_usual_gaps"):
-        await database.execute(Path(f"migrations/{migration}.sql").read_text())
-    schema = await database.fetchval("SELECT current_schema")
-    store = ReadStorage(make_conninfo(os.environ["TEST_DATABASE_URL"], options=f"-csearch_path={schema}"), max_size=1)
-    yield store
-    store._pool.close()
+    for migration in ("024", "026"):
+        await migrate(migration)
+    return site
 
 
 async def test_costs_and_prices_are_read_from_whole_captures_on_postgres(database, storage, store) -> None:

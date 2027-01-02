@@ -17,7 +17,7 @@ _PING = json_frame({"method": "ping"})
 
 class HyperliquidTradesStream(BaseExchangeStream):
     exchange: ClassVar[Exchange] = Exchange.HYPERLIQUID
-    ws_url: ClassVar[str] = "wss://api.hyperliquid.xyz/ws"
+    ws_url: ClassVar[str] = HyperliquidScraper.WS_URL
     names_accounts: ClassVar[bool] = True
     replayed_trades: ClassVar[int] = 30
     # Hyperliquid closes a connection it has sent nothing on for 60 seconds;

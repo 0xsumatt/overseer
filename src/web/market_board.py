@@ -25,19 +25,19 @@ class Board:
     markets: Mapping[str, list[Mapping[str, Any]]]      # asset -> its readings, one an exchange
 
 
-def _kind(said: Iterable[str]) -> tuple[str, str, str]:
-    """An asset's family, class and group, from what the exchanges say it is. Bybit tells
-    funds from companies; Extended has one word for all that is not a coin."""
+def _kind(said: Iterable[str]) -> tuple[str, bool]:
+    """An asset's class, and whether it is a fund, from what the exchanges say it is. Bybit
+    tells funds from companies; Extended has one word for all that is not a coin."""
     said = {word.upper() for word in said}
     if "ETF" in said:
-        return "traditional", "equity", "etfs"
+        return "equity", True
     if "COMMODITY" in said:
-        return "traditional", "commodity", "commodities"
+        return "commodity", False
     if said & {"FOREX", "FX"}:
-        return "traditional", "fx", "currencies"
+        return "fx", False
     if said & {"STOCK", "RWA", "PREMARKET"} or any(word.endswith("EQUITY") for word in said):
-        return "traditional", "equity", "stocks"
-    return "crypto", "crypto", "crypto"
+        return "equity", False
+    return "crypto", False
 
 
 def _kinds() -> dict[tuple[str, str], tuple[str | None, str | None]]:
@@ -59,8 +59,8 @@ def _read() -> Board:
             if len({market.exchange for market in found if market.volume_24h >= BUSY}) < 2:
                 continue
             said = [known.get((market.exchange, market.symbol), (None, None)) for market in found]
-            metadata[asset] = AssetMetadata(*_kind(kind for kind, _ in said if kind),
-                                            label=next((label for _, label in said if label), asset))
+            asset_class, fund = _kind(kind for kind, _ in said if kind)
+            metadata[asset] = AssetMetadata(asset_class, next((label for _, label in said if label), asset), fund)
         # One an exchange: the tracked one, or else the busiest.
         best = {registry.venue_identity(market.exchange, market.symbol).key: readings[market.exchange, market.symbol]
                 for market in sorted(found, key=lambda market: (market.symbol in own.values(), market.volume_24h))}
@@ -94,7 +94,7 @@ def stock_dividends(board: Board, tracked: Dividends) -> dict[str, Dividend]:
     def read() -> Dividends:
         now, store = datetime.now(UTC), current_app.extensions["read_storage"]
         paying = [(row["exchange"], row["symbol"]) for asset in stocks
-                  if board.registry.metadata(asset).group == "etfs" and not board.registry.listings(asset)
+                  if board.registry.metadata(asset).fund and not board.registry.listings(asset)
                   for row in board.markets[asset]
                   if (row["volume_24h"] or 0) >= BUSY and -row["rate"] / row["interval_hours"] * 24 * 10_000 >= PAID_BPS]
         # A rate is for its whole interval, and these are an hour's each.

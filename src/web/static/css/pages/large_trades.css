@@ -1,9 +1,6 @@
 /* Large trades page. */
 @layer components {
-  /* Accounts: explorer links, tracked wallets by label. */
-  .account-link {
-    @apply text-dim underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;
-  }
+  /* Tracked wallets, by label. */
   .account-tracked { @apply font-medium text-phosphor; }
   /* Skew: buys (or longs) fill from the left over the sells' colour; the
      tick marks an even split, so a lean reads at a glance. Centred over its

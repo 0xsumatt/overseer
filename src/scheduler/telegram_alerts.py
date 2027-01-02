@@ -17,7 +17,7 @@ import time
 from collections import defaultdict
 from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from html import escape
 from typing import Any
 
@@ -29,7 +29,7 @@ from core.funding_payments import Payment
 from core.price_gaps import HISTORY, Gap, Pair, newest_gap, usual_gaps
 from core.symbols import SymbolRegistry
 from scheduler.dividends import read_dividends, taken_off
-from scheduler.funding_payments import described, venue_market
+from scheduler.funding_payments import FRESH, described, venue_market
 from scheduler.jobs import JobOutcome, _record_and_alert
 from scheduler.notify import DiscordNotifier, pack
 from scheduler.telegram import MESSAGE_LIMIT, AlertBot
@@ -39,7 +39,6 @@ log = logging.getLogger("overseer.telegram")
 
 QUIET_SECONDS = 24 * 3600
 NEWS_AGAIN_AT = 2                       # times what was last reported
-FUNDING_FRESH = timedelta(minutes=10)
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +128,7 @@ class PersonalAlerts:
             taken_off(pair, dividends.current(asset)),
         ]
         yearly = {(row["exchange"], row["symbol"]): float(row["rate"]) * 8760 / row["interval_hours"]
-                  for row in await self._storage.latest_current_funding_rows(now - FUNDING_FRESH)}
+                  for row in await self._storage.latest_current_funding_rows(now - FRESH)}
         buy, sell = (yearly.get(venue_market(self._registry, asset, venue)) for venue in (pair.buy, pair.sell))
         if buy is not None and sell is not None:
             # The long pays one rate and the short is paid the other.

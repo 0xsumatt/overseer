@@ -57,6 +57,26 @@ def storage(database):
 
 
 @pytest.fixture
+def migrate(database):
+    """Runs a migration by its number there, or only its tables, as plain ones:
+    hypertables need TimescaleDB."""
+    async def run(number: str, *, plain: bool = False) -> None:
+        [path] = MIGRATIONS.glob(f"{number}_*.sql")
+        sql = path.read_text()
+        await database.execute("\n".join(re.findall(r"^CREATE TABLE.*?^\);", sql, re.S | re.M)) if plain else sql)
+    return run
+
+
+@pytest.fixture
+async def site(database):
+    """What the site reads with, there."""
+    schema = await database.fetchval("SELECT current_schema")
+    store = ReadStorage(make_conninfo(os.environ["TEST_DATABASE_URL"], options=f"-csearch_path={schema}"), max_size=1)
+    yield store
+    store._pool.close()
+
+
+@pytest.fixture
 async def ready_made(database):
     """That connection on TimescaleDB, for what it keeps ready made: `add` makes a table
     as one migration does and runs a second one on it, and `store` reads as the site does."""

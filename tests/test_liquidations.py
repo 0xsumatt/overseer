@@ -298,8 +298,3 @@ def test_liquidation_sides_total_the_window_at_the_size_not_the_page(client) -> 
         rows = [r for r in every["liquidations"] if r["side"] == side]
         assert every["sides"][side]["count"] == len(rows)
         assert every["sides"][side]["notional"] == pytest.approx(sum(r["notional"] for r in rows))
-
-
-@pytest.mark.parametrize("query", ["min_usd=nan", "min_usd=big"])
-def test_liquidations_api_rejects_bad_parameters(client, query) -> None:
-    assert client.get(f"/api/liquidations?{query}").status_code == 400

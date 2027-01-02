@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import time
 from collections.abc import Mapping, Sequence
@@ -9,13 +7,11 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, ClassVar
 
-from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
-
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook
 from data_collection.base import BaseExchangeScraper
 from data_collection.http import HttpClient
-from data_collection.ws import json_frame
+from data_collection.ws import json_frame, read_socket
 
 log = logging.getLogger("overseer.rise")
 
@@ -39,27 +35,6 @@ def _from_ns(ns: int | str) -> datetime:
 _SUBSCRIBE_ESTIMATES = json_frame(
     {"method": "subscribe", "params": {"channel": "expected_funding_rate", "market_ids": []}}
 )
-
-
-class _EstimateListener(WSListener):
-    """Resolves `done` with market_id -> estimate from the first update."""
-
-    def __init__(self, done: asyncio.Future) -> None:
-        self.done = done
-
-    def on_ws_connected(self, transport: WSTransport) -> None:
-        transport.send(WSMsgType.TEXT, _SUBSCRIBE_ESTIMATES)
-
-    def on_ws_frame(self, transport: WSTransport, frame: WSFrame) -> None:
-        if frame.msg_type != WSMsgType.TEXT or self.done.done():
-            return
-        message = json.loads(frame.get_payload_as_bytes())
-        if message.get("channel") == "expected_funding_rate" and message.get("type") == "update":
-            self.done.set_result({str(row["market_id"]): row for row in message.get("data") or []})
-
-    def on_ws_disconnected(self, transport: WSTransport) -> None:
-        if not self.done.done():
-            self.done.set_result({})
 
 
 class RiseScraper(BaseExchangeScraper):
@@ -190,20 +165,19 @@ class RiseScraper(BaseExchangeScraper):
         """market_id -> the estimate for the next settlement, from the first
         update on the expected_funding_rate channel; empty if none arrives, so a
         settled rate is never passed off as the current one."""
-        done = asyncio.get_running_loop().create_future()
-        transport: WSTransport | None = None
+        estimates: dict[str, dict] = {}
+
+        def take(message: dict) -> bool:
+            update = message.get("channel") == "expected_funding_rate" and message.get("type") == "update"
+            if update:
+                estimates.update({str(row["market_id"]): row for row in message.get("data") or []})
+            return update
+
         try:
-            transport, _ = await asyncio.wait_for(
-                ws_connect(lambda: _EstimateListener(done), self.ESTIMATES_URL),
-                self.ESTIMATE_TIMEOUT,
-            )
-            return await asyncio.wait_for(done, self.ESTIMATE_TIMEOUT)
+            await read_socket(self.ESTIMATES_URL, [_SUBSCRIBE_ESTIMATES], take, self.ESTIMATE_TIMEOUT)
         except Exception as exc:
             log.warning("rise: no expected funding estimate (%r)", exc)
-            return {}
-        finally:
-            if transport is not None:
-                transport.disconnect()
+        return estimates
 
     async def fetch_liquidity(
         self, symbols: Sequence[str]

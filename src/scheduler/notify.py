@@ -88,12 +88,12 @@ def _errors(failing: dict[str, _Change]) -> str:
     return "```\n" + "\n".join(lines) + "\n```"
 
 
-def pack(blocks: list[str], limit: int = _DISCORD_LIMIT) -> list[str]:
+def pack(blocks: list[str], limit: int = _DISCORD_LIMIT, gap: str = "\n\n") -> list[str]:
     """Blocks joined into as few posts as the length limit allows."""
     posts: list[str] = []
     for block in blocks:
-        if posts and len(posts[-1]) + 2 + len(block) <= limit:
-            posts[-1] += "\n\n" + block
+        if posts and len(posts[-1]) + len(gap) + len(block) <= limit:
+            posts[-1] += gap + block
         else:
             posts.append(block)
     return posts
@@ -119,7 +119,8 @@ class DiscordNotifier:
         """'own', 'default' or 'off': where the channel's posts go."""
         return "own" if channel in self._urls else "default" if self._url else "off"
 
-    async def _send(self, content: str, channel: Channel | None = None) -> None:
+    async def digest(self, content: str, channel: Channel | None = None) -> None:
+        """Post at once, to the channel's webhook or else the default one."""
         url = self._urls.get(channel) if channel else None
         url = url or self._url
         if not url:
@@ -177,7 +178,7 @@ class DiscordNotifier:
         due = sorted(g for g, held in self._held.items() if everything or held.since <= cutoff)
         blocks = [self._describe(group, self._held.pop(group).changes) for group in due]
         for post in pack([block for block in blocks if block]):
-            await self._send(post, Channel.ERRORS)
+            await self.digest(post, Channel.ERRORS)
 
     async def run(self, stop: asyncio.Event, tick: float = 5.0) -> None:
         """Post groups as they come due until `stop`, then everything held."""
@@ -187,9 +188,6 @@ class DiscordNotifier:
             await self.flush(everything=stop.is_set())
             if stop.is_set():
                 return
-
-    async def digest(self, text: str, channel: Channel | None = None) -> None:
-        await self._send(text, channel)
 
     async def aclose(self) -> None:
         await self._http.aclose()

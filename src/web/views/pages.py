@@ -1,4 +1,4 @@
-"""HTML pages: login/logout, candle dashboard, basis view, internal health."""
+"""HTML pages, other than those of assets and price gaps, which have views of their own."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
 from core.execution import MAX_BOOK_AGE_SECONDS, NOTIONALS
 from core.execution_fees import DISCOUNT_PROGRAMS, FEE_SCHEDULES, execution_listings
 from core.execution_funding import HOLDS
-from core.execution_history import HISTORY_NOTIONALS, HISTORY_WINDOWS_DAYS, history_assets
+from core.execution_history import HISTORY_WINDOWS_DAYS, history_assets
 from data_collection.exchanges.registry import REGISTRY
 from scheduler.targets import load_targets
 from web import maker_taker, pictures
@@ -25,7 +25,6 @@ from web.market_board import BUSY
 from web.pictures import picture_response, picture_url
 from web.views.api.common import _store
 from web.views.api.funding import funding_rows
-from web.views.api.large_trades import LIQUIDATION_DEFAULT_USD
 from web.views.api.wallets import FILL_HISTORY_DAYS, fill_rollup, wallet_groups
 from web.views.execution import execution_assets
 from web.visits import DAYS_SHOWN, summarise
@@ -184,7 +183,7 @@ def flow():
 
 @bp.get("/wallets")
 def wallets():
-    tracked = current_app.extensions.get("tracked_wallets", [])
+    tracked = current_app.extensions["tracked_wallets"]
     _, rows = fill_rollup(tracked)
     fills = Counter()
     for row in rows:
@@ -203,7 +202,7 @@ LIQUIDATION_SIZES = (10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000
 def large_trades():
     # Data comes client-side; nothing below the stored liquidation floor
     # exists, so the size filter starts there.
-    floor = current_app.extensions.get("liquidation_floor") or LIQUIDATION_DEFAULT_USD
+    floor = current_app.extensions["liquidation_floor"]
     sizes = [floor, *(size for size in LIQUIDATION_SIZES if size > floor)]
     return render_template("large_trades.html",
                            liquidation_sizes=[(size, usd_size(size)) for size in sizes])
@@ -227,7 +226,6 @@ def execution():
         "history": {
             "assets": history_assets(registry),
             "windows_days": list(HISTORY_WINDOWS_DAYS),
-            "notionals": [str(value) for value in HISTORY_NOTIONALS],
             "endpoint": url_for("api.execution_history"),
         },
     }

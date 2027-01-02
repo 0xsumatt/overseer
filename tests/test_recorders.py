@@ -1,10 +1,8 @@
 """What cannot be fetched again later (scheduler/recorders.py, migration 028)."""
 from __future__ import annotations
 
-import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,15 +23,12 @@ from scheduler.targets import EveryBookTarget, load_recorder_targets
 from storage.writers import Storage
 
 NOW = datetime(2026, 12, 29, 16, 30, tzinfo=timezone.utc)
-MIGRATION = Path(__file__).resolve().parents[1] / "migrations/028_time_limited_data.sql"
 
 
 @pytest.fixture
-async def recorded(database, storage):
-    """The writer, on the migration's tables as plain ones: hypertables need
-    TimescaleDB."""
-    for table in re.findall(r"^CREATE TABLE.*?^\);", MIGRATION.read_text(), re.S | re.M):
-        await database.execute(table)
+async def recorded(migrate, storage):
+    """The writer, on the migration's tables."""
+    await migrate("028", plain=True)
     return storage
 
 

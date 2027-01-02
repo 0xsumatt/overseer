@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
+from types import SimpleNamespace
 
 import pytest
 
 from core.enums import Exchange
 from core.positions import CurrencyAmount, Position, PositionReadError, PositionSnapshot
+from fakes import FakeStore, answering
 from scheduler.jobs import snapshot_positions
 from storage.mock import MOCK_WALLETS
 
@@ -20,58 +22,34 @@ def position(symbol: str, quantity: str) -> Position:
                     unrealized_pnl=D("10"))
 
 
-class FakeReader:
-    def __init__(self, snapshots: dict) -> None:
-        self.snapshots = snapshots
-
-    async def fetch_positions(self, address: str) -> PositionSnapshot:
-        answer = self.snapshots[address]
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-
-class FakeStorage:
-    def __init__(self) -> None:
-        self.positions = []
-        self.accounts = []
-
-    async def write_wallet_positions(self, records) -> int:
-        self.positions.extend(records)
-        return len(records)
-
-    async def write_wallet_accounts(self, records) -> int:
-        self.accounts.extend(records)
-        return len(records)
-
-
 async def test_snapshot_keeps_flat_accounts_and_skips_unreadable_ones() -> None:
-    reader = FakeReader({
+    reader = SimpleNamespace(fetch_positions=answering({
         "0xa": PositionSnapshot(positions=[position("BTC", "-2"), position("xyz:NVDA", "5")],
                                 equity=[CurrencyAmount("USDC", D("1000")), CurrencyAmount("USDH", D("50"))]),
         "0xb": PositionSnapshot(),                                  # flat, unified: no equity
         "0xc": PositionReadError("Hyperliquid account read failed."),
-    })
-    storage = FakeStorage()
+    }))
+    storage = FakeStore()
 
     outcome = await snapshot_positions("hyperliquid", Exchange.HYPERLIQUID, reader, ("0xa", "0xb", "0xc"), storage)
 
-    assert [(p.wallet, p.symbol, p.size) for p in storage.positions] == [
+    positions, accounts = storage.written["write_wallet_positions"], storage.written["write_wallet_accounts"]
+    assert [(p.wallet, p.symbol, p.size) for p in positions] == [
         ("0xa", "BTC", D("-2")), ("0xa", "xyz:NVDA", D("5"))]
-    assert [(a.wallet, a.equity, a.positions) for a in storage.accounts] == [
+    assert [(a.wallet, a.equity, a.positions) for a in accounts] == [
         ("0xa", D("1050"), 2), ("0xb", None, 0)]
-    assert len({p.ts for p in storage.positions} | {a.ts for a in storage.accounts}) == 1
+    assert len({row.ts for row in (*positions, *accounts)}) == 1
     assert outcome.job_id == "positions:hyperliquid" and outcome.status == "ok"
     assert outcome.error.startswith("partial: 0xc:")
 
 
 async def test_no_readable_account_fails_the_snapshot() -> None:
-    reader = FakeReader({"1": PositionReadError("Lighter account read failed.")})
-    storage = FakeStorage()
+    reader = SimpleNamespace(fetch_positions=answering({"1": PositionReadError("Lighter account read failed.")}))
+    storage = FakeStore()
 
     outcome = await snapshot_positions("lighter", Exchange.LIGHTER, reader, ("1",), storage)
 
-    assert outcome.status == "fail" and not storage.accounts
+    assert outcome.status == "fail" and not any(storage.written.values())
 
 
 def test_positions_sum_a_wallets_addresses_and_compare_with_an_hour_earlier(app) -> None:

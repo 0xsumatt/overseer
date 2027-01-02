@@ -42,7 +42,7 @@ def _current(row: Mapping[str, Any] | None, now: datetime, long: bool,
     if not row:
         return {"basis": "current", "unavailable": "No current funding rate"}, None
     rate, interval, ts = row["rate"], Decimal(row["interval_hours"]), row["ts"]
-    info = {"basis": "current", "rate": str(rate), "interval_hours": str(interval), "as_of": ts.isoformat()}
+    info = {"basis": "current", "rate": str(rate), "interval_hours": str(interval)}
     age = now - ts
     if age > CURRENT_MAX_AGE:
         minutes = int(age.total_seconds() // 60)
@@ -54,13 +54,13 @@ def _previous_day(rows: Sequence[Mapping[str, Any]], now: datetime, long: bool,
                   spread: Decimal) -> tuple[dict, Decimal | None]:
     window = sorted((row for row in rows if now - SETTLED_WINDOW < row["ts"] <= now and row["interval_hours"]),
                     key=lambda row: row["ts"])
-    info = {"basis": "previous_24h", "settlements": len(window)}
+    info = {"basis": "previous_24h"}
     if not window:
         return {**info, "unavailable": "No settled funding in the previous 24 hours"}, None
     span = window[-1]["ts"] - window[0]["ts"] + timedelta(hours=float(window[-1]["interval_hours"]))
     rates = [Decimal(row["rate"]) / Decimal(row["interval_hours"]) for row in window]
     hourly = sum(rates) / len(rates)
-    info.update(rate=str(hourly * 24), interval_hours="24", as_of=window[-1]["ts"].isoformat())
+    info.update(rate=str(hourly * 24), interval_hours="24")
     if span < SETTLED_MIN_SPAN:
         hours = int(span.total_seconds() // 3600)
         return {**info, "unavailable": f"Settled funding covers only {hours} of the previous 24 hours"}, None
@@ -98,7 +98,7 @@ def holding_funding(
             else:
                 info, hourly = _previous_day(settled.get(venue, ()), now, long, spread)
             cost = None if hourly is None else hourly * hold_hours * 10000
-            out[venue] = {"unavailable": None, **info, "hold_hours": hold_hours, "spread": str(spread),
+            out[venue] = {"unavailable": None, **info, "spread": str(spread),
                           "cost_bps": str(cost) if cost is not None else None}
     return out
 
@@ -106,5 +106,4 @@ def holding_funding(
 def funding_unavailable(venues: Iterable[str], hold_hours: int, reason: str) -> dict[str, dict]:
     """Every venue unrankable for one reason, such as a failed read."""
     basis = "current" if hold_hours <= CURRENT_HOLD_LIMIT_HOURS else "previous_24h"
-    return {venue: {"unavailable": reason, "basis": basis, "hold_hours": hold_hours, "cost_bps": None}
-            for venue in venues}
+    return {venue: {"unavailable": reason, "basis": basis, "cost_bps": None} for venue in venues}

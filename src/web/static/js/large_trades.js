@@ -22,7 +22,7 @@ function party(p) {
   const id = p.address ? `${p.address} · account ${p.account}` : p.account;
   const title = escapeHtml(p.label ? `${p.label} · ${id}` : id);
   return p.url
-    ? `<a class="account-link" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" title="${title}">${text}</a>`
+    ? `<a class="asset-link text-dim" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" title="${title}">${text}</a>`
     : `<span title="${title}">${text}</span>`;
 }
 
@@ -60,9 +60,8 @@ function renderSkew(id, [long, short], [longName, shortName], scope) {
 }
 
 // ---- large trades: any account, at or above the venue's threshold ----------
-async function loadLarge({ refresh = null } = {}) {
-  try {
-    const data = await Overseer.requestJSON('/api/large-trades?hours=24&limit=100', { refresh });
+const loadLarge = pageState.loader('Large trades', 'large',
+  refresh => Overseer.requestJSON('/api/large-trades?hours=24&limit=100', { refresh }), data => {
     document.getElementById('large-scope').textContent =
       `Last ${data.hours}h · newest ${data.trades.length === data.limit ? data.limit : 'first'}`;
     document.getElementById('large-body').innerHTML = data.trades.length
@@ -71,33 +70,21 @@ async function loadLarge({ refresh = null } = {}) {
            Trades of at least each venue's threshold appear here as they happen.</td></tr>`;
     renderSkew('large-skew', [data.sides.buy, data.sides.sell], ['large buys', 'large sells'],
       `last ${data.hours}h`);
-    pageState.ready('large');
-  } catch (error) {
-    pageState.error('Large trades', loadLarge, 'large');
-  }
-}
+  });
 Overseer.poll(loadLarge, 60);
 
 // ---- large liquidations: every venue that publishes them -------------------
-let liquidationRequest = 0;
-async function loadLiquidations({ refresh = null } = {}) {
-  const request = ++liquidationRequest;
-  const minUsd = document.getElementById('liq-min').value;
-  try {
-    const data = await Overseer.requestJSON(
-      `/api/liquidations?${new URLSearchParams({ hours: 24, min_usd: minUsd, limit: 100 })}`, { refresh });
-    if (request !== liquidationRequest) return;
+const loadLiquidations = pageState.loader('Large liquidations', 'liquidations', refresh => {
+    const query = new URLSearchParams({ hours: 24, min_usd: document.getElementById('liq-min').value, limit: 100 });
+    return Overseer.requestJSON(`/api/liquidations?${query}`, { refresh });
+  }, data => {
     document.getElementById('liq-body').innerHTML = data.liquidations.length
       ? data.liquidations.map(l => tradeRow(l, l.account)).join('')
       : `<tr><td colspan="8" class="empty-cell">No liquidations of at least ${Fmt.usdCompact(data.min_usd)}
            in the last ${data.hours}h. Choose a smaller minimum size.</td></tr>`;
     renderSkew('liq-skew', [data.sides.long, data.sides.short], ['longs liquidated', 'shorts liquidated'],
       `last ${data.hours}h, from ${Fmt.usdCompact(data.min_usd)}`);
-    pageState.ready('liquidations');
-  } catch (error) {
-    if (request === liquidationRequest) pageState.error('Large liquidations', loadLiquidations, 'liquidations');
-  }
-}
+  });
 filters.bindSelect(document.getElementById('liq-min'), loadLiquidations);
 Overseer.poll(loadLiquidations, 60);
 
@@ -120,25 +107,17 @@ function accountRow(a) {
     </tr>`;
 }
 
-let accountsRequest = 0;
-async function loadAccounts({ refresh = null } = {}) {
-  const request = ++accountsRequest;
-  const hours = document.getElementById('accounts-hours').value;
-  try {
-    const data = await Overseer.requestJSON(
-      `/api/large-trade-accounts?${new URLSearchParams({ hours, limit: 25 })}`, { refresh });
-    if (request !== accountsRequest) return;
+const loadAccounts = pageState.loader('Top accounts', 'accounts', refresh => {
+    const query = new URLSearchParams({ hours: document.getElementById('accounts-hours').value, limit: 25 });
+    return Overseer.requestJSON(`/api/large-trade-accounts?${query}`, { refresh });
+  }, data => {
     const span = document.getElementById('accounts-hours').selectedOptions[0].textContent;
     document.getElementById('accounts-scope').textContent =
       `By large-trade volume · last ${span} · as of ${Fmt.time(data.as_of, { seconds: false })}`;
     document.getElementById('accounts-body').innerHTML = data.accounts.length
       ? data.accounts.map(accountRow).join('')
       : `<tr><td colspan="9" class="empty-cell">No large trades in the last ${escapeHtml(span)}.</td></tr>`;
-    pageState.ready('accounts');
-  } catch (error) {
-    if (request === accountsRequest) pageState.error('Top accounts', loadAccounts, 'accounts');
-  }
-}
+  });
 filters.bindSelect(document.getElementById('accounts-hours'), loadAccounts);
 Overseer.poll(loadAccounts, 600);
 })();

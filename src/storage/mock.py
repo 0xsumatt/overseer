@@ -17,20 +17,11 @@ UTC = timezone.utc
 MOCK_EMAIL = "mock@overseer.local"
 MOCK_PASSWORD = "mock"
 
-_BASES = {"BTC": 102_500.0, "ETH": 3_260.0, "SOL": 219.0, "AAVE": 312.0, "HYPE": 44.0,
-          "XRP": 3.1, "DOGE": 0.42, "LINK": 26.5, "AVAX": 55.0}
+_BASES = {"BTC": 102_500.0, "ETH": 3_260.0, "SOL": 219.0, "AAVE": 312.0, "HYPE": 44.0, "LINK": 26.5}
 
-# Wide-universe rows exercise raw unconfigured listings and the curated
-# traditional-asset taxonomy without requiring a database.
-_WIDE_FUNDING = [
+# The traditional assets' funding, on each exchange that lists them.
+_TRADITIONAL_FUNDING = [
     # (exchange, symbol, interval_h, apr_pct, oi_notional)
-    ("hyperliquid", "FARTCOIN", 1,  212.4,  8_400_000),
-    ("lighter",     "FARTCOIN", 1,  148.9,  2_100_000),
-    ("hyperliquid", "PUMP",     1, -164.2,  5_900_000),
-    ("extended",    "PUMP-USD", 1,  -31.0,    740_000),
-    ("lighter",     "WIF",      1,   96.3,  3_300_000),
-    ("bybit",       "WIF/USDT", 8,   41.7, 12_800_000),
-    ("hyperliquid", "NEWLISTING", 1, 305.8,   410_000),
     ("binance", "XAU/USDT", 4, 6.2, 82_000_000),
     ("hyperliquid", "xyz:GOLD", 1, 5.7, 41_000_000),
     ("bybit", "XAU/USDT", 4, 6.8, 38_000_000),
@@ -289,8 +280,7 @@ def _mock_position_rows(address: str, ts: int) -> list[Row]:
         mark = _MOCK_FILL_PRICES[symbol] * (1 + 0.004 * math.sin(ts / 3_600))
         entry = _MOCK_FILL_PRICES[symbol] * (1 + 0.02 * _u(f"entry:{address}:{symbol}", 0))
         rows.append({
-            "exchange": _MOCK_VENUE[address], "wallet": address,
-            "ts": datetime.fromtimestamp(ts, tz=UTC), "symbol": symbol,
+            "exchange": _MOCK_VENUE[address], "wallet": address, "symbol": symbol,
             "size": Decimal(f"{size:.6f}"), "mark_price": Decimal(f"{mark:.6g}"),
             "entry_price": Decimal(f"{entry:.6g}"),
             "unrealized_pnl": Decimal(f"{(mark - entry) * size:.2f}"),
@@ -321,7 +311,7 @@ def _mock_fill(address: str, slot: int, shifted_from: float) -> dict | None:
     taker = (_u(f"fill:{address}:role", slot) + 1) / 2 < _mock_taker_share(address, ts, shifted_from)
     return {
         "ts": datetime.fromtimestamp(ts, tz=UTC), "wallet": address, "exchange": venue,
-        "market_type": "perp", "symbol": symbol, "trade_id": f"{slot}{_MOCK_LABEL[address][:2]}",
+        "symbol": symbol, "trade_id": f"{slot}{_MOCK_LABEL[address][:2]}",
         "side": "buy" if _u(f"fill:{address}:side", slot) > 0 else "sell", "maker": not taker,
         "price": price, "amount": amount, "notional": price * amount,
     }
@@ -534,15 +524,13 @@ class MockStorage:
                            close=row["close"], volume=bar["volume"] + row["volume"])
         return list(merged.values())[-limit:]
 
-    def orderbook_spreads(
-        self, market_type, symbols, exchanges, since, bucket_minutes
-    ) -> list[Row]:
+    def orderbook_spreads(self, market_type, symbols, since, bucket_minutes) -> list[Row]:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         step = bucket_minutes * 60
         count = max(2, int((now - since).total_seconds() // step))
         out: list[Row] = []
         for _, exchange, mt, symbol, _asset, _base, _funding in self._series():
-            if mt != market_type or symbol not in symbols or exchange not in exchanges:
+            if mt != market_type or symbol not in symbols:
                 continue
             seed = f"book:{exchange}:{market_type}:{symbol}"
             base_spread = 0.45 + 2.2 * abs(_u(seed, 2))
@@ -571,15 +559,8 @@ class MockStorage:
               interval, since, limit: int) -> list[Row]:
         spot = self.candles(spot_exchange, "spot", spot_symbol, interval, since=since, limit=limit)
         perp = self.candles(perp_exchange, "perp", perp_symbol, interval, since=since, limit=limit)
-        out: list[Row] = []
-        for s, p in zip(spot, perp):
-            sc, pc = s["close"], p["close"]
-            out.append({
-                "ts": s["ts"], "spot_close": sc, "perp_close": pc,
-                "basis": pc - sc,
-                "basis_pct": (pc - sc) / sc * 100,
-            })
-        return out
+        return [{"ts": s["ts"], "basis_pct": (p["close"] - s["close"]) / s["close"] * 100}
+                for s, p in zip(spot, perp)]
 
     # -- funding table -------------------------------------------------------------
 
@@ -616,40 +597,31 @@ class MockStorage:
                        "AAVE": 260_000, "HYPE": 4_100_000}.get(
                 asset, 900_000_000 / base            # sensible default: ~$900M notional
             ) * (1 + 0.4 * _u(f"oi:{venue}:{asset}", 3))
-            oi = Decimal(f"{oi_base:.2f}")
             mark = Decimal(f"{_px(f'{exchange}:perp:{symbol}', base, int(now.timestamp() // 60)):.4f}")
             markets.append((exchange, symbol, fh, apr, {
                 "index_price": mark * Decimal("1.0002"), "mark_price": mark,
-                "open_interest": oi, "oi_notional": oi * mark,
+                "oi_notional": Decimal(f"{oi_base:.2f}") * mark,
                 "volume_24h": Decimal(f"{float(mark) * oi_base * 2.4:.0f}"),
                 # ±30% swing, occasionally beyond ±20% to exercise the squeeze case
                 "oi_delta_pct": Decimal(f"{30.0 * _u(f'oidelta:{venue}:{asset}', 6):.2f}"),
             }))
-        for exchange, symbol, fh, apr, oi_ntl in _WIDE_FUNDING:
+        for exchange, symbol, fh, apr, oi_ntl in _TRADITIONAL_FUNDING:
             markets.append((exchange, symbol, fh, apr, {
                 "index_price": Decimal("1.0002"), "mark_price": Decimal("1"),
-                "open_interest": Decimal("1"), "oi_notional": Decimal(str(oi_ntl)),
-                "volume_24h": Decimal(str(oi_ntl * 3.1)),
-                # fresh listings/memecoins: OI usually still building fast
+                "oi_notional": Decimal(str(oi_ntl)), "volume_24h": Decimal(str(oi_ntl * 3.1)),
                 "oi_delta_pct": Decimal(f"{60.0 * abs(_u(f'oidelta:{exchange}:{symbol}', 6)):.2f}"),
             }))
         rows: list[Row] = []
         for exchange, symbol, fh, apr, snapshot in markets:
-            rate = Decimal(f"{apr / 100 / (8760 / fh):.10f}")
-            apr_pct = Decimal(f"{apr:.4f}")
             settled_at = self._last_settlement(now, fh)
             rows.append({
                 "exchange": exchange, "symbol": symbol, "funding_ts": settled_at,
-                "rate": rate, "interval_hours": fh, "apr_pct": apr_pct,
+                "rate": Decimal(f"{apr / 100 / (8760 / fh):.10f}"), "interval_hours": fh, "apr_pct": Decimal(f"{apr:.4f}"),
                 "rate_kind": "current" if snapshot else "settled",
                 "rate_ts": now if snapshot else settled_at,
-                "settled_rate": rate, "settled_interval_hours": fh, "settled_apr_pct": apr_pct,
-                "current_funding_rate": rate if snapshot else None,
-                "current_interval_hours": fh if snapshot else None,
                 "next_funding_at": settled_at + timedelta(hours=fh) if snapshot else None,
-                "funding_premium": None, "liq_ts": now,
                 **(snapshot or dict.fromkeys((
-                    "index_price", "mark_price", "open_interest", "oi_notional", "volume_24h", "oi_delta_pct"))),
+                    "index_price", "mark_price", "oi_notional", "volume_24h", "oi_delta_pct"))),
             })
         rows.sort(key=lambda r: (r["symbol"], r["exchange"]))
         return rows
@@ -748,8 +720,7 @@ class MockStorage:
         def job(job_id, fetched, new, ago_s=40):
             error, since_success = failures.get(job_id, (None, timedelta(seconds=ago_s)))
             rows.append({
-                "job_id": job_id, "last_run_at": now - timedelta(seconds=20),
-                "last_success_at": now - since_success, "since_success": since_success,
+                "job_id": job_id, "last_success_at": now - since_success, "since_success": since_success,
                 "last_status": "fail" if error else "ok", "last_error": error,
                 "fetched": 0 if error else fetched, "new_rows": 0 if error else new,
             })
@@ -763,52 +734,10 @@ class MockStorage:
         rows.sort(key=lambda r: (r["last_status"] != "fail", r["job_id"]))
         return rows
 
-    def venue_volume(self) -> dict:
-        now = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        vols = {"binance": (14.2e9, 21.5e9), "bybit": (4.1e9, 8.9e9),
-                "hyperliquid": (0.4e9, 9.8e9), "lighter": (0.15e9, 6.4e9),
-                "extended": (None, 1.9e9), "qfex": (None, 0.45e9)}
-        latest = []
-        for ex, (sp, pp) in vols.items():
-            latest.append({"exchange": ex, "ts": now,
-                           "volume_total": Decimal(str((sp or 0) + pp)),
-                           "volume_spot": None if sp is None else Decimal(str(sp)),
-                           "volume_perp": Decimal(str(pp))})
-        series = []
-        for d in range(30, -1, -1):
-            ts = now - timedelta(days=d)
-            wob = 4.0 * _u("cexshare", d)
-            series.append({"ts": ts,
-                           "cex_share_pct": Decimal(f"{55.0 + 6*math.sin(d/6) + wob:.2f}"),
-                           "total": Decimal(str(60e9 * (1 + 0.2 * _u("totvol", d))))})
-        return {"latest": latest, "series": series}
-
-    def funding_series(
-        self, exchange: str, symbol: str, hours: int, interval_hours: int | None = None,
-    ) -> list[Row]:
-        fh = interval_hours or (8 if exchange in ("binance", "bybit") else 1)
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-        seed = f"fund:{exchange}:{symbol}"
-        out: list[Row] = []
-        for k in range(hours // fh, 0, -1):
-            ts = now - timedelta(hours=k * fh)
-            i = int(ts.timestamp() // 3600)
-            apr = 12.0 + 14.0 * math.sin(i / 40) + 9.0 * _u(seed, i)
-            if self._registry.asset_for(symbol) == "TQQQ":     # with a dividend coming, as in recent_fills
-                apr -= 600.0
-            rate = Decimal(f"{apr / 100 / (8760 / fh):.10f}")
-            out.append({"ts": ts, "rate": rate, "interval_hours": fh,
-                        "apr_pct": Decimal(f"{apr:.4f}")})
-        return out
-
-    def funding_series_multi(self, symbols: list[str], hours: int) -> list[Row]:
-        out: list[Row] = []
-        for current in self.funding_table():
-            exchange, symbol = current["exchange"], current["symbol"]
-            if symbol in symbols:
-                for row in self.funding_series(exchange, symbol, hours, current["interval_hours"]):
-                    out.append({"exchange": exchange, "symbol": symbol, **row})
-        return out
+    def venue_volume(self) -> dict[str, Any]:
+        return {exchange: Decimal(total) for exchange, total in (
+            ("binance", "35.7e9"), ("bybit", "13e9"), ("hyperliquid", "10.2e9"),
+            ("lighter", "6.55e9"), ("extended", "1.9e9"), ("qfex", "0.45e9"))}
 
     def dividend_calendar(self, stocks: list[str], since: date) -> list[Row]:
         """Every US company, NVDA with a dividend in three days and ACN with one in
@@ -818,7 +747,7 @@ class MockStorage:
         rows: list[Row] = []
         for stock in stocks:
             metadata = self._registry.metadata(stock)
-            if metadata.asset_class == "equity" and metadata.group != "etfs" and not metadata.ex_dates:
+            if metadata.asset_class == "equity" and not metadata.fund and not metadata.ex_dates:
                 days, per_share = paying.get(stock, (None, None))
                 rows.append({"stock": stock, "checked_at": now,
                              "ex_date": None if days is None else now.date() + timedelta(days=days),
@@ -838,27 +767,30 @@ class MockStorage:
                     apr = 8.0 + 18.0 * _u(f"apr:{exchange}:{symbol}", 1)
                     rows.append({"exchange": exchange, "symbol": symbol, "ts": now,
                                  "rate": Decimal(f"{apr / 100 / 8760:.10f}"), "interval_hours": 1})
-                elif row["current_funding_rate"] is not None:
-                    rows.append({"exchange": exchange, "symbol": symbol, "ts": row["liq_ts"],
-                                 "rate": row["current_funding_rate"],
-                                 "interval_hours": row["current_interval_hours"]})
+                elif row["rate_kind"] == "current":
+                    rows.append({"exchange": exchange, "symbol": symbol, "ts": row["rate_ts"],
+                                 "rate": row["rate"], "interval_hours": row["interval_hours"]})
         return rows
 
     def settled_funding_rates(self, exchanges: list[str], symbols: list[str],
                               since: datetime) -> list[Row]:
-        table = {(row["exchange"], row["symbol"]): row for row in self.funding_table()}
-        hours = math.ceil((datetime.now(UTC) - since).total_seconds() / 3600)
+        """Every payment since `since` on the configured perps among these."""
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        intervals = {(row["exchange"], row["symbol"]): row["interval_hours"] for row in self.funding_table()}
+        markets = {(exchange, symbol) for symbol in symbols
+                   for venue, listed in self._registry.listings(self._registry.asset_for(symbol) or "").items()
+                   if listed == symbol and not venue.endswith("_spot") and (exchange := venue.split("_")[0]) in exchanges}
         rows: list[Row] = []
-        for exchange in exchanges:
-            for symbol in symbols:
-                current = table.get((exchange, symbol))
-                for row in self.funding_series(
-                    exchange, symbol, hours=hours,
-                    interval_hours=current["interval_hours"] if current else None,
-                ):
-                    if row["ts"] >= since:
-                        rows.append({"exchange": exchange, "symbol": symbol, "ts": row["ts"],
-                                     "rate": row["rate"], "interval_hours": row["interval_hours"]})
+        for exchange, symbol in sorted(markets):
+            fh = intervals.get((exchange, symbol), 8 if exchange in ("binance", "bybit") else 1)
+            for k in range((now - since) // timedelta(hours=fh), 0, -1):
+                ts = now - timedelta(hours=k * fh)
+                i = int(ts.timestamp() // 3600)
+                apr = 12.0 + 14.0 * math.sin(i / 40) + 9.0 * _u(f"fund:{exchange}:{symbol}", i)
+                if self._registry.asset_for(symbol) == "TQQQ":     # with a dividend coming, as in recent_fills
+                    apr -= 600.0
+                rows.append({"exchange": exchange, "symbol": symbol, "ts": ts,
+                             "rate": Decimal(f"{apr / 100 / (8760 / fh):.10f}"), "interval_hours": fh})
         return rows
 
     def liquidity_series_multi(self, symbols: list[str], hours: int, bucket_minutes: int) -> list[Row]:
@@ -913,9 +845,7 @@ class MockStorage:
                 })
         return out
 
-    # Only venues with a websocket adapter produce flow, so the mock mirrors
-    # that rather than inventing it for all nine — and it keeps the page to the
-    # three-colour venue palette that validates cleanly on the dark surface.
+    # Only venues with a websocket adapter produce flow; three are enough to see it.
     _FLOW_VENUES = [
         ("hyperliquid", "hyperliquid", "{a}",      1),
         ("bybit_perp",  "bybit",       "{a}/USDT", 8),
@@ -982,17 +912,13 @@ class MockStorage:
                     large_buy = large_vol * Decimal(str((1 + large_skew) / 2))
                     large_sell = large_vol - large_buy
 
-                    notional = volume * Decimal(f"{px:.4f}")
                     max_trade = Decimal(f"{(9_000 + 145_000 * intensity) * (1 + 0.4 * _u(seed, i + 3)):.2f}")
                     total_large = large_buy + large_sell
                     out.append({
                         "exchange": exchange, "symbol": sym, "ts": ts,
                         "trades": trades, "volume": volume,
                         "buy_volume": buy, "sell_volume": sell,
-                        "notional": notional,
                         "large_trades": large_n,
-                        "large_buy_volume": large_buy,
-                        "large_sell_volume": large_sell,
                         "max_trade_notional": max_trade,
                         "imbalance_pct": Decimal(f"{skew * 100:.4f}"),
                         "large_imbalance_pct": (
@@ -1030,10 +956,6 @@ class MockStorage:
                  "fills": 2_000 + int(9_000 * (_u(f"{a}:fills", 0) + 1) / 2)}
                 for a in addresses]
 
-    def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:
-        return {r["exchange"]: r["volume_total"] for r in self.venue_volume()["latest"]
-                if r["exchange"] in exchanges}
-
     def wallet_fills(self, addresses: list[str], since: datetime) -> list[Row]:
         out = []
         for address in addresses:
@@ -1041,8 +963,7 @@ class MockStorage:
             for i, sym in enumerate(_MOCK_WALLET_MARKETS[venue]):
                 for side in ("buy", "sell"):
                     out.append({
-                        "wallet": address, "exchange": venue, "symbol": sym, "market_type": "perp",
-                        "side": side,
+                        "wallet": address, "exchange": venue, "symbol": sym, "side": side,
                         "fills": int(400 - i * 80 + 60 * _u(f"{address}:{sym}:{side}", 0)),
                         "total_amount": Decimal(f"{(120.5 - i * 25) * (1.2 + _u(f'{address}:{sym}', 0)):.4f}"),
                     })
@@ -1069,7 +990,7 @@ class MockStorage:
             price = Decimal(f"{base * (1 + 0.01 * _u('lt:px', slot)):.6g}")
             amount = Decimal(f"{100_000 * math.exp(3.5 * (_u('lt:size', slot) + 1) / 2) / float(price):.6g}")
             out.append({
-                "ts": ts, "exchange": exchange, "market_type": "perp", "symbol": symbol,
+                "ts": ts, "exchange": exchange, "symbol": symbol,
                 "side": "buy" if _u("lt:side", slot) > 0 else "sell",
                 "price": price, "amount": amount, "notional": price * amount,
                 "buyer": accounts[0], "seller": accounts[1],
@@ -1363,8 +1284,8 @@ class MockStorage:
             mid = _px(asset, base, minute)
             ask_reach = round(reach * (0.85 + 0.15 * (_u(f"depth-reach:{venue}:{asset}", minute) + 1)), 3)
             rows.append({
-                "slot": slot, "ts": slot, "source": "rest", "bucket_bps": 1.0, "mid": mid,
-                "quote_currency": quote, "usd_rate": _DEPTH_QUOTE_RATES[quote], "book_age_seconds": 0.4,
+                "slot": slot, "ts": slot, "bucket_bps": 1.0, "mid": mid,
+                "quote_currency": quote, "usd_rate": _DEPTH_QUOTE_RATES[quote],
                 "bid_reach_bps": reach, "ask_reach_bps": ask_reach, "bid_levels": levels, "ask_levels": levels,
                 "bids": _mock_depth_side(f"depth:{venue}:{asset}:bid", minute, mid, reach, scale,
                                          wall_step, below=True),

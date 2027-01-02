@@ -426,7 +426,7 @@ def selected_tiers(requested: dict[str, str]) -> dict[str, dict]:
 
     Raises ValueError for unknown venues or tiers.
     """
-    if requested.keys() - FEE_SCHEDULES.keys():
+    if not isinstance(requested, dict) or requested.keys() - FEE_SCHEDULES.keys():
         raise ValueError("Fee selections must use supported venue IDs.")
     selected = {}
     for venue, schedule in FEE_SCHEDULES.items():
@@ -443,7 +443,7 @@ def selected_discounts(requested: dict[str, str]) -> dict[str, dict]:
 
     Raises ValueError for unknown programs or levels.
     """
-    if requested.keys() - DISCOUNT_PROGRAMS.keys():
+    if not isinstance(requested, dict) or requested.keys() - DISCOUNT_PROGRAMS.keys():
         raise ValueError("Discount selections must use supported program IDs.")
     selected = {}
     for program_id, program in DISCOUNT_PROGRAMS.items():
@@ -457,15 +457,15 @@ def selected_discounts(requested: dict[str, str]) -> dict[str, dict]:
 
 def applied_discount(venue: str, tier: dict, discounts: dict[str, dict]) -> dict | None:
     """The chosen token discount that lowers this venue's rate at this tier,
-    as {program, label, level, level_label, discount_pct}, or None."""
+    as {label, level, level_label, discount_pct}, or None."""
     link = FEE_SCHEDULES[venue].get("discount")
     if link is None or ("tiers" in link and tier["id"] not in link["tiers"]):
         return None
     level = discounts.get(link["program"])
     if level is None or not Decimal(level["discount_pct"]):
         return None
-    return {"program": link["program"], "label": DISCOUNT_PROGRAMS[link["program"]]["label"],
-            "level": level["id"], "level_label": level["label"], "discount_pct": level["discount_pct"]}
+    return {"label": DISCOUNT_PROGRAMS[link["program"]]["label"], "level": level["id"],
+            "level_label": level["label"], "discount_pct": level["discount_pct"]}
 
 
 def taker_bps(tier: dict, asset_class: str) -> str | None:

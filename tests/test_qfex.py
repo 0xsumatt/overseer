@@ -6,20 +6,15 @@ from typing import Any
 
 
 from data_collection.exchanges.qfex import QfexScraper
+from fakes import FakeHTTP
 
 
-class QfexHTTP:
-    """Routes by path and fails any request that is not pinned to a contract."""
-
-    def __init__(self, routes: dict[str, Any]) -> None:
-        self.routes = routes
-
-    async def get_json(self, url: str, *, params: dict[str, str] | None = None, **_: Any) -> Any:
-        assert (params or {}).get("api_version") == QfexScraper.API_VERSION, url
-        for path, body in self.routes.items():
-            if path in url:
-                return body
-        raise AssertionError(f"unexpected request: {url}")
+def qfex(path: str, body: dict[str, Any]) -> QfexScraper:
+    """A scraper that is answered at `path`, if the request is pinned to a contract."""
+    def answer(sent: dict[str, str]) -> dict[str, Any]:
+        assert sent.get("api_version") == QfexScraper.API_VERSION
+        return body
+    return QfexScraper(FakeHTTP({path: answer}))
 
 
 def iso(dt: datetime) -> str:
@@ -32,12 +27,12 @@ def window(start: datetime, rate: float | None) -> dict[str, Any]:
 
 async def test_settled_funding_is_keyed_by_payment_time_and_waits_five_minutes():
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    scraper = QfexScraper(QfexHTTP({"/funding/AAPL-USD": {"data": [
+    scraper = qfex("/funding/AAPL-USD", {"data": [
         window(now - timedelta(hours=3), -3.1e-07),
         window(now - timedelta(hours=2), 0.00001),
         window(now - timedelta(hours=1), None),
         window(now - timedelta(minutes=3), 0.00002),  # paid three minutes ago
-    ]}}))
+    ]})
 
     rows = await scraper.fetch_funding("AAPL-USD", now - timedelta(days=1))
 
@@ -60,11 +55,11 @@ def contract(ticker: str, **changes: Any) -> dict[str, Any]:
 
 
 async def test_current_funding_and_open_interest_follow_qfex_definitions():
-    scraper = QfexScraper(QfexHTTP({"/md/contracts": {"data": [
+    scraper = qfex("/md/contracts", {"data": [
         contract("GOLD-USD"),
         contract("CXMT-CNY", target_currency="CNY"),
         contract("HALF-USD", funding_interval_minutes=30),
-    ]}}))
+    ]})
 
     rows = {row.symbol: row for row in await scraper.fetch_liquidity(
         ["GOLD-USD", "CXMT-CNY", "HALF-USD", "UNLISTED-USD"])}
@@ -83,11 +78,11 @@ async def test_current_funding_and_open_interest_follow_qfex_definitions():
 
 
 async def test_top_of_book_skips_emptied_levels():
-    scraper = QfexScraper(QfexHTTP({"/md/orderbook/AAPL-USD": {
+    scraper = qfex("/md/orderbook/AAPL-USD", {
         "ticker_id": "AAPL-USD", "timestamp": 1_793_448_190_015,
         "bids": [["100.2", "0"], ["100.1", "2"], ["99", "5"]],
         "asks": [["100.3", "0"], ["100.4", "1"]],
-    }}))
+    })
 
     book = await scraper.fetch_bbo("AAPL-USD")
 
@@ -96,15 +91,12 @@ async def test_top_of_book_skips_emptied_levels():
     assert book.ts == datetime.fromtimestamp(1_793_448_190.015, tz=timezone.utc)
 
 
-def day(start: datetime, volume: float) -> dict[str, Any]:
-    return {"intervalMinutes": 1440, "windowStart": iso(start),
-            "dailyVolumeUSD": volume, "openInterestAtEndUSD": 1.0}
+async def test_venue_volume_is_the_last_24_whole_hours():
+    scraper = qfex("/defillama/metrics", {"data": [
+        {"intervalMinutes": 60, "windowStart": iso(datetime.now(timezone.utc)), "dailyVolumeUSD": 20.5}] * 24})
 
-
-async def test_venue_volume_is_the_last_complete_day():
-    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    scraper = QfexScraper(QfexHTTP({"/defillama/metrics": {"data": [
-        day(today - timedelta(days=2), 400.0), day(today - timedelta(days=1), 500.0), day(today, 999.0),
-    ]}}))
-
-    assert await scraper.fetch_venue_volume() == {"spot": None, "perp": Decimal("500.0")}
+    assert await scraper.fetch_venue_volume() == {"spot": None, "perp": Decimal("492.0")}
+    [(_, sent)] = scraper.http.calls
+    begin, end = (datetime.fromisoformat(sent[side]) for side in ("fromISO", "toISO"))
+    assert end - begin == timedelta(days=1) and (end.minute, end.second) == (0, 0)
+    assert int(sent["interval"]) == 3_600 * 10**9

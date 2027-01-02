@@ -9,46 +9,15 @@
 {{ ui.page_header(heading, summary) }}
 
 {% call ui.filters('flow-filters') %}<div class="toolbar">
-  <label class="field">
-    <span class="field-label">Asset</span>
-    <span class="select-shell">
-      <select id="asset" class="select select-polished">
-        {% for a in assets %}<option value="{{ a }}"{% if a == default_asset %} selected{% endif %}>{{ a }}</option>{% endfor %}
-      </select>
-    </span>
-  </label>
-  <label class="field">
-    <span class="field-label">Window</span>
-    <span class="select-shell">
-      <select id="hours" class="select select-polished">
-        <option value="3">3h</option><option value="6" selected>6h</option>
-        <option value="12">12h</option><option value="24">24h</option>
-      </select>
-    </span>
-  </label>
+  {% call ui.picker('asset', 'Asset') %}{% for a in assets %}<option value="{{ a }}"{% if a == default_asset %} selected{% endif %}>{{ a }}</option>{% endfor %}{% endcall %}
+  {{ ui.picker('hours', 'Window', [(3, '3h'), (6, '6h'), (12, '12h'), (24, '24h')], 6) }}
   <div class="field flow-venues">
     <span id="venue-filter-label" class="field-label">Venues</span>
     <div id="venue-filters" class="flex flex-wrap items-center gap-1.5"
          role="group" aria-labelledby="venue-filter-label"></div>
   </div>
-  <label class="field">
-    <span class="field-label">Min |imbalance|</span>
-    <span class="select-shell">
-      <select id="f-imb" class="select select-sm select-polished">
-        <option value="0">Any</option><option value="10">10%</option>
-        <option value="25">25%</option><option value="50">50%</option>
-      </select>
-    </span>
-  </label>
-  <label class="field">
-    <span class="field-label">Min large trades / min</span>
-    <span class="select-shell">
-      <select id="f-lrg" class="select select-sm select-polished">
-        <option value="0">Any</option><option value="5">5</option>
-        <option value="20">20</option><option value="50">50</option>
-      </select>
-    </span>
-  </label>
+  {{ ui.picker('f-imb', 'Min |imbalance|', [(0, 'Any'), (10, '10%'), (25, '25%'), (50, '50%')]) }}
+  {{ ui.picker('f-lrg', 'Min large trades / min', [(0, 'Any'), (5, '5'), (20, '20'), (50, '50')]) }}
   <button id="table-toggle" type="button" aria-expanded="false" aria-controls="table-wrap"
           class="btn btn-secondary flow-detail-toggle">
     Detail <span id="match-count" class="tabular-nums text-faint"></span>
@@ -65,7 +34,7 @@
       <h2 id="imb-title" class="panel-title">Taker imbalance<span class="panel-subtitle">(buys − sells) ÷ volume</span></h2>
     </div>
     <div id="legend" class="legend px-3 pt-2 sm:px-4"></div>
-    <div class="flow-chart-box h-[18rem] md:h-[22rem]">
+    <div class="chart-box h-[18rem] md:h-[22rem]">
       <div id="chart-imb" class="absolute inset-0"></div>
       <div id="empty-imb" class="empty-overlay hidden">
         <p class="empty-state-title" data-empty-title></p>
@@ -79,7 +48,7 @@
       <h2 id="lrg-title" class="panel-title">Large trades<span class="panel-subtitle">$10K+ notional, per minute</span></h2>
     </div>
     <div id="legend-lrg" class="legend px-3 pt-2 sm:px-4"></div>
-    <div class="flow-chart-box h-[12rem] md:h-[11rem]">
+    <div class="chart-box h-[12rem] md:h-[11rem]">
       <div id="chart-lrg" class="absolute inset-0"></div>
       <div id="empty-lrg" class="empty-overlay hidden">
         <p class="empty-state-title" data-empty-title></p>
@@ -114,14 +83,10 @@
     </div>
   </section>
 
-  <details class="disclosure">
-    <summary>How this works</summary>
-    <div class="disclosure-body">
-      <p>The marks on the imbalance line are funding settlement times. Large imb. in the table is the same
-        imbalance, counting only trades of $10K or more.</p>
-      {{ ui.about_note() }}
-    </div>
-  </details>
+  {% call ui.how_it_works() %}
+    <p>The marks on the imbalance line are funding settlement times. Large imb. in the table is the same
+      imbalance, counting only trades of $10K or more.</p>
+  {% endcall %}
 </div>
 {% endblock %}
 

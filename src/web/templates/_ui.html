@@ -31,14 +31,20 @@
 </div>
 {%- endmacro %}
 
-{#- The last line of a page's "How this works": the way to the About page's
-    collection times and, for visitors who may see them (web/referrals.py),
+{#- A page's "How this works": the caller's paragraphs, then the way to the About
+    page's collection times and, for visitors who may see them (web/referrals.py),
     its referral links. -#}
-{% macro about_note() -%}
-<p>How often each kind of data updates is on the <a class="text-body underline underline-offset-4"
-  href="{{ url_for('pages.about') }}">About page</a>
-  {%- if referral_links() %}, along with our <a class="text-body underline underline-offset-4"
-  href="{{ url_for('pages.about') }}#referrals">referral links</a>, which help pay for the server{% endif %}.</p>
+{% macro how_it_works(spacing='') -%}
+<details class="disclosure {{ spacing }}">
+  <summary>How this works</summary>
+  <div class="disclosure-body">
+    {{ caller() }}
+    <p>How often each kind of data updates is on the <a class="text-body underline underline-offset-4"
+      href="{{ url_for('pages.about') }}">About page</a>
+      {%- if referral_links() %}, along with our <a class="text-body underline underline-offset-4"
+      href="{{ url_for('pages.about') }}#referrals">referral links</a>, which help pay for the server{% endif %}.</p>
+  </div>
+</details>
 {%- endmacro %}
 
 {#- Opens our Telegram bot on what the page is about: a kind of alert or an
@@ -65,11 +71,42 @@
 </details>
 {%- endmacro %}
 
+{#- A labelled menu in a toolbar. Options are (value, text) pairs; a call block
+    writes its own <option>s instead.
+
+      {{ ui.picker('hours', 'Window', [(24, '24h'), (48, '48h')], 48) }} -#}
+{% macro picker(id, label, options=(), selected=None, attrs={}) -%}
+<label class="field">
+  <span class="field-label">{{ label }}</span>
+  <span class="select-shell"><select id="{{ id }}" class="select select-polished"{{ attrs | xmlattr }}>
+    {%- for value, text in options %}
+    <option value="{{ value }}"{% if value == selected %} selected{% endif %}>{{ text }}</option>
+    {%- endfor %}
+    {{- caller() if caller is defined -}}
+  </select></span>
+</label>
+{%- endmacro %}
+
+{#- Fee tiers and token discounts by venue, for fees.js to fill. `figure` is what
+    they change on the page: 'price' or 'cost'. -#}
+{% macro fee_settings(id, figure) -%}
+<details id="{{ id }}-fee-settings" class="disclosure mb-6">
+  <summary>Fees &amp; VIP tiers <span id="{{ id }}-fee-summary" class="section-count">Base tiers</span></summary>
+  <div class="disclosure-body">
+    <div class="fee-intro">
+      <p>Your tier and any token discount at each venue; every {{ figure }} and ranking here uses them. Rates are copied from each venue's public schedule, not read from your account, and choices are not saved. Venues change fees, so check the venue's own page, linked on its row, before relying on a rate.</p>
+      <button type="button" id="{{ id }}-fee-reset" class="bracket-btn" hidden>reset</button>
+    </div>
+    <div id="{{ id }}-fee-controls" class="table-card overflow-x-auto scroll-thin" role="region" aria-label="Fee tiers and token discounts by venue, horizontally scrollable" tabindex="0"></div>
+  </div>
+</details>
+{%- endmacro %}
+
 {#- An asset picker's <option>s, grouped by class under crypto, commodities,
     indices and equities headings, each group in the order given. Assets
     carry id, label and asset_class.
 
-      <select id="execution-asset">{{ ui.asset_options(assets, 'BTC') }}</select> -#}
+      {% call ui.picker('execution-asset', 'Asset') %}{{ ui.asset_options(assets, 'BTC') }}{% endcall %} -#}
 {% macro asset_options(assets, selected=None) -%}
 {%- for asset_class, heading in (('crypto', 'Crypto'), ('commodity', 'Commodities'), ('index', 'Indices'), ('equity', 'Equities')) %}
 {%- set members = assets | selectattr('asset_class', 'equalto', asset_class) | list %}

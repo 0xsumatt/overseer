@@ -32,7 +32,6 @@ class Capability(StrEnum):
     LIQUIDITY = "liquidity"
     VENUE_VOLUME = "venue_volume"
     BBO = "bbo"
-    MARKETS = "markets"
 
 
 class UnsupportedCapability(NotImplementedError):
@@ -194,7 +193,7 @@ class BaseExchangeScraper:
             raise RuntimeError(f"{self.exchange} returned an empty book for {symbol}")
         bid = max((self._dec(price), self._dec(size)) for price, size in bids)
         ask = min((self._dec(price), self._dec(size)) for price, size in asks)
-        return TopOfBook(self.exchange, symbol, self.quote_currency,
+        return TopOfBook(self.exchange, self.market_type_for(symbol), symbol, self.quote_currency,
                          ts or datetime.now(timezone.utc), *bid, *ask)
 
     def _snapshot(self, symbol: str, ts: datetime, *, open_interest, volume, mark,

@@ -6,7 +6,6 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import asyncpg
 import pytest
@@ -86,7 +85,7 @@ def _blocks(chat_id: int) -> dict:
 
 
 @pytest.fixture
-async def store(database):
+async def store(database, migrate):
     """The scheduler's storage with several connections, as many people are told
     at once. The market tables are plain ones: hypertables need TimescaleDB."""
     await database.execute(
@@ -100,8 +99,8 @@ async def store(database):
         CREATE TABLE funding_rates (
             exchange text, symbol text, ts timestamptz, rate numeric, interval_hours int);
         """)
-    for migration in ("024_usual_costs", "026_usual_gaps", "027_telegram_alerts", "029_dividends"):
-        await database.execute(Path(f"migrations/{migration}.sql").read_text())
+    for migration in ("024", "026", "027", "029"):
+        await migrate(migration)
     store = Storage("")
     store._pool = await asyncpg.create_pool(
         os.environ["TEST_DATABASE_URL"], min_size=1, max_size=4,

@@ -4,6 +4,12 @@
 {% set heading, summary = 'Funding rates', 'Every perp that trades $1M a day on two exchanges or more.' %}
 {% set description = 'Compare perp funding rates, open interest and volume on hundreds of coins, stocks, funds and commodities across Hyperliquid, Binance, Bybit, Lighter and more.' %}
 {% block content %}
+{% macro type_option(types, name) -%}
+<button type="button" role="menuitemcheckbox" aria-checked="{{ 'false' if types else 'true' }}" tabindex="-1"
+        data-types="{{ types }}" class="menu-item whitespace-nowrap">
+  <span class="mr-auto">{{ name }}</span><span class="tabular-nums text-faint">0</span>
+</button>
+{%- endmacro %}
 {% call ui.page_header(heading, summary) %}
   <div class="segmented segmented-view" role="tablist" aria-label="Funding view" aria-orientation="horizontal">
     <button id="tab-table" type="button" data-view="table" role="tab" aria-selected="true"
@@ -30,58 +36,27 @@
       </button>
       <div id="asset-scope-menu" role="menu" aria-labelledby="asset-scope-label"
            class="popover absolute left-0 top-full z-30 mt-2 hidden w-64 max-w-[calc(100vw-2rem)] p-1">
-        <button type="button" role="menuitemcheckbox" aria-checked="true" tabindex="-1" data-types=""
-                class="menu-item whitespace-nowrap">
-          <span class="mr-auto">All assets</span><span class="tabular-nums text-faint">0</span>
-        </button>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="crypto"
-                class="menu-item whitespace-nowrap">
-          <span class="mr-auto">Crypto</span><span class="tabular-nums text-faint">0</span>
-        </button>
+        {{ type_option('', 'All assets') }}
+        {{ type_option('crypto', 'Crypto') }}
         <div class="mx-2 my-1 border-t border-line-soft" role="separator"></div>
         <div class="px-3 pb-1 pt-2 font-mono text-label uppercase tracking-label text-faint">Traditional</div>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="commodity index equity fx"
-                class="menu-item whitespace-nowrap">
-          <span class="mr-auto">All traditional</span><span class="tabular-nums text-faint">0</span>
-        </button>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="commodity"
-                class="menu-item whitespace-nowrap">
-          <span class="mr-auto">Commodities</span><span class="tabular-nums text-faint">0</span>
-        </button>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="index"
-                class="menu-item whitespace-nowrap">
-          <span class="mr-auto">Indices</span><span class="tabular-nums text-faint">0</span>
-        </button>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="equity"
-                class="menu-item whitespace-nowrap">
-          <span class="mr-auto">Equities</span><span class="tabular-nums text-faint">0</span>
-        </button>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-types="fx"
-                class="menu-item whitespace-nowrap">
-          <span class="mr-auto">Currencies</span><span class="tabular-nums text-faint">0</span>
-        </button>
+        {{ type_option('commodity index equity fx', 'All traditional') }}
+        {{ type_option('commodity', 'Commodities') }}
+        {{ type_option('index', 'Indices') }}
+        {{ type_option('equity', 'Equities') }}
+        {{ type_option('fx', 'Currencies') }}
       </div>
     </div>
-    <label class="field">
-      <span class="field-label">Traded</span>
-      <span class="select-shell">
-        <select id="ftraded" class="select select-polished" title="The least an exchange has to trade of an asset for its rate to show">
-          <option value="1000000" selected>$1M+ a day</option>
-          <option value="10000000">$10M+ a day</option>
-          <option value="100000000">$100M+ a day</option>
-          <option value="0">Any volume</option>
-        </select>
-      </span>
-    </label>
-    <div class="field relative" data-rate-menu>
-      <span id="table-rate-label" class="field-label">Rate</span>
-      <button type="button" data-rate-trigger
-              class="select select-summary flex w-full cursor-pointer items-center"
-              aria-haspopup="menu" aria-expanded="false" aria-controls="table-rate-menu"
-              aria-labelledby="table-rate-label table-rate-value">
-        <span id="table-rate-value" data-rate-value class="w-full truncate">Annualised</span>
+    {{ ui.picker('ftraded', 'Traded', [(1000000, '$1M+ a day'), (10000000, '$10M+ a day'), (100000000, '$100M+ a day'), (0, 'Any volume')],
+                 attrs={'title': 'The least an exchange has to trade of an asset for its rate to show'}) }}
+    <div id="rate-control" class="field relative">
+      <span id="rate-label" class="field-label">Rate</span>
+      <button type="button" class="select select-summary flex w-full cursor-pointer items-center"
+              aria-haspopup="menu" aria-expanded="false" aria-controls="rate-menu"
+              aria-labelledby="rate-label rate-value">
+        <span id="rate-value" class="w-full truncate">Annualised</span>
       </button>
-      <div id="table-rate-menu" role="menu" aria-labelledby="table-rate-label"
+      <div id="rate-menu" role="menu" aria-labelledby="rate-label"
            class="popover absolute right-0 top-full z-30 mt-2 hidden w-56 max-w-[calc(100vw-2rem)] p-1 sm:left-0 sm:right-auto">
         <button type="button" role="menuitemradio" aria-checked="true" tabindex="-1" data-rate-option="apr"
                 class="menu-item">Annualised</button>
@@ -189,28 +164,12 @@
           </select>
         </span>
         <details id="chart-settings" class="history-settings relative">
-          <summary class="select select-summary flex w-full cursor-pointer items-center">Chart settings</summary>
+          <summary class="select select-summary flex w-full items-center">Chart settings</summary>
           <div class="popover mt-2 grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-3 p-3 font-mono text-data
                       sm:absolute sm:right-0 sm:z-30 sm:w-80">
-            <span id="history-rate-label" class="field-label">Rate</span>
-            <div class="relative min-w-0" data-rate-menu>
-              <button type="button" data-rate-trigger
-                      class="select select-summary flex w-full cursor-pointer items-center"
-                      aria-haspopup="menu" aria-expanded="false" aria-controls="history-rate-menu"
-                      aria-labelledby="history-rate-label history-rate-value">
-                <span id="history-rate-value" data-rate-value class="w-full truncate">Annualised</span>
-              </button>
-              <div id="history-rate-menu" role="menu" aria-labelledby="history-rate-label"
-                   class="popover absolute left-0 right-0 top-full z-30 mt-2 hidden p-1">
-                <button type="button" role="menuitemradio" aria-checked="true" tabindex="-1" data-rate-option="apr"
-                        class="menu-item">Annualised</button>
-                <button type="button" role="menuitemradio" aria-checked="false" tabindex="-1" data-rate-option="period"
-                        class="menu-item">Per period</button>
-              </div>
-            </div>
             <label for="hbucket" class="field-label">OI bars</label>
             <span class="select-shell min-w-0">
-              <select id="hbucket" title="OI bar width" class="select select-sm select-polished">
+              <select id="hbucket" title="OI bar width" class="select select-polished">
                 <option value="5">5m bars</option>
                 <option value="15">15m bars</option>
                 <option value="60">1h bars</option>
@@ -240,21 +199,17 @@
   </section>
 </div>
 
-<details class="disclosure mt-6">
-  <summary>How this works</summary>
-  <div class="disclosure-body">
-    <p>Each venue settles on its own interval, so the table compares annualised rates by default.</p>
-    <p>Exchanges give one asset different names, and different assets one name, so markets are matched by name and
-      price.</p>
-    <p>A stock's dividend is paid through funding, by whoever is short, so its rates around one are no profit.
-      “Dividend?” is a guess, for a fund without a date whose longs were paid 0.4% or more in a day. We have no
-      dates for most companies listed outside the US.</p>
-    <p>In the Summary layout the strip runs from −20% to +60%, and a venue beyond either end sits there as a
-      square.</p>
-    <p>History lines are smoothed (EWMA, α = 0.35) unless you pick Raw. The legend always shows the raw rate.</p>
-    {{ ui.about_note() }}
-  </div>
-</details>
+{% call ui.how_it_works('mt-6') %}
+  <p>Each venue settles on its own interval, so the table compares annualised rates by default.</p>
+  <p>Exchanges give one asset different names, and different assets one name, so markets are matched by name and
+    price.</p>
+  <p>A stock's dividend is paid through funding, by whoever is short, so its rates around one are no profit.
+    “Dividend?” is a guess, for a fund without a date whose longs were paid 0.4% or more in a day. We have no
+    dates for most companies listed outside the US.</p>
+  <p>In the Summary layout the strip runs from −20% to +60%, and a venue beyond either end sits there as a
+    square.</p>
+  <p>History lines are smoothed (EWMA, α = 0.35) unless you pick Raw. The legend always shows the raw rate.</p>
+{% endcall %}
 
 <div id="tip" role="tooltip" class="tooltip fixed z-50 hidden w-72 max-w-[calc(100vw-2rem)] p-3"></div>
 {% endblock %}

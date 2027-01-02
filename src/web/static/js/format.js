@@ -18,8 +18,9 @@
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-  const finite = value => value !== null && value !== undefined && value !== ''
-    && typeof value !== 'boolean' && Number.isFinite(Number(value));
+  // Whether the server gave a value at all, and whether it is a number.
+  const supplied = value => value !== null && value !== undefined && value !== '';
+  const finite = value => supplied(value) && typeof value !== 'boolean' && Number.isFinite(Number(value));
 
   const groupedCache = new Map();
   function grouped(digits) {
@@ -61,10 +62,10 @@
   }
 
   // usd(1234.5) → "$1,234.50"; usd(-3, 0) → "−$3".
-  function usd(value, digits = 2, { sign = false } = {}) {
+  function usd(value, digits = 2) {
     if (!finite(value)) return DASH;
     const n = Number(value);
-    return withSign(n < 0, `$${grouped(digits).format(Math.abs(n))}`, sign);
+    return withSign(n < 0, `$${grouped(digits).format(Math.abs(n))}`);
   }
 
   // Three significant figures with K/M/B/T, e.g. 184_300_000 → "184M".
@@ -82,10 +83,10 @@
     }
     return `${text}${suffix}`;
   }
-  function compact(value, { sign = false } = {}) {
+  function compact(value) {
     if (!finite(value)) return DASH;
     const n = Number(value);
-    return withSign(n < 0, compactMagnitude(Math.abs(n)), sign);
+    return withSign(n < 0, compactMagnitude(Math.abs(n)));
   }
   function usdCompact(value, { sign = false } = {}) {
     if (!finite(value)) return DASH;
@@ -156,7 +157,7 @@
   const escape = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
   window.Fmt = Object.freeze({
-    MINUS, DASH,
+    MINUS, DASH, supplied, finite,
     number, percent, signedPercent, bps, feeBps,
     usd, usdCompact, compact, leverage, leverageCap,
     time, date, dateTime, age, escape,

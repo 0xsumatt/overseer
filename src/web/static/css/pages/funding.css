@@ -167,8 +167,6 @@
     grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
     @apply grid gap-1 px-3 pb-3;
   }
-  /* display: grid above outranks the base [hidden] rule. */
-  .funding-summary-detail[hidden] { @apply hidden; }
   .funding-summary-detail .rate-link { @apply block px-2 py-1.5; }
   .funding-summary-detail .rate-venue { @apply block text-label; }
   .funding-summary-detail .rate-value { @apply ml-0; }

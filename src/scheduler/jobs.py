@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -12,7 +13,7 @@ from core.enums import Exchange
 from core.execution_fees import execution_listings
 from core.execution_history import history_samples
 from core.funding_units import resting_rates
-from core.models import OrderBookSnapshot, VenueTvl, VenueVolume, WalletAccount, WalletPosition
+from core.models import VenueTvl, VenueVolume, WalletAccount, WalletPosition
 from core.symbols import VENUE_NAMES, SymbolRegistry
 from data_collection.base import BaseExchangeScraper, Capability
 from data_collection.defillama import DEFILLAMA_TVL, DefiLlamaTvl
@@ -28,14 +29,14 @@ from storage.writers import Storage
 log = logging.getLogger("scheduler")
 
 
-@dataclass(frozen=True)
+@dataclass
 class JobOutcome:
     job_id: str
-    status: str            # 'ok' | 'fail'
-    fetched: int
-    new_rows: int
-    error: str | None
-    ran_at: datetime
+    status: str = "ok"     # 'ok' | 'fail'
+    fetched: int = 0
+    new_rows: int = 0
+    error: str | None = None
+    ran_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 # -- monitoring: heartbeat + edge-triggered alerts ----------------------------
@@ -57,6 +58,19 @@ def _record_and_alert(
         notifier.recovery(outcome.job_id, outcome.fetched, outcome.new_rows)
 
 
+@contextmanager
+def job(job_id: str, storage: Storage, notifier: DiscordNotifier, state: dict[str, str]) -> Iterator[JobOutcome]:
+    """Run a block as a scheduled job, which notes on the outcome what it fetched and
+    stored. An error ends it and is recorded, but never reaches the scheduler."""
+    outcome = JobOutcome(job_id)
+    try:
+        yield outcome
+    except Exception as exc:
+        log.exception("%s failed", job_id)
+        outcome.status, outcome.error = "fail", repr(exc)
+    _record_and_alert(outcome, storage, notifier, state)
+
+
 # -- polls: read one target, store it, return (fetched, new rows) --------------
 
 async def scrape_ohlcv(
@@ -73,9 +87,7 @@ async def scrape_ohlcv(
 async def scrape_orderbook(
     scraper: BaseExchangeScraper, storage: Storage, target: OrderBookTarget
 ) -> tuple[int, int]:
-    book = await scraper.fetch_bbo(target.symbol)
-    snapshot = OrderBookSnapshot(**asdict(book), market_type=scraper.market_type_for(target.symbol))
-    return 1, await storage.write_orderbook_snapshots([snapshot])
+    return 1, await storage.write_orderbook_snapshots([await scraper.fetch_bbo(target.symbol)])
 
 
 async def scrape_funding(
@@ -95,15 +107,8 @@ async def scrape_liquidity(
 
 
 async def run_poll(poll, scraper, storage, notifier, state, target) -> None:
-    """One poll as a scheduled job; it never raises into the scheduler."""
-    ran_at = datetime.now(timezone.utc)
-    try:
-        fetched, new_rows = await poll(scraper, storage, target)
-        outcome = JobOutcome(target.job_id, "ok", fetched, new_rows, None, ran_at)
-    except Exception as exc:
-        log.exception("scrape failed: %s", target.job_id)
-        outcome = JobOutcome(target.job_id, "fail", 0, 0, repr(exc), ran_at)
-    _record_and_alert(outcome, storage, notifier, state)
+    with job(target.job_id, storage, notifier, state) as run:
+        run.fetched, run.new_rows = await poll(scraper, storage, target)
 
 
 # -- sweeps: one job over many venues or accounts ------------------------------
@@ -143,7 +148,7 @@ def _alert_venue_errors(
 async def scrape_venue_volume(
     scrapers: dict, storage: Storage, notifier: DiscordNotifier, state: dict[str, str]
 ) -> JobOutcome:
-    """Daily venue-wide volume sweep — ONE job, sequential across venues (each
+    """Hourly venue-wide volume sweep — ONE job, sequential across venues (each
     call rides its venue's own limiter, so it can't collide with the polling
     herd), legs merged per exchange (binance spot+perp venues -> one row)."""
     ran_at = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
@@ -174,8 +179,8 @@ async def scrape_venue_volume(
     try:
         new_rows = await storage.write_venue_volume(records)
     except Exception as exc:
-        return JobOutcome("venue_volume:daily", "fail", fetched, 0, repr(exc), ran_at)
-    return _sweep_outcome("venue_volume:daily", records, fetched, new_rows,
+        return JobOutcome("venue_volume:hourly", "fail", fetched, 0, repr(exc), ran_at)
+    return _sweep_outcome("venue_volume:hourly", records, fetched, new_rows,
                           [f"{venue}: {error}" for venue, error in errors.items()], ran_at)
 
 
@@ -385,17 +390,9 @@ async def run_usual_costs(
     """Boil each asset's last day of captures down to its usual costs, for the
     asset pages: one asset at a time, as all of them at once is half a million
     rows to sort."""
-    job_id = "usual_costs:hourly"
-    ran_at = datetime.now(timezone.utc)
-    written = 0
-    try:
+    with job("usual_costs:hourly", storage, notifier, state) as run:
         for asset in assets:
-            written += await storage.refresh_usual_costs(asset, ran_at - USUAL_COSTS_WINDOW)
-        outcome = JobOutcome(job_id, "ok", written, 0, None, ran_at)
-    except Exception as exc:
-        log.exception("usual costs refresh failed")
-        outcome = JobOutcome(job_id, "fail", written, 0, repr(exc), ran_at)
-    _record_and_alert(outcome, storage, notifier, state)
+            run.fetched += await storage.refresh_usual_costs(asset, run.ran_at - USUAL_COSTS_WINDOW)
 
 
 def _fmt_px(value: Decimal) -> str:
@@ -436,7 +433,7 @@ async def check_funding_units(
         markets = (
             (row["exchange"], row["rate"], row["interval_hours"])
             for row in rows
-            if registry.metadata(registry.asset_for(row["symbol"]) or row["symbol"]).family == "crypto"
+            if registry.metadata(registry.asset_for(row["symbol"]) or row["symbol"]).asset_class == "crypto"
         )
         for resting in resting_rates(markets):
             key = f"units:{kind}:{resting.exchange}"

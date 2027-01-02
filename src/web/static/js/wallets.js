@@ -19,26 +19,20 @@ const fillRow = r => `
   </tr>`;
 
 let fillsAsOf = 0;   // the snapshot on screen; another worker's can be older
-async function loadFills({ refresh = null } = {}) {
-  try {
-    const data = await Overseer.requestJSON('/api/wallet-fills', { refresh });
-    if (data.as_of >= fillsAsOf) {
-      fillsAsOf = data.as_of;
-      document.getElementById('fills-scope').textContent =
-        `Last ${data.days} days · all assets · base units · as of ${Fmt.time(data.as_of, { seconds: false })}`;
-      const rows = new Map(data.wallets.map(w => [w.label, w.rows]));
-      document.querySelectorAll('[data-fill-history]').forEach(body => {
-        const fills = rows.get(body.dataset.fillHistory) || [];
-        body.innerHTML = fills.length
-          ? fills.map(fillRow).join('')
-          : `<tr><td colspan="4" class="empty-cell">No fills for this wallet in the last ${data.days} days.</td></tr>`;
-      });
-    }
-    walletState.ready('fills');
-  } catch (error) {
-    walletState.error('Fill history', loadFills, 'fills');
-  }
-}
+const loadFills = walletState.loader('Fill history', 'fills',
+  refresh => Overseer.requestJSON('/api/wallet-fills', { refresh }), data => {
+    if (data.as_of < fillsAsOf) return;
+    fillsAsOf = data.as_of;
+    document.getElementById('fills-scope').textContent =
+      `Last ${data.days} days · all assets · base units · as of ${Fmt.time(data.as_of, { seconds: false })}`;
+    const rows = new Map(data.wallets.map(w => [w.label, w.rows]));
+    document.querySelectorAll('[data-fill-history]').forEach(body => {
+      const fills = rows.get(body.dataset.fillHistory) || [];
+      body.innerHTML = fills.length
+        ? fills.map(fillRow).join('')
+        : `<tr><td colspan="4" class="empty-cell">No fills for this wallet in the last ${data.days} days.</td></tr>`;
+    });
+  });
 Overseer.poll(loadFills, 600);
 
 // ---- positions: each wallet's open perps in its newest snapshot ------------
@@ -97,16 +91,12 @@ if (positionsBody) {
       ? `Open perps · ${POSITION_ROWS} of ${Fmt.number(rows.length, 0)} shown` : 'Open perps · a snapshot every 5 minutes';
   };
 
-  const loadPositions = async ({ refresh = null } = {}) => {
-    try {
-      positionsData = await Overseer.requestJSON('/api/wallet-positions', { refresh });
-      document.getElementById('positions-cards').innerHTML = positionsData.wallets.map(positionCard).join('');
+  const loadPositions = walletState.loader('Positions', 'positions',
+    refresh => Overseer.requestJSON('/api/wallet-positions', { refresh }), data => {
+      positionsData = data;
+      document.getElementById('positions-cards').innerHTML = data.wallets.map(positionCard).join('');
       renderPositions();
-      walletState.ready('positions');
-    } catch (error) {
-      walletState.error('Positions', loadPositions, 'positions');
-    }
-  };
+    });
 
   for (const id of ['positions-wallet', 'positions-sort']) {
     walletFilters.bindSelect(document.getElementById(id), renderPositions);
@@ -122,7 +112,6 @@ if (feedBody) {
   // Ids on screen after the last refresh, so arrivals since can be marked;
   // null until the first render and after a filter change.
   let feedSeen = null;
-  let feedRequest = 0;
 
   const feedRow = (f, fresh) => `
     <tr class="feed-row${fresh ? ' feed-new' : ''}">
@@ -137,31 +126,25 @@ if (feedBody) {
       <td class="num text-dim">${priceText(f.price)}</td>
     </tr>`;
 
-  const loadFeed = async ({ refresh = null } = {}) => {
-    const request = ++feedRequest;
+  const loadFeed = walletState.loader('Live fills', 'feed', refresh => {
     const wallet = document.getElementById('feed-wallet').value;
     const query = new URLSearchParams({ min_usd: document.getElementById('feed-min').value, limit: 100 });
     if (wallet) query.set('wallet', wallet);
-    try {
-      const data = await Overseer.requestJSON(`/api/wallet-feed?${query}`, { refresh });
-      if (request !== feedRequest) return;
-      const hint = data.min_usd > 0 ? ' Choose a smaller minimum size.' : '';
-      feedBody.innerHTML = data.fills.length
-        ? data.fills.map(f => feedRow(f, feedSeen !== null && !feedSeen.has(f.id))).join('')
-        : `<tr><td colspan="9" class="empty-cell">No fills of at least ${Fmt.usdCompact(data.min_usd)}${
-            data.wallet ? ` by ${escapeHtml(data.wallet)}` : ''} in the last ${data.hours}h.${hint}</td></tr>`;
-      feedSeen = new Set(data.fills.map(f => f.id));
-      // The tint paints first, then fades as the class goes; with reduced
-      // motion it stays until the next refresh instead.
-      if (!reduceMotion.matches) {
-        requestAnimationFrame(() => requestAnimationFrame(() =>
-          feedBody.querySelectorAll('.feed-new').forEach(row => row.classList.remove('feed-new'))));
-      }
-      walletState.ready('feed');
-    } catch (error) {
-      if (request === feedRequest) walletState.error('Live fills', loadFeed, 'feed');
+    return Overseer.requestJSON(`/api/wallet-feed?${query}`, { refresh });
+  }, data => {
+    const hint = data.min_usd > 0 ? ' Choose a smaller minimum size.' : '';
+    feedBody.innerHTML = data.fills.length
+      ? data.fills.map(f => feedRow(f, feedSeen !== null && !feedSeen.has(f.id))).join('')
+      : `<tr><td colspan="9" class="empty-cell">No fills of at least ${Fmt.usdCompact(data.min_usd)}${
+          data.wallet ? ` by ${escapeHtml(data.wallet)}` : ''} in the last ${data.hours}h.${hint}</td></tr>`;
+    feedSeen = new Set(data.fills.map(f => f.id));
+    // The tint paints first, then fades as the class goes; with reduced
+    // motion it stays until the next refresh instead.
+    if (!reduceMotion.matches) {
+      requestAnimationFrame(() => requestAnimationFrame(() =>
+        feedBody.querySelectorAll('.feed-new').forEach(row => row.classList.remove('feed-new'))));
     }
-  };
+  });
 
   for (const id of ['feed-wallet', 'feed-min']) {
     walletFilters.bindSelect(document.getElementById(id), () => {
@@ -287,7 +270,7 @@ async function loadWallets({ refresh = null } = {}) {
   }
 }
 
-// ---- share meters: wallet 24h notional vs venue 24h volume ------------------
+// ---- share meters: wallet 24h notional vs venue 24h volume, perps only ------
 // Radial meter, not a 2-slice pie: one filled arc on a muted same-hue track,
 // the share % as the figure. Entity hues match the flow lines above.
 function meter(w) {
@@ -299,7 +282,7 @@ function meter(w) {
   return `
   <div class="kpi flex flex-col items-start gap-3 md:flex-row md:items-center">
     <div class="relative h-24 w-24 shrink-0" role="img" style="color:${color}"
-         aria-label="${escapeHtml(w.label)} is ${pct == null ? 'unknown' : shown} of ${escapeHtml(labelFor(w.venue))} 24h volume">
+         aria-label="${escapeHtml(w.label)} is ${pct == null ? 'unknown' : shown} of ${escapeHtml(labelFor(w.venue))} 24h perp volume">
       <svg viewBox="0 0 84 84" class="h-full w-full" aria-hidden="true">
         <circle cx="42" cy="42" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.15" stroke-width="8"/>
         <circle cx="42" cy="42" r="${r}" fill="none" stroke="currentColor" stroke-width="8"
@@ -323,17 +306,12 @@ function meter(w) {
   </div>`;
 }
 
-async function loadShare({ refresh = null } = {}) {
-  try {
-    const rows = await Overseer.requestJSON('/api/wallet-share', { refresh });
+const loadShare = walletState.loader('Wallet share', 'share',
+  refresh => Overseer.requestJSON('/api/wallet-share', { refresh }), rows => {
     // Colour and line style per label, as on the chart lines, so a wallet
     // looks the same everywhere on this page.
     document.getElementById('wshare').innerHTML = rows.map(meter).join('');
-    walletState.ready('share');
-  } catch (error) {
-    walletState.error('Wallet share', loadShare, 'share');
-  }
-}
+  });
 
 // ---- maker / taker: how much of each wallet's flow crossed the spread ------
 const MIX_STATUS = {
@@ -383,9 +361,8 @@ function mixCard(w, rule) {
   </div>`;
 }
 
-async function loadMix({ refresh = null } = {}) {
-  try {
-    const data = await Overseer.requestJSON('/api/wallet-maker-taker', { refresh });
+const loadMix = walletState.loader('Maker / taker', 'mix',
+  refresh => Overseer.requestJSON('/api/wallet-maker-taker', { refresh }), data => {
     document.getElementById('mix-cards').innerHTML = data.wallets.map(w => mixCard(w, data)).join('');
     mixHandles.forEach(h => mixChart.removeSeries(h));
     mixHandles = [];
@@ -407,11 +384,7 @@ async function loadMix({ refresh = null } = {}) {
     });
     mixReadout.set(entries);
     mixChart.timeScale().fitContent();
-    walletState.ready('mix');
-  } catch (error) {
-    walletState.error('Maker / taker', loadMix, 'mix');
-  }
-}
+  });
 
 for (const id of ['wsym', 'whours', 'wseries']) {
   walletFilters.bindSelect(document.getElementById(id), loadWallets);

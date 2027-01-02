@@ -19,6 +19,7 @@ from core.asset_summary import (
 from core.execution_fees import execution_listings
 from core.execution_history import HISTORY_NOTIONALS, history_assets
 from core.price_gaps import usual_gaps
+from core.symbols import VENUE_NAMES
 from core.trade_links import trade_url
 from data_collection.exchanges.registry import REGISTRY
 from web.pictures import cost_picture, picture_response, picture_url
@@ -69,8 +70,7 @@ def dividends() -> Dividends:
         registry, store, now = current_app.extensions["symbols"], _store(), datetime.now(UTC)
         assets = history_assets(registry)
         return Dividends(registry, now, store.dividend_calendar(assets, (now - PAYMENTS_FOR).date()),
-                         store.funding_series_multi(stock_symbols(registry, assets),
-                                                    int(PAYMENTS_FOR.total_seconds() // 3600)))
+                         store.settled_funding_rates([*VENUE_NAMES], stock_symbols(registry, assets), now - PAYMENTS_FOR))
     return _memo("dividends", read)
 
 

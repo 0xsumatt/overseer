@@ -43,7 +43,7 @@ class BybitSpotScraper(BaseExchangeScraper):
     category: ClassVar[str] = "spot"
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDT
     capabilities: ClassVar[frozenset[Capability]] = frozenset(
-        {Capability.OHLCV, Capability.VENUE_VOLUME, Capability.BBO, Capability.MARKETS}
+        {Capability.OHLCV, Capability.VENUE_VOLUME, Capability.BBO}
     )
     rate_limit: ClassVar[tuple[int, int]] = (300, 10)
     # instruments-info lists only Trading markets unless asked for one other

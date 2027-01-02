@@ -167,7 +167,7 @@ class AlertBot:
         self._telegram = telegram
         self._storage = storage
         # What people call each asset -> its id, crypto first; '' is every asset.
-        captured = sorted(history_assets(registry), key=lambda asset: registry.metadata(asset).family != "crypto")
+        captured = sorted(history_assets(registry), key=lambda asset: registry.metadata(asset).asset_class != "crypto")
         self._assets = {"any": ""} | {asset.lower(): asset for asset in captured}
         self._owed: dict[int, float] = {}
 

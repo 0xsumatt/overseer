@@ -7,8 +7,6 @@ from threading import Event
 
 import pytest
 
-from core.positions import PositionReadError
-from core.position_tokens import validate_token
 from core.symbols import SymbolRegistry
 from flask import Flask
 from web.position_reader import PositionReader
@@ -117,12 +115,6 @@ def test_missing_or_stale_fx_never_implies_a_stablecoin_dollar_peg():
     assert result["totals"]["funding"] == [{"currency": "USDC", "amount": "4"}]
 
 
-@pytest.mark.parametrize("token", ["0x" + "a" * 64, "signer-private-key", "ro:2:single:9999999999:" + "a" * 32, "ro:1:single:1:" + "a" * 32])
-def test_lighter_credentials_must_be_unexpired_read_only_and_account_scoped(token):
-    with pytest.raises(PositionReadError):
-        validate_token(token, "1")
-
-
 @pytest.fixture
 def anonymous_app():
     app = Flask(__name__)
@@ -157,7 +149,10 @@ def test_anonymous_aggregate_has_no_database_login_cookie_or_server_watchlist(an
     assert first.post("/api/positions/aggregate", json=aggregate_body()).get_json()["accounts"] == []
 
 
-@pytest.mark.parametrize("credential", ["0x" + "a" * 64, "trading-private-key", "ro:2:single:9999999999:" + "a" * 32])
+@pytest.mark.parametrize("credential", [
+    "0x" + "a" * 64, "trading-private-key",
+    "ro:2:single:9999999999:" + "a" * 32, "ro:123:single:1:" + "a" * 32,      # another account's; expired
+])
 def test_credentials_rejected_without_echo_or_cookie(anonymous_app, credential):
     client = anonymous_app.test_client()
     response = client.post("/api/positions/read", json={

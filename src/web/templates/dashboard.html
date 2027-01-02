@@ -3,6 +3,17 @@
 {% block title %}Perp prices, spreads and volume across exchanges · Overseer{% endblock %}
 {% set heading, summary = 'Cross-venue prices', 'Compare one market across venues, or chart up to four assets side by side.' %}
 {% block content %}
+{# A panel's title and the [+] and [−] that dashboard.js labels and runs. #}
+{% macro panel_head(title, subtitle=None) -%}
+<div class="panel-header">
+  <h2 class="panel-title">{{ title }}{% if subtitle %}<span class="panel-subtitle">{{ subtitle }}</span>{% endif %}</h2>
+  <div class="panel-actions">
+    {{ caller() if caller is defined }}
+    <button type="button" data-max class="bracket-btn"></button>
+    <button type="button" data-collapse class="bracket-btn"></button>
+  </div>
+</div>
+{%- endmacro %}
 {% call ui.page_header(heading, summary, title_id='dashboard-title') %}
   <div class="segmented segmented-view" role="group" aria-label="Dashboard view">
     <button id="view-overview" type="button" aria-pressed="true">Overview</button>
@@ -128,46 +139,19 @@
     </div>
   </section>
 
-  <div class="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-    <section data-panel="volume" data-panel-label="24h volume by venue"
+  <div class="mt-6 grid gap-4 md:grid-cols-2">
+    <section data-panel="volume" data-panel-label="24h perp volume by venue"
              class="chart-card flex h-[18rem] flex-col sm:h-[21rem]">
-      <div class="panel-header">
-        <h2 class="panel-title">24h volume by venue</h2>
-        <div class="panel-actions">
-          <button type="button" data-max class="bracket-btn"></button>
-          <button type="button" data-collapse class="bracket-btn"></button>
-        </div>
-      </div>
+      {{ panel_head('24h perp volume by venue') }}
       <div data-panel-body class="panel-body flex min-h-0 flex-1 flex-col gap-3">
         <p class="meta-line"><span>CEX share <span id="cex-share" class="tabular-nums text-body">—</span></span><span>Binance and Bybit</span></p>
         <div id="vol-bars" class="scroll-thin scroll-fade min-h-0 flex-1 space-y-2 overflow-y-auto pr-3"></div>
       </div>
     </section>
 
-    <section data-panel="oi" data-panel-label="open interest by asset"
-             class="chart-card flex h-[18rem] flex-col sm:h-[21rem]">
-      <div class="panel-header">
-        <h2 class="panel-title">Open interest by asset</h2>
-        <div class="panel-actions">
-          <button type="button" data-max class="bracket-btn"></button>
-          <button type="button" data-collapse class="bracket-btn"></button>
-        </div>
-      </div>
-      <div data-panel-body class="panel-body flex min-h-0 flex-1 flex-col gap-3">
-        <p class="meta-line"><span>Notional</span><span>summed across perp venues</span></p>
-        <div id="oi-bars" class="scroll-thin scroll-fade min-h-0 flex-1 space-y-2 overflow-y-auto pr-3"></div>
-      </div>
-    </section>
-
     <section data-panel="basis" data-panel-label="basis snapshot"
-             class="chart-card flex h-[18rem] flex-col overflow-hidden sm:h-[21rem] md:col-span-2 xl:col-span-1">
-      <div class="panel-header">
-        <h2 class="panel-title">Basis snapshot</h2>
-        <div class="panel-actions">
-          <button type="button" data-max class="bracket-btn"></button>
-          <button type="button" data-collapse class="bracket-btn"></button>
-        </div>
-      </div>
+             class="chart-card flex h-[18rem] flex-col overflow-hidden sm:h-[21rem]">
+      {{ panel_head('Basis snapshot') }}
       <div data-panel-body class="flex min-h-0 flex-1 flex-col">
         <p class="meta-line mx-3 pb-1 pt-3 sm:mx-4"><span>Binance spot vs perp</span><span>latest 1m bar</span></p>
         <div id="basis-scroll" class="scroll-thin scroll-fade min-h-0 flex-1 overflow-y-auto">
@@ -182,15 +166,9 @@
 
   <section data-panel="volume-oi" data-panel-label="volume to open interest chart"
            class="chart-card mt-6 flex h-[24rem] flex-col overflow-hidden sm:h-[27rem]">
-    <div class="panel-header">
-      <h2 class="panel-title">Reported volume / open interest<span
-          class="panel-subtitle">tracked perps · × per day</span></h2>
-      <div class="panel-actions">
-        <span id="volume-oi-status" class="mr-2 font-mono text-label text-faint" role="status"></span>
-        <button type="button" data-max class="bracket-btn"></button>
-        <button type="button" data-collapse class="bracket-btn"></button>
-      </div>
-    </div>
+    {% call panel_head('Reported volume / open interest', 'tracked perps · × per day') %}
+    <span id="volume-oi-status" class="mr-2 font-mono text-label text-faint" role="status"></span>
+    {% endcall %}
     <div data-panel-body class="flex min-h-0 flex-1 flex-col">
       <div id="volume-oi-legend" class="legend px-3 pt-2 sm:px-4"></div>
       <div class="relative min-h-0 flex-1">
@@ -215,24 +193,15 @@
   <div id="chart-grid" class="market-chart-grid grid gap-4 xl:grid-cols-2" data-chart-count="1"></div>
 </div>
 
-<details class="disclosure mt-6">
-  <summary>How this works</summary>
-  <div class="disclosure-body">
-    <p>Realised volatility isn't annualised. Each point covers the rolling window before it: 100 × the square root
-      of the summed squared 1-minute log returns. “cov.” is how much of that window has data, and the line breaks
-      where candles are missing.</p>
-    <p>Some Extended markets have no order book, so their spread is what market makers quote rather than resting
-      orders.</p>
-    {{ ui.about_note() }}
-  </div>
-</details>
+{% call ui.how_it_works('mt-6') %}
+  <p>Realised volatility isn't annualised. Each point covers the rolling window before it: 100 × the square root
+    of the summed squared 1-minute log returns. “cov.” is how much of that window has data, and the line breaks
+    where candles are missing.</p>
+  <p>Some Extended markets have no order book, so their spread is what market makers quote rather than resting
+    orders.</p>
+{% endcall %}
 
-{%- set dashboard_config = {'series': []} %}
-{%- for s in series %}
-  {%- set _ = dashboard_config.series.append({'exchange': s.exchange, 'market_type': s.market_type,
-      'symbol': s.symbol, 'interval': s.interval, 'asset': s.asset}) %}
-{%- endfor %}
-<script id="dashboard-config" type="application/json">{{ dashboard_config | tojson }}</script>
+<script id="dashboard-config" type="application/json">{{ {'series': series} | tojson }}</script>
 {% endblock %}
 
 {% block scripts %}

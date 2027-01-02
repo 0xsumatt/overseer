@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
+from core.execution import BookLevel, DepthBook
 from core.symbols import SymbolRegistry, read_symbols
 from data_collection.execution import ExecutionDepth
 from data_collection.execution_reader import ExecutionReader
@@ -26,12 +29,14 @@ class FakeHTTP:
     def __init__(self, responses):
         self.responses = responses
         self.calls = []   # (url, what was sent)
+        self.weights = []
         self.pauses = []
         self.closed = False
 
-    async def get_json(self, url, *, params=None, json=None, **_):
+    async def get_json(self, url, *, params=None, json=None, weight=1.0, **_):
         sent = params or json or {}
         self.calls.append((url, sent))
+        self.weights.append(weight)
         if isinstance(self.responses, list):
             answer = self.responses.pop(0)
         else:
@@ -51,6 +56,28 @@ class FakeHTTP:
         self.closed = True
 
 
+class FakeStore:
+    """Keeps what each write was given, by the write's name."""
+
+    def __init__(self):
+        self.written = defaultdict(list)
+
+    def __getattr__(self, name):
+        async def write(records):
+            self.written[name] += records
+            return len(records)
+        return write
+
+
+def answering(answers):
+    """An async read that gives `answers[key]`, or raises it if it is an error."""
+    async def read(key):
+        if isinstance(answers[key], Exception):
+            raise answers[key]
+        return answers[key]
+    return read
+
+
 class FakeNotifier:
     def __init__(self):
         self.messages, self.channels, self.failures = [], [], []
@@ -64,6 +91,13 @@ class FakeNotifier:
 
     def recovery(self, job_id, fetched, new_rows):
         self.messages.append(f"recovered {job_id}")
+
+
+def flat_book(venue, bid, ask, *, symbol="BTC", currency="USD", at=None):
+    """A venue's book with a million at one price on each side, read now or `at` a time."""
+    deep = Decimal(1_000_000)
+    return DepthBook(venue, symbol, currency, at or datetime.now(timezone.utc),
+                     (BookLevel(Decimal(bid), deep),), (BookLevel(Decimal(ask), deep),))
 
 
 def depth_provider(http):

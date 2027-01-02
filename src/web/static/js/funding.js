@@ -820,17 +820,15 @@ document.getElementById('highlights').addEventListener('click', e => {
   window.open(el.dataset.href2, '_blank', 'noopener');
 });
 
-const rateMenus = [...document.querySelectorAll('[data-rate-menu]')].map(control => optionMenu(control,
+const markRates = optionMenu(document.getElementById('rate-control'),
   option => option.dataset.rateOption === rateMode,
-  option => setRateMode(option.dataset.rateOption)));
+  option => setRateMode(option.dataset.rateOption));
 
 function setRateMode(mode, redraw = true) {
   rateMode = mode;
   fundingFilters.set('rate', rateMode === 'apr' ? null : rateMode);
-  rateMenus.forEach(mark => mark());
-  document.querySelectorAll('[data-rate-value]').forEach(value => {
-    value.textContent = rateMode === 'period' ? 'Per period' : 'Annualised';
-  });
+  markRates();
+  document.getElementById('rate-value').textContent = rateMode === 'period' ? 'Per period' : 'Annualised';
   document.getElementById('table-help').textContent = tableHelpText(comparedVenues.size === 1);
   updateHistoryHelp();
   if (redraw) {

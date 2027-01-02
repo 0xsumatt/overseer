@@ -103,6 +103,25 @@
         });
         renderState();
       },
+      // The load() of one part of the page: asks, then draws the answer unless a
+      // newer call has begun meanwhile. draw() returns what to say where there is
+      // nothing to show, as for empty().
+      loader(resource, key, ask, draw) {
+        let newest = 0;
+        const load = async ({ refresh = null } = {}) => {
+          const call = ++newest;
+          try {
+            const answer = await ask(refresh);
+            if (call !== newest) return;
+            const gap = draw(answer);
+            if (gap) this.empty(gap, key);
+            else this.ready(key);
+          } catch (error) {
+            if (call === newest) this.error(resource, load, key);
+          }
+        };
+        return load;
+      },
     };
   }
 

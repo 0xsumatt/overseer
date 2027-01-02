@@ -31,7 +31,7 @@ class BinanceSpotScraper(BaseExchangeScraper):
     market_type: ClassVar[MarketType] = MarketType.SPOT
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDT
     capabilities: ClassVar[frozenset[Capability]] = frozenset(
-        {Capability.OHLCV, Capability.VENUE_VOLUME, Capability.BBO, Capability.MARKETS}
+        {Capability.OHLCV, Capability.VENUE_VOLUME, Capability.BBO}
     )
     rate_limit: ClassVar[tuple[int, int]] = (6000, 120)
     _klines_path: ClassVar[str] = "/api/v3/klines"

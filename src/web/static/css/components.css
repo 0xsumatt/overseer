@@ -46,7 +46,7 @@
   .menu-item {
     @apply flex min-h-9 w-full items-center gap-2 rounded px-3 text-left font-mono text-data text-dim transition-colors hover:bg-panel2 hover:text-body;
   }
-  .menu-item:is([aria-current="page"], [aria-checked="true"], [aria-selected="true"], [data-active="true"]) {
+  .menu-item:is([aria-current="page"], [aria-checked="true"], [data-active="true"]) {
     @apply bg-panel2 text-body;
     box-shadow: inset 2px 0 0 theme('colors.phosphor');
   }
@@ -117,6 +117,11 @@
 
   .caption { @apply font-sans text-data text-dim; }
 
+  /* A quiet link inside data: an asset, an account, a source. */
+  .asset-link {
+    @apply underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;
+  }
+
   /* Units and case-sensitive abbreviations keep their case inside spaced
      capitals: "Gap, <span class="unit">bps</span>" reads GAP, bps and a
      24h toggle reads 24h, never 24H. */
@@ -154,6 +159,9 @@
   .panel-subtitle { @apply ml-2 font-normal text-label text-faint; }
   .panel-actions { @apply ml-auto flex items-center gap-1; }
   .panel-body { @apply p-3 sm:p-4; }
+  /* Around a chart that sizes itself: give it a definite height, for the canvas
+     to fill absolutely. */
+  .chart-box { @apply relative mx-1 mb-1 mt-2; }
   /* A toggle in a panel header is a size smaller, so that header keeps the
      same 44px as every other. */
   .panel-header .segmented { min-height: 2.125rem; }
@@ -167,7 +175,7 @@
   /* Phones fold a page's filters behind one summary line (ui.filters with
      Overseer.filtersFold); from 640px the fold dissolves and the filters sit
      on the page as usual. */
-  .filters-summary { @apply mb-5 flex min-h-11 cursor-pointer flex-col items-start gap-1 py-2; }
+  .filters-summary { @apply mb-5 flex min-h-11 flex-col items-start gap-1 py-2; }
   .filters[open] > .filters-summary { @apply mb-3; }
   .filters-title { @apply font-mono text-label uppercase tracking-label text-body; }
   .filters-selection { @apply font-mono text-data text-dim; }
@@ -196,9 +204,6 @@
   .input { @apply placeholder:text-faint; }
   /* A value the page cannot use; the message beside it says what to enter. */
   .input[aria-invalid="true"] { @apply border-loss; }
-
-  /* Dense filter rows use tighter padding at the same height. */
-  .select-sm { min-height: 2.25rem; @apply px-2 py-1; }
 
   /* Keep native keyboard/mobile pickers; normalise only the closed control. */
   .select-shell { @apply relative inline-flex min-w-0 items-center; }
@@ -229,11 +234,7 @@
   .select-polished optgroup {
     text-align: left;
   }
-  .select-summary {
-    list-style: none;
-    @apply relative justify-start rounded-md pl-3 pr-9 text-left;
-  }
-  .select-summary::-webkit-details-marker { display: none; }
+  .select-summary { @apply relative justify-start rounded-md pl-3 pr-9 text-left; }
 
   /* ---- actions ---------------------------------------------------------- */
   /* Write labels in sentence case; the component supplies the uppercase
@@ -279,16 +280,16 @@
   .segmented {
     @apply inline-flex min-h-9 max-w-full items-stretch gap-0.5 rounded-md border border-line bg-panel p-0.5;
   }
-  .segmented > :is(button, a) {
+  .segmented > button {
     @apply inline-flex min-w-0 flex-auto items-center justify-center whitespace-nowrap rounded px-3 font-mono text-data uppercase tracking-label text-dim transition-colors hover:text-body;
   }
-  .segmented > :is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"]) {
+  .segmented > :is([aria-pressed="true"], [aria-selected="true"]) {
     @apply bg-panel2 text-body;
     box-shadow: inset 0 0 0 1px theme('colors.line-strong');
   }
   /* The page's main view switch, in the page header: inverse video, the one
      toggle filled with the accent. One per page at most. */
-  .segmented-view > :is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"]) {
+  .segmented-view > :is([aria-pressed="true"], [aria-selected="true"]) {
     @apply bg-phosphor font-semibold text-ink hover:text-ink;
     box-shadow: none;
   }
@@ -404,6 +405,14 @@
     background-color: color-mix(in srgb, theme('colors.panel2') 40%, theme('colors.panel'));
   }
   .data-table thead .sticky-col { @apply z-20; }
+  @media (max-width: 639px) {
+    /* It needs an edge once figures scroll beneath it; the header cell keeps its
+       bottom rule too. The fee table stacks instead of scrolling. */
+    .data-table:not(.fee-table) tbody .sticky-col { box-shadow: inset -1px 0 0 theme('colors.line'); }
+    .data-table:not(.fee-table) thead .sticky-col {
+      box-shadow: inset -1px 0 0 theme('colors.line'), inset 0 -1px 0 theme('colors.line');
+    }
+  }
   /* The winner: a whole row (tr) or one cell (td). A background image sits
      over a sticky cell's opaque surface, so the tint spans the row. */
   .data-table :is(tr[data-best="true"] > :is(td, th), td[data-best="true"]) {
@@ -426,8 +435,6 @@
   }
   .venue-meta > details { grid-column: 2; grid-row: 1; @apply min-w-0 text-label text-dim; }
   .venue-meta > details[open] { grid-column: 1 / -1; grid-row: 2; }
-  .venue-meta > details > summary { list-style: none; cursor: pointer; }
-  .venue-meta > details > summary::-webkit-details-marker { display: none; }
 
   /* Fee settings (Execution, Margin; fees.js): one row per venue with its
      tier, token discount, the taker fee they give and links to the venue's
@@ -441,7 +448,6 @@
   .data-table .fee-docs { @apply whitespace-nowrap text-right; }
   .fee-table .select-shell { @apply w-full; }
   .fee-table .select { @apply w-full; min-width: 0; text-overflow: ellipsis; }
-  .fee-fixed { @apply text-dim; }
   .fee-none { @apply text-faint; }
   .fee-rate { @apply text-body; }
   .fee-was { @apply text-faint; }
@@ -484,7 +490,6 @@
   }
   .notice[data-tone="warning"] { @apply border-warn/40 bg-warn/10 text-warn; }
   .notice[data-tone="error"] { @apply border-loss/40 bg-loss/10 text-loss; }
-  .notice[data-tone="success"] { @apply border-gain/40 bg-gain/10 text-gain; }
 
   .empty-state { @apply flex flex-col items-start gap-1 px-3 py-8 font-mono sm:px-4; }
   .empty-state-title { @apply text-data text-body; }
@@ -536,9 +541,8 @@
      summary's text, after the bracket. */
   .disclosure { @apply min-w-0; }
   .disclosure > summary {
-    @apply flex min-h-9 w-fit max-w-full cursor-pointer list-none items-center gap-2 font-mono text-label text-dim transition-colors hover:text-body;
+    @apply flex min-h-9 w-fit max-w-full items-center gap-2 font-mono text-label text-dim transition-colors hover:text-body;
   }
-  .disclosure > summary::-webkit-details-marker { display: none; }
   .disclosure > summary::before {
     content: '[+]';
     content: '[+]' / '';

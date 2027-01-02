@@ -1,7 +1,7 @@
 """Web app factory.
 
-    flask --app web:create_app run --debug            # dev
-    gunicorn "web:create_app()" -w 2 -b 0.0.0.0:8000  # prod (behind a reverse proxy)
+    flask --app web:create_app run --debug                      # dev
+    gunicorn -c deploy/gunicorn.conf.py "web:create_app()"      # prod (behind a reverse proxy)
 
 This process reads market data and serves anonymous, transient account reads for
 the browser-local Positions tool. Wallet configuration and tokens never enter
@@ -155,9 +155,9 @@ def create_app(database_url: str | None = None) -> Flask:
     }
     # Liquidations are stored from each venue's liquidation_usd, so the page's
     # size filter starts at the lowest of them.
-    floors = [section["liquidation_usd"] for section in symbols.venues.values()
-              if "liquidation_usd" in section]
-    app.extensions["liquidation_floor"] = min(floors) if floors else None
+    app.extensions["liquidation_floor"] = min(
+        (section["liquidation_usd"] for section in symbols.venues.values() if "liquidation_usd" in section),
+        default=100_000)
     app.extensions["read_storage"] = storage
     shared = _shared_directory()
     share = website_shares(os.path.join(shared, "limits"))
@@ -173,7 +173,7 @@ def create_app(database_url: str | None = None) -> Flask:
     app.extensions["market_facts"] = Memo(ttl_seconds=SLOW_TTL_SECONDS)
     app.extensions["country_lookup"] = CountryLookup(settings.geoip_db)
     app.extensions["referrals"] = load_referrals(symbols.tables)
-    # For ui.about_note, which ends every page's "How this works".
+    # For ui.how_it_works, which ends with them.
     app.add_template_global(referral_links)
     app.jinja_env.filters.update(FILTERS)
     # Our Telegram bot, which the scheduler runs (scheduler/telegram.py); pages say
@@ -226,7 +226,7 @@ def create_app(database_url: str | None = None) -> Flask:
 
     @app.cli.command("create-user")
     @click.argument("email")
-    @click.option("--internal", is_flag=True, help="Grant access to /health")
+    @click.option("--internal", is_flag=True, help="Grant access to /health and /visits")
     @click.password_option()
     def create_user_cmd(email: str, internal: bool, password: str) -> None:
         """Create (or update) a web account. The only way accounts are made."""

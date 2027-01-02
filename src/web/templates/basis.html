@@ -15,32 +15,9 @@
 {{ ui.page_header(heading, summary) }}
 
 <div class="toolbar">
-  <label class="field" for="spot">
-    <span class="field-label">Spot</span>
-    <span class="select-shell">
-      <select id="spot" class="select select-polished">
-        {{ leg_options('spot') }}
-      </select>
-    </span>
-  </label>
-  <label class="field" for="perp">
-    <span class="field-label">Perp</span>
-    <span class="select-shell">
-      <select id="perp" class="select select-polished">
-        {{ leg_options('perp') }}
-      </select>
-    </span>
-  </label>
-  <label class="field" for="hours">
-    <span class="field-label">Window</span>
-    <span class="select-shell">
-      <select id="hours" class="select select-polished">
-        <option value="24">24h</option>
-        <option value="48" selected>48h</option>
-        <option value="168">7d</option>
-      </select>
-    </span>
-  </label>
+  {% call ui.picker('spot', 'Spot') %}{{ leg_options('spot') }}{% endcall %}
+  {% call ui.picker('perp', 'Perp') %}{{ leg_options('perp') }}{% endcall %}
+  {{ ui.picker('hours', 'Window', [(24, '24h'), (48, '48h'), (168, '7d')], 48) }}
 </div>
 
 {{ ui.page_status() }}
@@ -74,7 +51,7 @@
       <h2 id="basis-title" class="panel-title">Basis<span id="basis-pair" class="panel-subtitle"></span></h2>
     </div>
     <div id="basis-legend" class="legend px-3 pt-2 sm:px-4"></div>
-    <div class="basis-chart-box h-[20rem] sm:h-[28rem]">
+    <div class="chart-box h-[20rem] sm:h-[28rem]">
       <div id="chart" class="absolute inset-0"></div>
     </div>
   </section>

@@ -38,10 +38,5 @@
   @media (max-width: 639px) {
     :is(.margin-number, .margin-number-wide) { @apply w-full; }
     .margin-col-venue { width: 10rem; }
-    /* The sticky venue column needs an edge once numbers scroll beneath it. */
-    .margin-table tbody .sticky-col { box-shadow: inset -1px 0 0 theme('colors.line'); }
-    .margin-table thead .sticky-col {
-      box-shadow: inset -1px 0 0 theme('colors.line'), inset 0 -1px 0 theme('colors.line');
-    }
   }
 }

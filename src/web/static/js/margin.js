@@ -5,11 +5,8 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const configNode = $('margin-config');
-  if (!configNode) return;
-  const config = JSON.parse(configNode.textContent);
-  const schedules = config.fee_schedules || {};
-  const holdLabels = Object.fromEntries((config.holds || []).map(([hours, text]) => [String(hours), text]));
+  const config = JSON.parse($('margin-config').textContent);
+  const holdLabels = Object.fromEntries(config.holds);
   const inputs = {
     asset: $('margin-asset'), direction: $('margin-direction'), size: $('margin-size'), goal: $('margin-goal'),
     move: $('margin-move'), hold: $('margin-hold'), rate: $('margin-rate'),
@@ -38,7 +35,7 @@
   let generation = 0;
 
   const {node} = Overseer;
-  const supplied = value => value !== null && value !== undefined && value !== '';
+  const {supplied} = Fmt;
   // Capital and margin amounts in whole dollars; costs (digits = 2) in cents.
   const usd = (value, digits = 0) => Fmt.usd(value, digits);
   // Costs read as amounts paid. Money the position receives (funding, or a
@@ -59,29 +56,16 @@
   const feeText = takerBps => (supplied(takerBps) ? Fmt.feeBps(takerBps) : 'unknown, not zero');
   // A venue can charge each asset class its own rate (QFEX by class, Binance
   // and others a separate traditional-asset schedule).
-  const assetClasses = Object.fromEntries((config.assets || []).map(item => [item.id, item.asset_class]));
-  const statusLabels = {
-    fee_unknown: 'Fee unknown', funding_unknown: 'Funding unknown', insufficient_depth: 'Snapshot too shallow',
-    order_limit: 'Above venue limit', margin_unavailable: 'Margin rules unavailable',
-    above_margin_limit: 'Above venue position limit',
-    stale: 'Quote expired', fx_missing: 'USD conversion unavailable', invalid_book: 'Book unavailable',
-    invalid_timestamp: 'Age unknown', no_reference: 'No USD reference', unavailable: 'Unavailable',
-    quoted: 'Quoted, not firm',
-  };
-  const label = value => statusLabels[value] || 'Unavailable';
+  const assetClasses = Object.fromEntries(config.assets.map(item => [item.id, item.asset_class]));
 
   function pairActive() {
     return Boolean(inputs.pairAsset.value);
   }
   function syncControls() {
-    const capital = inputs.goal.value === 'capital';
     inputs.pairDirection.disabled = !pairActive();
     inputs.pairSize.disabled = !pairActive();
     for (const option of inputs.pairAsset.options) option.disabled = option.value === inputs.asset.value;
     if (inputs.pairAsset.value === inputs.asset.value) inputs.pairAsset.value = '';
-    $('margin-best-help').textContent = capital
-      ? 'Least capital needed to survive your move'
-      : 'Lowest total cost to open, hold and close';
     // The fee settings show each venue's rates for the positions chosen.
     fees.setClasses([inputs.asset.value, pairActive() ? inputs.pairAsset.value : null].map(asset => assetClasses[asset]));
     syncFilters();
@@ -122,11 +106,8 @@
     const legs = [body.position, body.pair].filter(Boolean)
       .map(leg => `${leg.direction} ${leg.asset} ${usd(leg.size)}`).join(' + ');
     const survive = body.pair ? `survive ${body.move}% against each position` : `survive a ${body.move}% move`;
-    const hold = Number(body.hold_hours) ? `hold ${holdLabels[String(body.hold_hours)]}` : 'no hold';
+    const hold = Number(body.hold_hours) ? `hold ${holdLabels[body.hold_hours]}` : 'no hold';
     return `${legs} · ${survive} · ${hold}`;
-  }
-  function priceText(value) {
-    return Number(value).toLocaleString('en-US', {maximumSignificantDigits: 6});
   }
   // Status bar: a short value, plus an optional state with a tone. Phones drop
   // the lead ("Captured ") and a routine state ("7/8 ranked", the settings
@@ -139,48 +120,16 @@
     if (tone) statusState.dataset.tone = tone;
     else delete statusState.dataset.tone;
   }
-  function setBest(name, text, meta = '') {
-    $('margin-best').querySelector(`[data-best="${name}"]`).textContent = text;
-    const metaNode = $('margin-best').querySelector(`[data-best="${name}-meta"]`);
-    if (metaNode) metaNode.textContent = meta;
-  }
   // Capital for the pair against each position held on its own: BULK's
   // portfolio margin saves (hedges) or adds (large legs at low leverage);
   // elsewhere a saving appears only when one leg's leverage cap leaves spare
   // collateral the other can use. Empty when they match.
-  function offsetText(combined, sentence = false) {
+  function offsetText(combined) {
     const offset = Number(combined.offset_usd);
     const alone = Number(combined.alone_usd);
     if (!alone || Math.abs(offset) < 0.005) return '';
-    if (sentence) return `${usd(Math.abs(offset))} ${offset > 0 ? 'less' : 'more'}`;
     const share = Math.abs(offset) / alone;
     return `${offset > 0 ? '−' : '+'}${percent(share, share < 0.01 ? 1 : 0)} vs legs alone`;
-  }
-  function renderBest(data, pair) {
-    const winners = data.venues.filter(row => row.best);
-    const best = winners[0];
-    $('margin-best').querySelector('[data-best="risk-label"]').textContent = pair ? 'Versus legs alone' : 'Liquidation';
-    if (!best) {
-      for (const name of ['venue', 'cost', 'margin', 'risk']) setBest(name, '—', name === 'venue' ? 'No venue can take this position as set' : '');
-      return;
-    }
-    const caps = `${best.legs.map(leg => Fmt.leverageCap(leg.max_leverage)).join(' / ')} max at this size`;
-    setBest('venue', winners.map(row => labelFor(row.identity)).join(' / '), best.margin?.portfolio ? `Portfolio margin · ${caps}` : caps);
-    const net = flow(best.costs.total_usd);
-    $('margin-best').querySelector('[data-best="cost-label"]').textContent = net.received ? 'Net received' : 'Total cost';
-    setBest('cost', net.text, net.received
-      ? `${Fmt.bps(Math.abs(Number(best.costs.total_bps)))} of size · funding received outweighs trading and capital costs`
-      : `${Fmt.bps(best.costs.total_bps)} of size · trading, funding and capital`);
-    const combined = best.combined;
-    setBest('margin', usd(combined.capital_usd),
-      `${Fmt.leverage(combined.leverage)} leverage${combined.capped ? ' · set by the venue\'s leverage cap' : ''}`);
-    if (pair) {
-      setBest('risk', offsetText(combined, true) || 'Same', `each position on its own needs ${usd(combined.alone_usd)}`);
-    } else if (supplied(combined.liquidation_move)) {
-      setBest('risk', percent(combined.liquidation_move), `adverse move to ${priceText(combined.liquidation_price)} with the capital needed posted`);
-    } else {
-      setBest('risk', 'None', 'a fully funded long cannot be liquidated');
-    }
   }
   function detailList(row, pair) {
     const list = node('dl', null, 'margin-detail-list');
@@ -223,7 +172,7 @@
         line('Each position on its own', `${usd(combined.alone_usd)}${offset ? ` (pair ${offset})` : ''}`);
       } else {
         line('Liquidation', supplied(combined.liquidation_price)
-          ? `${percent(combined.liquidation_move)} away, at ${priceText(combined.liquidation_price)} ${row.legs[0].quote_currency}`
+          ? `${percent(combined.liquidation_move)} away, at ${priceText(Number(combined.liquidation_price))} ${row.legs[0].quote_currency}`
           : 'None: a fully funded long');
       }
     }
@@ -254,16 +203,8 @@
     tbody.replaceChildren(...rows.map(row => {
       const tr = node('tr');
       tr.dataset.best = String(row.best);
-      const venue = node('th', null, 'sticky-col margin-venue-cell');
+      const venue = node('th', null, 'sticky-col');
       venue.scope = 'row';
-      const heading = node('div', null, 'venue-heading');
-      const dot = node('span', null, 'status-dot');
-      dot.style.color = colorFor(row.identity);
-      dot.setAttribute('aria-hidden', 'true');
-      const name = labelFor(row.identity);
-      const nameNode = node('span', name, 'venue-name');
-      if (row.label) nameNode.title = row.label;
-      heading.append(dot, nameNode);
       // Line two: notes on the left, Details on the right; open details
       // drop below both.
       const meta = node('div', null, 'venue-meta');
@@ -272,48 +213,40 @@
       // widening the total column.
       if (row.best) notes.append(node('span', 'best', 'margin-best-mark'));
       if (row.margin?.portfolio) notes.append(node('span', 'portfolio margin', 'margin-portfolio-tag'));
-      if (row.status !== 'ok') notes.append(node('span', label(row.status), 'margin-row-state'));
+      if (row.status !== 'ok') notes.append(node('span', statusLabel(row.status), 'margin-row-state'));
       const details = node('details');
       const summary = node('summary', 'Details', 'bracket-btn');
-      summary.setAttribute('aria-label', `${name} margin and cost details`);
+      summary.setAttribute('aria-label', `${labelFor(row.identity)} margin and cost details`);
       details.append(summary, detailList(row, pair));
       meta.append(notes, details);
-      venue.append(heading, meta);
-      const combined = row.combined;
-      const cells = [
-        null,
-        combined ? usd(combined.capital_usd) : Fmt.DASH,
-        combined ? Fmt.leverage(combined.leverage) : Fmt.DASH,
-        combined ? usd(combined.maintenance_usd) : Fmt.DASH,
-        row.costs ? usd(row.costs.trading_usd, 2) : Fmt.DASH,
-        row.costs ? null : Fmt.DASH,
-        row.costs ? usd(row.costs.capital_usd, 2) : Fmt.DASH,
-      ].map(text => node('td', text, 'num'));
-      // A pair's caps stack one per line, in the legend's order.
-      cells[0].replaceChildren(...row.legs.map(leg => node('span', Fmt.leverageCap(leg.max_leverage), 'block')));
-      if (combined?.capped) cells[1].append(note('leverage cap', 'warning'));
+      venue.append(venueHeading(row.identity, row.label), meta);
+      const {combined, costs} = row;
+      // The two answers first, then what each is made of.
+      const [total, capital, trading, funding, capitalCost, leverage, maxLeverage, maintenance] = [
+        null, combined && usd(combined.capital_usd),
+        costs && usd(costs.trading_usd, 2), costs ? '' : null, costs && usd(costs.capital_usd, 2),
+        combined && Fmt.leverage(combined.leverage), null, combined && usd(combined.maintenance_usd),
+      ].map(text => node('td', text ?? Fmt.DASH, 'num'));
+      const net = flow(costs?.total_usd);
+      total.replaceChildren(node('span', net.text, 'margin-total-value'));
+      if (net.received) total.append(note('received', 'gain'));
+      if (costs) {
+        total.append(node('span', Fmt.bps(Math.abs(Number(costs.total_bps))), 'margin-total-bps'));
+        const paid = flow(costs.funding_usd);
+        funding.append(node('span', paid.text, 'block'));
+        if (!paid.zero) funding.append(paid.received ? note('received', 'gain') : note('paid'));
+      }
+      if (combined?.capped) capital.append(note('leverage cap', 'warning'));
       const offset = pair && combined ? offsetText(combined) : '';
-      if (offset) cells[1].append(note(offset, Number(combined.offset_usd) > 0 ? 'gain' : 'loss', 'margin-offset'));
-      if (row.costs) {
-        const funding = flow(row.costs.funding_usd);
-        cells[5].replaceChildren(node('span', funding.text, 'block'));
-        if (!funding.zero) cells[5].append(funding.received ? note('received', 'gain') : note('paid'));
-      }
-      const total = node('td', null, 'num margin-total');
-      const net = flow(row.costs?.total_usd);
-      total.append(node('span', net.text, 'margin-total-value'));
-      if (row.costs) {
-        if (net.received) total.append(note('received', 'gain'));
-        total.append(node('span', Fmt.bps(Math.abs(Number(row.costs.total_bps))), 'margin-total-bps'));
-      }
-      tr.append(venue, ...cells, total);
+      if (offset) capital.append(note(offset, Number(combined.offset_usd) > 0 ? 'gain' : 'loss', 'margin-offset'));
+      // A pair's caps stack one per line, in the legend's order.
+      maxLeverage.replaceChildren(...row.legs.map(leg => node('span', Fmt.leverageCap(leg.max_leverage), 'block')));
+      tr.append(venue, total, capital, trading, funding, capitalCost, leverage, maxLeverage, maintenance);
       return tr;
     }));
   }
   function render(data, body) {
-    const pair = Boolean(body.pair);
-    renderBest(data, pair);
-    renderRows(data, pair);
+    renderRows(data, Boolean(body.pair));
     // Fee settings list the venues compared: those listing every position.
     fees.setVisible(data.venues.map(row => row.venue));
     $('margin-legend').replaceChildren(...[
@@ -321,7 +254,7 @@
       data.rank === 'cost' ? 'ranked by total cost' : 'ranked by capital needed',
       Number(data.rate) ? `capital at ${Number(data.rate)}% a year` : 'capital rate 0%',
     ].map(text => node('span', text)));
-    setStatus('ready', data.completed_at ? Fmt.time(data.completed_at) : 'just now',
+    setStatus('ready', Fmt.time(data.completed_at),
       `${data.venues.filter(row => row.status === 'ok').length}/${data.venues.length} ranked`, 'fresh', 'Captured ');
     pageState.ready();
   }
@@ -363,6 +296,7 @@
         setStatus('error', 'Calculation failed', error instanceof SyntaxError
           ? 'The calculator returned an unreadable response.' : (error.message || 'Calculation failed.'), 'error');
         pageState.error('Margin comparison', () => calculate());
+        if (tbody.querySelector('.skeleton')) tbody.replaceChildren();   // nothing is coming to fill them
       }
     } finally {
       controller = null;
@@ -377,7 +311,7 @@
 
   const fees = FeeSettings.create({
     container: $('margin-fee-controls'), summary: $('margin-fee-summary'), reset: $('margin-fee-reset'),
-    schedules, programs: config.discount_programs || {}, identities: config.venue_identities || {},
+    schedules: config.fee_schedules, programs: config.discount_programs, identities: config.venue_identities,
     onChange: () => calculate(),
   });
   // Go-to prompt (`margin sol`): saves the first position's asset for the
@@ -394,7 +328,6 @@
     if (input.tagName === 'SELECT') filters.restoreSelect(input, name);
     else if (filters.get(name) !== null) input.value = filters.get(name);
   }
-  syncControls();
   for (const input of Object.values(inputs)) input.addEventListener('change', () => calculate());
   // Dimmed (aria-disabled) while a calculation runs; it keeps focus, unlike disabled.
   refresh.addEventListener('click', () => {

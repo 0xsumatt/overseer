@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import base64
+import json
+import zlib
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+
+import pytest
 
 from data_collection.exchanges.binance import BinanceFuturesScraper
 from data_collection.exchanges.bullet import BulletScraper
@@ -124,31 +129,40 @@ async def test_hyperliquid_context_preserves_funding_inputs() -> None:
     assert row.funding_premium == Decimal("0.00015")
 
 
-async def test_hyperliquid_hip3_uses_deployer_context_and_parent_aggregates_volume() -> None:
-    def market(sent):
-        name, volume = {
-            None: ("BTC", "100"), "xyz": ("xyz:GOLD", "20"), "io": ("io:OAI", "30"),
-        }[sent.get("dex")]
-        return [{"universe": [{"name": name}]}, [{
-            "openInterest": "10", "dayNtlVlm": volume, "markPx": "100.5", "oraclePx": "100.0",
-            "funding": "0.0002", "premium": "0.00015",
-        }]]
-
-    http = FakeHTTP({
-        "perpDexs": [None, {"name": "xyz"}, {"name": "io"}],
-        "spotMetaAndAssetCtxs": [{}, [{"dayNtlVlm": "40"}]],
-        "metaAndAssetCtxs": market,
-    })
+async def test_hyperliquid_hip3_uses_deployer_context() -> None:
+    http = FakeHTTP({"metaAndAssetCtxs": [{"universe": [{"name": "xyz:GOLD"}]}, [{
+        "openInterest": "10", "dayNtlVlm": "20", "markPx": "100.5", "oraclePx": "100.0",
+        "funding": "0.0002", "premium": "0.00015",
+    }]]})
     deployer = HyperliquidXyzScraper(http)
     [row] = await deployer.fetch_liquidity(["xyz:GOLD"])
 
     assert row.symbol == "xyz:GOLD"
-    assert {"type": "metaAndAssetCtxs", "dex": "xyz"} in [sent for _, sent in http.calls]
+    assert [sent for _, sent in http.calls] == [{"type": "metaAndAssetCtxs", "dex": "xyz"}]
+    # Its volume is counted with Hyperliquid's.
     assert Capability.VENUE_VOLUME not in deployer.capabilities
 
-    parent = HyperliquidScraper(http)
-    volume = await parent.fetch_venue_volume()
-    assert volume == {"spot": Decimal("40"), "perp": Decimal("150")}
+
+async def test_hyperliquids_volume_is_every_dex_in_one_message(monkeypatch) -> None:
+    dexes = [["", [{"dayNtlVlm": "70"}, {"dayNtlVlm": "30"}]], ["xyz", [{"dayNtlVlm": "20"}]], ["io", [{"dayNtlVlm": "30"}]]]
+
+    async def read_socket(url, frames, take, timeout) -> None:
+        assert not take({"channel": "subscriptionResponse", "data": json.loads(frames[0])})
+        packed = zlib.compress(json.dumps(dexes).encode(), wbits=-15)
+        assert take({"channel": "pac", "data": base64.b64encode(packed).decode()})
+
+    monkeypatch.setattr("data_collection.exchanges.hyperliquid.read_socket", read_socket)
+    http = FakeHTTP({"spotMetaAndAssetCtxs": [{}, [{"dayNtlVlm": "40"}]]})
+    assert await HyperliquidScraper(http).fetch_venue_volume() == {"spot": Decimal("40"), "perp": Decimal("150")}
+
+
+async def test_hyperliquids_volume_is_unknown_not_zero_when_it_hangs_up(monkeypatch) -> None:
+    async def hangs_up(*_, **__) -> None:
+        pass
+
+    monkeypatch.setattr("data_collection.exchanges.hyperliquid.read_socket", hangs_up)
+    with pytest.raises(RuntimeError):
+        await HyperliquidScraper(FakeHTTP({})).fetch_venue_volume()
 
 
 async def test_dex_market_payloads_publish_current_funding() -> None:
@@ -297,31 +311,6 @@ async def test_lighter_settled_funding_converts_percent_to_fraction() -> None:
     assert [row.interval_hours for row in rows] == [1, 1]
 
 
-async def test_bullet_funding_defaults_to_hourly_when_info_is_empty() -> None:
-    scraper = BulletScraper(
-        FakeHTTP(
-            {
-                "/fundingRate": [
-                    {
-                        "symbol": "BTC-USD",
-                        "fundingRate": "0.000048",
-                        "fundingTime": 1_700_000_000_000_000,
-                    }
-                ],
-                "/fundingInfo": [],
-            }
-        )
-    )
-
-    [row] = await scraper.fetch_funding(
-        "BTC-USD", datetime(2023, 1, 1, tzinfo=timezone.utc)
-    )
-
-    # Settled history is quoted per 8 hours too.
-    assert row.rate == Decimal("0.000006")
-    assert row.interval_hours == 1
-
-
 async def test_each_settled_payment_covers_the_hours_since_the_one_before() -> None:
     # KORU on Binance, 26 December 2026: every eight hours, then hourly while it
     # ran hot, and here back to four and eight. The hourly schedule of the moment
@@ -345,7 +334,8 @@ async def test_each_settled_payment_covers_the_hours_since_the_one_before() -> N
     })).fetch_funding("KORU/USDT", since)
     assert [(row.ts, row.interval_hours) for row in bybit] == list(zip(paid, covered))
 
-    # Bullet charges an hour's worth each time, even after an hour went missing.
+    # Bullet quotes each payment per 8 hours and charges an hour's worth of it, even
+    # after an hour went missing.
     bullet = await BulletScraper(FakeHTTP({
         "/fundingRate": [{"symbol": "BTC-USD", "fundingTime": int(at.timestamp() * 1_000_000), "fundingRate": "0.000048"} for at in paid],
         "/fundingInfo": [],

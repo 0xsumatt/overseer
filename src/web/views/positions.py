@@ -10,12 +10,15 @@ from flask import Blueprint, current_app, jsonify, request
 
 from core.positions import PositionReadError
 from core.position_tokens import validate_token
+from data_collection.positions import bulk, hyperliquid, lighter, risex
 from web.position_reader import ReaderBusy
 from web.positions import position_payload
+from web.views.execution import no_store
 
 bp = Blueprint("position_api", __name__, url_prefix="/api/positions")
-_VENUES = {"hyperliquid", "lighter", "bulk", "risex"}
-_BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+bp.after_request(no_store)
+# What each venue's reader takes as an account, in its one spelling.
+_ACCOUNTS = {"hyperliquid": hyperliquid._address, "lighter": lighter._index, "bulk": bulk._address, "risex": risex._address}
 
 
 def _invalid():
@@ -80,7 +83,7 @@ def _number(value, positive=False):
 
 
 def _venue(value):
-    if not isinstance(value, str) or value not in _VENUES:
+    if not isinstance(value, str) or value not in _ACCOUNTS:
         _invalid()
     return value
 
@@ -88,23 +91,7 @@ def _venue(value):
 def _address(venue, raw):
     if not isinstance(raw, str) or len(raw) > 64:
         _invalid()
-    address = raw.strip()
-    if venue in {"hyperliquid", "risex"}:
-        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", address):
-            _invalid()
-        return address.lower()
-    if venue == "lighter":
-        if not re.fullmatch(r"[0-9]{1,15}", address) or int(address) > 2**48 - 1:
-            _invalid()
-        return str(int(address))
-    if not 32 <= len(address) <= 44 or any(char not in _BASE58 for char in address):
-        _invalid()
-    value = 0
-    for char in address:
-        value = value * 58 + _BASE58.index(char)
-    if len(address) - len(address.lstrip("1")) + (value.bit_length() + 7) // 8 != 32:
-        _invalid()
-    return address
+    return _ACCOUNTS[venue](raw.strip())
 
 
 def _hours(value):
@@ -184,14 +171,6 @@ def _snapshot(value):
     for note in _list(result["notes"], 32):
         _text(note, 1000)
     return result
-
-
-@bp.after_request
-def no_store(response):
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["Pragma"] = "no-cache"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
 
 
 @bp.errorhandler(PositionReadError)

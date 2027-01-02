@@ -11,19 +11,16 @@ price_gaps.py's.
 """
 from __future__ import annotations
 
-import logging
 import statistics
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from core.symbols import SymbolRegistry
-from scheduler.jobs import JobOutcome, _fmt_px, _record_and_alert
+from scheduler.jobs import _fmt_px, job
 from scheduler.notify import Channel, DiscordNotifier
 from storage.writers import Storage
-
-log = logging.getLogger("scheduler")
 
 JOB_ID = "alert:wrong-prices"
 WRONG_BEYOND = 0.15
@@ -157,19 +154,14 @@ async def check_wrong_prices(
 ) -> None:
     """Judge the latest stored prices. Reports as a job, so an alarm that has
     stopped working is itself noticed."""
-    now = datetime.now(timezone.utc)
     posts: list[str] = []
-    try:
+    with job(JOB_ID, storage, notifier, state) as run:
         prices = [
             Price(row["exchange"], row["market_type"], row["symbol"], row["kind"], row["ts"],
                   float(row["value"]), float(row["low"]), float(row["high"]))
-            for row in await storage.prices_since(now - LOOKBACK)
+            for row in await storage.prices_since(run.ran_at - LOOKBACK)
         ]
-        posts = monitor.observe(prices, now)
-        outcome = JobOutcome(JOB_ID, "ok", len(prices), 0, None, now)
-    except Exception as exc:
-        log.exception("wrong price check failed")
-        outcome = JobOutcome(JOB_ID, "fail", 0, 0, repr(exc), now)
-    _record_and_alert(outcome, storage, notifier, state)
+        posts = monitor.observe(prices, run.ran_at)
+        run.fetched = len(prices)
     for post in posts:
         await notifier.digest(post, Channel.ERRORS)

@@ -93,17 +93,13 @@
       <div id="positions-assets"><div class="empty-state"><p class="empty-state-title">Awaiting fresh readings</p><p class="empty-state-hint">Exposure is unknown until accounts are read.</p></div></div>
     </div>
   </section>
-  <details class="disclosure positions-methodology">
-    <summary>How this works</summary>
-    <div class="disclosure-body">
-      <p>Without a Lighter read-only token, its private funding can be missing. A single-account token covers only that
-        account; an all-accounts token covers every one found.</p>
-      <p id="positions-storage-message" role="status">Your addresses and labels are saved only in this tab, not on our server. They survive a refresh, and a restored browser session can bring them back; use Manage to clear them. Tokens and readings aren’t saved anywhere.</p>
-      <p>Longs and shorts only offset within the same asset. USD figures use today's exchange rate, not the rate when
-        funding settled, and anything shown as unavailable isn't zero.</p>
-      {{ ui.about_note() }}
-    </div>
-  </details>
+  {% call ui.how_it_works('mt-6') %}
+    <p>Without a Lighter read-only token, its private funding can be missing. A single-account token covers only that
+      account; an all-accounts token covers every one found.</p>
+    <p id="positions-storage-message" role="status">Your addresses and labels are saved only in this tab, not on our server. They survive a refresh, and a restored browser session can bring them back; use Manage to clear them. Tokens and readings aren’t saved anywhere.</p>
+    <p>Longs and shorts only offset within the same asset. USD figures use today's exchange rate, not the rate when
+      funding settled, and anything shown as unavailable isn't zero.</p>
+  {% endcall %}
 </section>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/positions.js') }}" defer></script>{% endblock %}

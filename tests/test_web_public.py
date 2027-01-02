@@ -94,9 +94,9 @@ def test_health_probes_every_configured_series_and_flags_ones_never_stored(clien
 def test_long_candle_windows_are_merged_into_larger_bars_not_cut_short() -> None:
     # A week of 1-minute bars is 10,080: at the charts' 5,000 they become 5-minute bars.
     assert _candle_bucket("1m", 48, 5000) is None
-    assert _candle_bucket("1m", 168, 5000) == (300, "5m")
-    assert _candle_bucket("1m", 720, 5000) == (900, "15m")
-    assert _candle_bucket("1m", 2160, 5000) == _candle_bucket("1m", 4080, 5000) == (3600, "1h")
+    assert _candle_bucket("1m", 168, 5000) == 300
+    assert _candle_bucket("1m", 720, 5000) == 900
+    assert _candle_bucket("1m", 2160, 5000) == _candle_bucket("1m", 4080, 5000) == 3600
     assert _candle_bucket("1h", 720, 5000) is None
     with pytest.raises(ValueError):
         _candle_bucket("minute", 48, 5000)
@@ -171,76 +171,26 @@ def test_basis_opens_on_the_same_asset_for_both_legs(client) -> None:
     assert opening == {"spot": ["BTC"], "perp": ["BTC"]}
 
 
-def test_funding_api_exposes_rwa_taxonomy_and_deployer_identity(client) -> None:
-    response = client.get("/api/funding")
-
-    assert response.status_code == 200
-    payload = response.get_json()
+def test_the_trading_bot_finds_what_it_reads(client) -> None:
+    # overseer_bot (site.py) trades on these, and no page would show them missing.
     registry = client.application.extensions["symbols"]
-    assert {asset for asset, rows in payload.items()
-            if rows[0]["asset_family"] == "traditional"} == {
-        asset for asset in registry.assets()
-        if registry.metadata(asset).family == "traditional"
-    }
-    xau = payload["XAU"]
-    assert {row["asset_class"] for row in xau} == {"commodity"}
-    assert {row["asset_group"] for row in xau} == {"metals"}
-    assert all(row["exchange"] != "bulk" for row in xau)
-    assert any(
-        row["venue_key"] == "hyperliquid:xyz"
-        and row["deployer"] == "xyz"
-        for row in xau
-    )
-
-    history = client.get(
-        "/api/funding-history-multi?asset=XAU&hours=24"
-    ).get_json()
-    assert "hyperliquid:xyz" in history
-    history_point = history["hyperliquid:xyz"][0]
-    assert history_point["interval_hours"] > 0
-    assert history_point["apr_pct"] == pytest.approx(
-        history_point["rate_pct"] * 8760 / history_point["interval_hours"],
-        abs=1e-4,
-    )
-
-
-def test_funding_api_merges_quote_denominated_symbols(client) -> None:
     payload = client.get("/api/funding").get_json()
+    assert set(payload) <= set(registry.assets()) and len(payload) > 30
+    for asset, rows in payload.items():
+        for row in rows:
+            assert registry.asset_for(row["symbol"]) == asset
+            assert row["asset_class"] == registry.metadata(asset).asset_class
+            assert row["mark_price"] is None or row["mark_price"] > 0
+    assert {"hyperliquid", "binance", "bybit", "lighter"} <= {row["exchange"] for row in payload["BTC"]}
 
-    assert "WIF" in payload
-    assert "WIF/USDT" not in payload
-    assert {
-        (row["exchange"], row["symbol"])
-        for row in payload["WIF"]
-    } >= {
-        ("lighter", "WIF"),
-        ("bybit", "WIF/USDT"),
-    }
-
-    assert "PUMP" in payload
-    assert "PUMP-USD" not in payload
-    assert {
-        (row["exchange"], row["symbol"])
-        for row in payload["PUMP"]
-    } >= {
-        ("hyperliquid", "PUMP"),
-        ("extended", "PUMP-USD"),
-    }
-
-    history = client.get(
-        "/api/funding-history-multi?asset=WIF&hours=24"
-    ).get_json()
-    assert {"lighter", "bybit"} <= set(history)
-    assert {
-        point["symbol"]
-        for series in history.values()
-        for point in series
-    } >= {"WIF", "WIF/USDT"}
-
-    liquidity = client.get(
-        "/api/liquidity-history-multi?asset=WIF&hours=24"
-    ).get_json()
-    assert {"lighter", "bybit"} <= set(liquidity)
+    history = client.get("/api/funding-history-multi?asset=XAU&hours=24").get_json()
+    assert {"hyperliquid:xyz", "binance", "lighter"} <= set(history)
+    for venue, points in history.items():
+        for point in points:
+            assert registry.venue_identity(point["exchange"], point["symbol"]).key == venue
+            assert registry.asset_for(point["symbol"]) == "XAU"
+            assert point["apr_pct"] == pytest.approx(point["rate_pct"] * 8760 / point["interval_hours"])
+        assert [point["time"] for point in points] == sorted({point["time"] for point in points})
 
 
 def test_proxy_deployment_trusts_one_hop_and_secures_session(monkeypatch) -> None:
@@ -347,12 +297,9 @@ def test_workers_share_cached_responses_until_the_next_deploy(tmp_path, monkeypa
     assert create_app().test_client().get(path).headers["X-Overseer-Cache"] == "MISS"
 
 
-def test_static_urls_change_when_their_file_does(tmp_path, monkeypatch) -> None:
+def test_static_urls_change_when_their_file_does(app, tmp_path) -> None:
     # Static URLs are cached for a year, so a changed file must get a new URL:
     # a reused tag kept browsers on stale funding page code once.
-    monkeypatch.setenv("OVERSEER_MOCK", "1")
-    monkeypatch.setenv("FLASK_SECRET_KEY", "test-secret")
-    app = create_app()
     app.static_folder = str(tmp_path)
     asset = tmp_path / "app.css"
     asset.write_text("a{}")

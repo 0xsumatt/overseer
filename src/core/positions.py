@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -15,6 +17,58 @@ def number(value: Any) -> Decimal:
     if not result.is_finite():
         raise PositionReadError("Venue returned a non-finite account amount.")
     return result
+
+
+# The shape an answer must have. What these raise is put into words by readable().
+
+def mapping(value: Any) -> dict:
+    if not isinstance(value, dict):
+        raise TypeError("not an object")
+    return value
+
+
+def array(value: Any) -> list:
+    if not isinstance(value, list):
+        raise TypeError("not an array")
+    return value
+
+
+def text(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise TypeError("not a text")
+    return value
+
+
+def integer(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise TypeError("not a whole number")
+    return value
+
+
+@contextmanager
+def readable(problem: str) -> Iterator[None]:
+    """Report whatever reading a venue's answer raises as `problem`, unless it is
+    already fit to show."""
+    try:
+        yield
+    except PositionReadError:
+        raise
+    except Exception:
+        raise PositionReadError(problem) from None
+
+
+def owned_accounts(wallet: str, children: Iterable[tuple[str, Any]]) -> dict:
+    """A wallet with its subaccounts, each (address, name), as resolve_accounts
+    answers; ValueError where one is named twice or its name is no text."""
+    accounts = [{"address": wallet, "name": "Main account"}]
+    seen = {wallet}
+    for address, name in children:
+        if address in seen or not isinstance(name, str | None):
+            raise ValueError
+        seen.add(address)
+        name = "".join(char for char in name or "" if ord(char) >= 32 and ord(char) != 127).strip()[:80]
+        accounts.append({"address": address, "name": name or f"Subaccount {len(accounts)}"})
+    return {"wallet": wallet, "accounts": accounts, "next_cursor": None}
 
 
 @dataclass(frozen=True, slots=True)

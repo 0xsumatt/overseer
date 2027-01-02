@@ -29,7 +29,7 @@ PRICES_LATE = 180               # seconds without a new candle
 registry = read_symbols(Path(__file__).resolve().parents[1] / "symbols.toml").registry
 ASSETS = registry.assets()
 POPULAR = [asset for asset in ("BTC", "ETH", "SOL", "HYPE", "NVDA", "ZEC", "MU", "SP500", "XAU") if asset in ASSETS]
-CHARTS = ["/api/funding", "/api/volume-oi-ratio?hours=48", "/api/venue-volume", "/api/freshness"]
+CHARTS = ["/api/volume-oi-ratio?hours=48", "/api/venue-volume", "/api/freshness"]
 opened: dict[str, list[float]] = {"front page": [], "charts": [], "another chart": [], "funding page": [], "other pages": []}
 asked, failed, oldest = 0, [], 0.0
 stopped = ""

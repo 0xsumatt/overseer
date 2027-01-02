@@ -3,24 +3,14 @@
  * comparison's own layout: winner cards and their breakdown overlay, venue
  * cells, price cells and the price tooltip. */
 @layer components {
-  /* The status bar renders outside #execution-app; its state is toggled. */
-  #execution-status-state[hidden] { display: none; }
-
   #execution-app { min-width: 0; max-width: 100%; }
-  /* Several hidden-toggled elements also carry display utilities. */
-  #execution-app [hidden] { display: none !important; }
 
   /* ---- best venue by trade size ----------------------------------------- */
   /* The strip anchors the breakdown overlay, so opening one never grows it. */
   #execution-best { position: relative; }
   .execution-best-card { @apply flex min-w-0 flex-col; }
   .execution-best-head { @apply flex min-h-6 items-start justify-between gap-2; }
-  .execution-best-detail > summary {
-    list-style: none;
-    cursor: pointer;
-    @apply inline-flex max-w-full items-center rounded underline-offset-4;
-  }
-  .execution-best-detail > summary::-webkit-details-marker { display: none; }
+  .execution-best-detail > summary { @apply inline-flex max-w-full items-center rounded underline-offset-4; }
   .execution-best-detail > summary[aria-disabled="true"] { cursor: default; }
   .execution-best-detail > summary:not([aria-disabled="true"]):is(:hover, :focus-visible),
   .execution-best-detail[open] > summary {
@@ -71,9 +61,6 @@
   /* ---- fees & reference ------------------------------------------------- */
   .execution-fee-rate { @apply font-mono text-label text-faint; }
   .execution-reference { @apply space-y-1 font-mono text-label text-dim; }
-  .execution-source-link {
-    @apply text-dim underline decoration-line-strong underline-offset-4 transition-colors hover:text-body;
-  }
 
   /* ---- comparison table ------------------------------------------------- */
   /* Price columns fit "best 12.34 bps total" on one line; 60rem still fits the
@@ -106,12 +93,7 @@
   .execution-book-body { @apply mt-2 space-y-2; }
   .execution-book-body p { overflow-wrap: anywhere; }
 
-  .execution-price-detail > summary {
-    list-style: none;
-    cursor: pointer;
-    @apply flex min-h-11 flex-col items-end justify-center gap-0.5 rounded;
-  }
-  .execution-price-detail > summary::-webkit-details-marker { display: none; }
+  .execution-price-detail > summary { @apply flex min-h-11 flex-col items-end justify-center gap-0.5 rounded; }
   .execution-price-value { @apply whitespace-nowrap font-medium tabular-nums text-body underline-offset-4; }
   /* The underline is an affordance, shown only when the price is targeted. */
   .execution-price-detail > summary:is(:hover, :focus-visible) .execution-price-value,
@@ -161,11 +143,5 @@
     .execution-table { min-width: 56rem; }
     /* Fee and age may stack beside [details] in the narrow sticky column. */
     .execution-table thead th:first-child { width: 12rem; }
-    /* The sticky venue column needs an edge once prices scroll beneath it;
-       the header cell keeps its bottom rule too. */
-    .execution-table tbody .sticky-col { box-shadow: inset -1px 0 0 theme('colors.line'); }
-    .execution-table thead .sticky-col {
-      box-shadow: inset -1px 0 0 theme('colors.line'), inset 0 -1px 0 theme('colors.line');
-    }
   }
 }

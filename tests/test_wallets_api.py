@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -21,6 +22,29 @@ def test_wallet_share_sums_addresses_sharing_a_label(app, client):
     assert shared["fills_24h"] == sum(volume[a]["fills"] for a in addresses)
     assert shared["share_pct"] == pytest.approx(
         shared["wallet_notional_24h"] / shared["venue_notional_24h"] * 100)
+
+
+async def test_venue_volume_and_wallet_share_count_perps_only_on_postgres(database, migrate, site):
+    for migration in ("005", "018"):
+        await migrate(migration, plain=True)
+    await database.execute("""
+        INSERT INTO venue_volume (exchange, ts, volume_total, volume_spot, volume_perp) VALUES
+            ('binance', now() - interval '1 hour', 170, 120, 50), ('binance', now(), 180.7, 126.4, 54.3),
+            ('bybit', now() - interval '1 hour', 13.5, 1.7, 11.8), ('bybit', now(), 1.8, 1.8, NULL),
+            ('lighter', now() - interval '4 hours', 2.3, NULL, 2.3), ('backpack', now(), 0.01, 0.01, NULL),
+            ('closed', now() - interval '8 days', 1, NULL, 1);
+        INSERT INTO wallet_fills (exchange, market_type, symbol, trade_id, wallet, ts, side, price, amount) VALUES
+            ('hyperliquid', 'perp', 'BTC', '1', '0xa', now() - interval '1 hour', 'buy', 50000, 2),
+            ('hyperliquid', 'spot', '@107', '2', '0xa', now() - interval '1 hour', 'buy', 25, 1000),
+            ('hyperliquid', 'perp', 'BTC', '3', '0xa', now() - interval '25 hours', 'buy', 50000, 1)""")
+    # Binance's figures are the sweep's own, whose spot added rupiah and lira up as dollars.
+    # The newest one could not read Bybit's perps, so the hour before's stand; Lighter has
+    # not answered for too long to say. Backpack's perps were never read: left out, the
+    # others' shares would pass for shares of them all.
+    assert site.venue_volume() == {
+        "binance": Decimal("54.3"), "bybit": Decimal("11.8"), "lighter": None, "backpack": None}
+    [filled] = site.wallet_volume_24h(["0xa"])
+    assert (filled["notional"], filled["fills"]) == (100_000, 1)
 
 
 def test_wallet_flows_are_keyed_by_label_with_addresses_summed(app, client):
@@ -58,7 +82,7 @@ def test_large_trades_newest_first_with_venues_labels_and_explorers(client):
 
     trades = client.get("/api/large-trades?limit=500").get_json()["trades"]
     xyz = next(t for t in trades if t["symbol"].startswith("xyz:"))
-    assert xyz["venue"] == "hyperliquid:xyz" and xyz["venue_label"] == "hip3:tradexyz"
+    assert xyz["venue"] == "hyperliquid:xyz"
     assert next(t for t in trades if t["symbol"] == "xyz:NVDA")["asset"] == "NVDA"
     assert next(t for t in trades if t["exchange"] == "lighter")["venue"] == "lighter"
     assert next(t for t in trades if t["symbol"] == "kPEPE")["asset"] is None
@@ -73,8 +97,10 @@ def test_lighter_accounts_carry_their_owner_address_once_looked_up(client):
     assert any(p["address"] for exchange, p in parties if exchange == "lighter")
     for exchange, p in parties:
         assert p["address"] == (owners.get(p["account"]) if exchange == "lighter" else None)
+    tracked = {(w["venue"], w["address"]): w["label"] for w in MOCK_WALLETS}
     for a in client.get("/api/large-trade-accounts?hours=168&limit=100").get_json()["accounts"]:
         assert a["address"] == (owners.get(a["account"]) if a["exchange"] == "lighter" else None)
+        assert a["label"] == tracked.get((a["exchange"], a["account"]))
 
 
 @pytest.mark.parametrize("query,hours,limit", [
@@ -172,15 +198,6 @@ def test_wallet_maker_taker_sums_addresses_and_compares_the_last_hour(app, clien
     shifted = next(w for w in data["wallets"] if w["label"] == "Wintermute")
     assert shifted["status"] == "taking"
     assert shifted["taking"][0]["symbol"] == "BTC"
-
-
-def test_large_trade_accounts_rank_by_notional_on_either_side(app, client):
-    data = client.get("/api/large-trade-accounts?hours=24&limit=100").get_json()
-    accounts = data["accounts"]
-    assert [a["rank"] for a in accounts] == list(range(1, len(accounts) + 1))
-    tracked = {(w["venue"], w["address"]): w["label"] for w in MOCK_WALLETS}
-    assert all(a["label"] == tracked.get((a["exchange"], a["account"])) for a in accounts)
-    assert any(a["label"] for a in accounts)
 
 
 def test_large_trade_accounts_are_cached_for_an_hour_even_against_no_cache(client, monkeypatch):

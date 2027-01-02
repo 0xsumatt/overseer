@@ -83,27 +83,6 @@ class WalletFill:
 
 
 @dataclass(frozen=True, slots=True)
-class LargeTrade:
-    """One trade at or above its venue's large-trade threshold, with the two
-    accounts where the venue names them. `side` is the aggressor's."""
-
-    exchange: Exchange
-    market_type: MarketType
-    symbol: str
-    trade_id: str
-    side: Side
-    price: Decimal
-    amount: Decimal
-    ts: datetime
-    buyer: str | None
-    seller: str | None
-
-    @property
-    def key(self) -> tuple[str, str, str]:
-        return (self.exchange, self.symbol, self.trade_id)
-
-
-@dataclass(frozen=True, slots=True)
 class WalletPosition:
     """One open perp position of a tracked account in a snapshot. `size` is
     signed base units: positive long, negative short."""
@@ -254,6 +233,7 @@ class TopOfBook:
     """One point-in-time executable quote for a venue market."""
 
     exchange: Exchange
+    market_type: MarketType
     symbol: str
     quote_currency: QuoteCurrency
     ts: datetime
@@ -261,13 +241,6 @@ class TopOfBook:
     bid_size: Decimal
     ask_price: Decimal
     ask_size: Decimal
-
-
-@dataclass(frozen=True, slots=True)
-class OrderBookSnapshot(TopOfBook):
-    """A quote as stored for spread history, with its market type."""
-
-    market_type: MarketType
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,7 +283,7 @@ class TradeFlow:
 @dataclass(frozen=True, slots=True)
 class VenueVolume:
     """Venue-WIDE 24h quote volume (all markets, not just tracked assets).
-    Collected once daily; spot/perp splits are nullable where a venue has one
+    Collected hourly; spot/perp splits are nullable where a venue has one
     side only. Feeds the CEX-vs-DEX share widget."""
 
     exchange: Exchange

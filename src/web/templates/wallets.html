@@ -5,39 +5,17 @@
 {% set heading, summary = 'Tracked wallets', 'Follow wallet positions and flow against market price.' %}
 {% set description = 'What market makers hold and trade in perps, set against the market price: ' ~ names ~ '.' %}
 {% block content %}
+{% macro wallet_picker(id) -%}
+{% call ui.picker(id, 'Wallet') %}<option value="">All</option>{% for wallet in wallets %}<option value="{{ wallet.label }}">{{ wallet.label }}</option>{% endfor %}{% endcall %}
+{%- endmacro %}
 {{ ui.page_header(heading, summary) }}
 
 {% if symbols %}
 <div class="toolbar">
-  <label class="field" for="wsym">
-    <span class="field-label">Asset</span>
-    <span class="select-shell">
-      <select id="wsym" class="select select-polished">
-        {% for s in symbols %}
-        <option value="{{ s.symbol }}">{{ s.symbol }} · {{ '{:,}'.format(s.fills | int) }} fills in {{ fill_days }}d</option>
-        {% endfor %}
-      </select>
-    </span>
-  </label>
-  <label class="field" for="whours">
-    <span class="field-label">Window</span>
-    <span class="select-shell">
-      <select id="whours" class="select select-polished">
-        <option value="24">24h</option>
-        <option value="48" selected>48h</option>
-        <option value="168">7d</option>
-      </select>
-    </span>
-  </label>
-  <label class="field" for="wseries">
-    <span class="field-label">Show</span>
-    <span class="select-shell">
-      <select id="wseries" class="select select-polished">
-        <option value="flow" selected>Net flow</option>
-        <option value="position">Position</option>
-      </select>
-    </span>
-  </label>
+  {% call ui.picker('wsym', 'Asset') %}{% for s in symbols %}
+    <option value="{{ s.symbol }}">{{ s.symbol }} · {{ '{:,}'.format(s.fills | int) }} fills in {{ fill_days }}d</option>{% endfor %}{% endcall %}
+  {{ ui.picker('whours', 'Window', [(24, '24h'), (48, '48h'), (168, '7d')], 48) }}
+  {{ ui.picker('wseries', 'Show', [('flow', 'Net flow'), ('position', 'Position')]) }}
 </div>
 {% endif %}
 
@@ -56,7 +34,7 @@
       <h2 id="wchart-title" class="panel-title"><span id="wchart-name">Net flow vs price</span><span id="wchart-scope" class="panel-subtitle"></span></h2>
     </div>
     <div id="wlegend" class="legend px-3 pt-2 sm:px-4"></div>
-    <div class="wallets-chart-box h-[20rem] sm:h-[26rem]">
+    <div class="chart-box h-[20rem] sm:h-[26rem]">
       <div id="wchart" class="absolute inset-0"></div>
     </div>
     <p class="meta-line mx-3 mb-3 sm:mx-4">
@@ -65,7 +43,7 @@
   </section>
 
   <section aria-labelledby="wshare-title">
-    <h2 id="wshare-title" class="section-label">Wallet share <span class="section-count">Last 24h · all assets</span></h2>
+    <h2 id="wshare-title" class="section-label">Wallet share <span class="section-count">Last 24h · all perps</span></h2>
     <div id="wshare" class="kpi-grid kpi-grid-2"></div>
   </section>
 
@@ -77,7 +55,7 @@
         <h3 class="panel-title">Taker share<span class="panel-subtitle">Trailing hour · last 24h</span></h3>
       </div>
       <div id="mix-legend" class="legend px-3 pt-2 sm:px-4"></div>
-      <div class="wallets-chart-box h-[16rem] sm:h-[20rem]">
+      <div class="chart-box h-[16rem] sm:h-[20rem]">
         <div id="mix-chart" class="absolute inset-0"></div>
       </div>
     </div>
@@ -89,24 +67,8 @@
     <h2 id="positions-title" class="section-label">Positions <span id="positions-scope" class="section-count">Open perps · a snapshot every 5 minutes</span></h2>
     <div id="positions-cards" class="kpi-grid {{ 'kpi-grid-3' if wallets | length >= 3 else 'kpi-grid-2' }}"></div>
     <div class="toolbar mb-3 mt-4">
-      <label class="field" for="positions-wallet">
-        <span class="field-label">Wallet</span>
-        <span class="select-shell">
-          <select id="positions-wallet" class="select select-sm select-polished">
-            <option value="">All</option>
-            {% for wallet in wallets %}<option value="{{ wallet.label }}">{{ wallet.label }}</option>{% endfor %}
-          </select>
-        </span>
-      </label>
-      <label class="field" for="positions-sort">
-        <span class="field-label">Sort by</span>
-        <span class="select-shell">
-          <select id="positions-sort" class="select select-sm select-polished">
-            <option value="notional" selected>Size</option>
-            <option value="change">1h change</option>
-          </select>
-        </span>
-      </label>
+      {{ wallet_picker('positions-wallet') }}
+      {{ ui.picker('positions-sort', 'Sort by', [('notional', 'Size'), ('change', '1h change')]) }}
     </div>
     <div class="table-card">
       <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-positions-scroll>
@@ -130,25 +92,8 @@
   <section aria-labelledby="feed-title">
     <h2 id="feed-title" class="section-label">Live fills <span class="section-count">Newest first · refreshes every 15s</span></h2>
     <div class="toolbar mb-3">
-      <label class="field" for="feed-wallet">
-        <span class="field-label">Wallet</span>
-        <span class="select-shell">
-          <select id="feed-wallet" class="select select-sm select-polished">
-            <option value="">All</option>
-            {% for wallet in wallets %}<option value="{{ wallet.label }}">{{ wallet.label }}</option>{% endfor %}
-          </select>
-        </span>
-      </label>
-      <label class="field" for="feed-min">
-        <span class="field-label">Min size</span>
-        <span class="select-shell">
-          <select id="feed-min" class="select select-sm select-polished">
-            <option value="0">Any</option><option value="1000">$1K</option>
-            <option value="10000" selected>$10K</option><option value="50000">$50K</option>
-            <option value="100000">$100K</option>
-          </select>
-        </span>
-      </label>
+      {{ wallet_picker('feed-wallet') }}
+      {{ ui.picker('feed-min', 'Min size', [(0, 'Any'), (1000, '$1K'), (10000, '$10K'), (50000, '$50K'), (100000, '$100K')], 10000) }}
     </div>
     <div class="table-card">
       <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-feed-scroll>
@@ -195,16 +140,12 @@
     </div>
   </section>
 
-  <details class="disclosure">
-    <summary>How this works</summary>
-    <div class="disclosure-body">
-      <p>Net flow starts from zero at the beginning of the window, so it shows what a wallet has added or cut rather
-        than what it holds. Switch Show to Position for its actual size.</p>
-      <p>In Maker / taker, a wallet is marked Taking more or Making more when its taker share over the last hour is at
-        least {{ mix_points }} points away from the day before.</p>
-      {{ ui.about_note() }}
-    </div>
-  </details>
+  {% call ui.how_it_works() %}
+    <p>Net flow starts from zero at the beginning of the window, so it shows what a wallet has added or cut rather
+      than what it holds. Switch Show to Position for its actual size.</p>
+    <p>In Maker / taker, a wallet is marked Taking more or Making more when its taker share over the last hour is at
+      least {{ mix_points }} points away from the day before.</p>
+  {% endcall %}
 </div>
 {% endblock %}
 

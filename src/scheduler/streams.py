@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from core.enums import Side
-from core.models import LargeTrade, Liquidation, Trade, WalletFill
+from core.models import Liquidation, Trade, WalletFill
 from data_collection.streams import BaseExchangeStream
 from data_collection.uptime import ANSWERED, FAILED, Uptime
 from data_collection.ws import WsClient
@@ -45,28 +45,19 @@ def wallet_fills(trade: Trade, tracked: Collection[str]) -> list[WalletFill]:
     ]
 
 
-def large_trade(trade: Trade) -> LargeTrade:
-    return LargeTrade(
-        exchange=trade.exchange, market_type=trade.market_type, symbol=trade.symbol,
-        trade_id=trade.trade_id, side=trade.side, price=trade.price, amount=trade.amount,
-        ts=trade.ts, buyer=trade.buyer, seller=trade.seller,
-    )
-
-
 def route(
     records: Sequence[Trade],
     *,
     configured: Collection[str] | None,
     tracked: Collection[str],
     large_trade_usd: Decimal | None,
-) -> tuple[list[Trade], list[WalletFill], list[LargeTrade]]:
+) -> tuple[list[Trade], list[WalletFill], list[Trade]]:
     """Split parsed trades into those for the tape (the configured markets;
     every one when `configured` is None), tracked wallets' fills and large
     trades."""
     mine = list(records) if configured is None else [r for r in records if r.symbol in configured]
     fills = [fill for r in records for fill in wallet_fills(r, tracked)] if tracked else []
-    large = ([large_trade(r) for r in records if r.notional >= large_trade_usd]
-             if large_trade_usd is not None else [])
+    large = [] if large_trade_usd is None else [r for r in records if r.notional >= large_trade_usd]
     return mine, fills, large
 
 

@@ -5,9 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from flask import current_app, jsonify, request
-from web.views.api.common import (
-    _float_or_none, _store, bp, funding_table, int_arg,
-)
+from web.views.api.common import _float_or_none, _store, bp, funding_table, int_arg
 
 
 @bp.get("/trade-flow")
@@ -26,10 +24,8 @@ def trade_flow():
     bucket_minutes = int_arg("bucket", 1 if hours <= 6 else 5 if hours <= 48 else 60, 1, 1440)
 
     registry = current_app.extensions["symbols"]
-    native_symbols = list(set(registry.listings(asset).values()))
-    store = _store()
-    rows = store.trade_flow_multi(
-        native_symbols, hours=hours, bucket_minutes=bucket_minutes)
+    native_symbols = [*registry.listings(asset).values()]
+    rows = _store().trade_flow_multi(native_symbols, hours=hours, bucket_minutes=bucket_minutes)
 
     def venue(row) -> str:
         """HIP-3 deployers' markets stay apart from Hyperliquid's own, and from
@@ -42,7 +38,6 @@ def trade_flow():
         series.setdefault(venue(r), []).append({
             "time": int(r["ts"].timestamp()),
             "volume": f(r["volume"]),
-            "notional": f(r["notional"]),
             "trades": int(r["trades"]),
             "buy_volume": f(r["buy_volume"]),
             "sell_volume": f(r["sell_volume"]),
@@ -58,7 +53,7 @@ def trade_flow():
     for row in funding_table():
         if row["symbol"] not in native_symbols:
             continue
-        anchor = row.get("funding_ts") or row.get("next_funding_at")
+        anchor = row["funding_ts"] or row["next_funding_at"]
         if anchor is None:
             continue
         step = timedelta(hours=row["interval_hours"])
@@ -73,8 +68,4 @@ def trade_flow():
                 marks.append(int(t.timestamp()))
             t += step
 
-    return jsonify({
-        "asset": asset,
-        "series": series,
-        "settlements": {k: sorted(set(v)) for k, v in settlements.items()},
-    })
+    return jsonify(series=series, settlements=settlements)

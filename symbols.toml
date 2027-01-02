@@ -292,9 +292,7 @@ qfex = "GOLD-USD"
 phoenix = "GOLD"
 
 [asset_metadata.XAU]
-family = "traditional"
 asset_class = "commodity"
-group = "metals"
 label = "Gold"
 
 [assets.XAG]
@@ -309,9 +307,7 @@ qfex = "SILVER-USD"
 phoenix = "SILVER"
 
 [asset_metadata.XAG]
-family = "traditional"
 asset_class = "commodity"
-group = "metals"
 label = "Silver"
 
 [assets.WTI]
@@ -326,9 +322,7 @@ phoenix = "WTIOIL"
 bulk = "WTI-USD"
 
 [asset_metadata.WTI]
-family = "traditional"
 asset_class = "commodity"
-group = "energy"
 label = "WTI Crude Oil"
 
 [assets.BRENT]
@@ -341,9 +335,7 @@ qfex = "BRENT-USD"
 bulk = "BRENT-USD"
 
 [asset_metadata.BRENT]
-family = "traditional"
 asset_class = "commodity"
-group = "energy"
 label = "Brent Crude Oil"
 
 [assets.NATGAS]
@@ -355,9 +347,7 @@ extended = "XNG-USD"
 qfex = "NATGAS-USD"
 
 [asset_metadata.NATGAS]
-family = "traditional"
 asset_class = "commodity"
-group = "energy"
 label = "Natural Gas"
 
 [assets.SP500]
@@ -369,9 +359,7 @@ qfex = "US500-USD"
 bulk = "US500-USD"
 
 [asset_metadata.SP500]
-family = "traditional"
 asset_class = "index"
-group = "equity_indices"
 label = "S&P 500"
 
 [assets.NDX]
@@ -379,9 +367,7 @@ extended = "TECH100m-USD"
 qfex = "US100-USD"
 
 [asset_metadata.NDX]
-family = "traditional"
 asset_class = "index"
-group = "equity_indices"
 label = "Nasdaq 100"
 
 [assets.NVDA]
@@ -399,9 +385,7 @@ phoenix = "NVDA"
 backpack = "NVDA.US_USDC_PERP"
 
 [asset_metadata.NVDA]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "NVIDIA"
 
 [assets.AMD]
@@ -416,9 +400,7 @@ phoenix = "AMD"
 backpack = "AMD.US_USDC_PERP"
 
 [asset_metadata.AMD]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "AMD"
 
 [assets.META]
@@ -434,9 +416,7 @@ phoenix = "META"
 backpack = "META.US_USDC_PERP"
 
 [asset_metadata.META]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "Meta"
 
 [assets.GOOGL]
@@ -451,9 +431,7 @@ phoenix = "GOOGL"
 backpack = "GOOGL.US_USDC_PERP"
 
 [asset_metadata.GOOGL]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "Alphabet Class A"
 
 [assets.MSFT]
@@ -467,9 +445,7 @@ qfex = "MSFT-USD"
 phoenix = "MSFT"
 
 [asset_metadata.MSFT]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "Microsoft"
 
 [assets.AAPL]
@@ -485,9 +461,7 @@ phoenix = "AAPL"
 backpack = "AAPL.US_USDC_PERP"
 
 [asset_metadata.AAPL]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "Apple"
 
 [assets.MSTR]
@@ -502,9 +476,7 @@ bulk = "MSTR-USD"
 phoenix = "MSTR"
 
 [asset_metadata.MSTR]
-family = "traditional"
 asset_class = "equity"
-group = "crypto_equities"
 label = "Strategy"
 
 [assets.MU]
@@ -522,9 +494,7 @@ phoenix = "MU"
 backpack = "MU.US_USDC_PERP"
 
 [asset_metadata.MU]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "Micron"
 
 [assets.CRCL]
@@ -541,9 +511,7 @@ phoenix = "CRCL"
 backpack = "CRCL.US_USDC_PERP"
 
 [asset_metadata.CRCL]
-family = "traditional"
 asset_class = "equity"
-group = "crypto_equities"
 label = "Circle"
 
 [assets.NFLX]
@@ -556,9 +524,7 @@ qfex = "NFLX-USD"
 phoenix = "NFLX"
 
 [asset_metadata.NFLX]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "Netflix"
 
 # The ordinary share. SAMSUNGEM is Samsung Electro-Mechanics, another company.
@@ -571,9 +537,7 @@ extended = "SAMSUNG-USD"
 rise = "SAMSUNG/USDC"
 
 [asset_metadata.SAMSUNG]
-family = "traditional"
 asset_class = "equity"
-group = "mega_cap_technology"
 label = "Samsung Electronics"
 # Its record dates are the last day of each quarter; the ex-date is the Korean
 # trading day before, and two before in December, when the exchange shuts on the 31st.
@@ -591,9 +555,7 @@ bulk = "NET-USD"
 phoenix = "NET"
 
 [asset_metadata.NET]
-family = "traditional"
 asset_class = "equity"
-group = "technology"
 label = "Cloudflare"
 
 [assets.APP]
@@ -603,9 +565,7 @@ extended = "APP_24_5-USD"
 qfex = "APP-USD"
 
 [asset_metadata.APP]
-family = "traditional"
 asset_class = "equity"
-group = "technology"
 label = "AppLovin"
 
 [assets.ACN]
@@ -615,9 +575,7 @@ bybit_perp = "ACN/USDT"
 qfex = "ACN-USD"
 
 [asset_metadata.ACN]
-family = "traditional"
 asset_class = "equity"
-group = "technology"
 label = "Accenture"
 
 [assets.COHR]
@@ -628,9 +586,7 @@ extended = "COHR-USD"
 qfex = "COHR-USD"
 
 [asset_metadata.COHR]
-family = "traditional"
 asset_class = "equity"
-group = "technology"
 label = "Coherent"
 
 [assets.RBLX]
@@ -640,12 +596,11 @@ bybit_perp = "RBLX/USDT"
 qfex = "RBLX-USD"
 
 [asset_metadata.RBLX]
-family = "traditional"
 asset_class = "equity"
-group = "technology"
 label = "Roblox"
 
-# ETFs trade as shares, so they take the equity class (and its fees).
+# ETFs trade as shares, so they take the equity class (and its fees). `fund` says the
+# dividend calendar may lack theirs (README, Dividends).
 [assets.EWY]
 binance_perp = "EWY/USDT"
 hyperliquid_xyz = "xyz:EWY"
@@ -657,9 +612,8 @@ rise = "EWY/USDC"
 phoenix = "EWY"
 
 [asset_metadata.EWY]
-family = "traditional"
 asset_class = "equity"
-group = "etfs"
+fund = true
 label = "iShares MSCI South Korea ETF"
 # "Annual distribution, equity funds" in BlackRock's schedule, on ishares.com under
 # Literature. It keeps 30 December back for a second, which seldom comes.
@@ -673,9 +627,8 @@ lighter = "TQQQ"
 rise = "TQQQ/USDC"
 
 [asset_metadata.TQQQ]
-family = "traditional"
 asset_class = "equity"
-group = "etfs"
+fund = true
 label = "ProShares UltraPro QQQ"
 
 [assets.KORU]
@@ -688,9 +641,8 @@ rise = "KORU/USDC"
 phoenix = "KORU"
 
 [asset_metadata.KORU]
-family = "traditional"
 asset_class = "equity"
-group = "etfs"
+fund = true
 label = "Direxion South Korea Bull 3X ETF"
 # 2027's were not out on 29 December 2026: https://www.direxion.com/etf-distributions
 ex_dates = [2026-12-29]

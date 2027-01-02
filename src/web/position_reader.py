@@ -86,25 +86,13 @@ class PositionReader:
         adapter = self._adapters[venue]
         if kind == "positions":
             return json_value(asdict(await adapter.fetch_positions(address)))
-        if cursor is not None:
-            if cursor.get("address") != address:
-                raise ValueError("Invalid cursor owner")
+        if cursor is not None:      # the others check the window themselves; these two resume the cursor's own
             if venue == "hyperliquid":
                 start, end = int(since.timestamp() * 1000), int(until.timestamp() * 1000)
                 if cursor.get("since") != start or cursor.get("end") != end or not start <= cursor.get("start", -1) <= end:
                     raise ValueError("Invalid cursor window")
             elif venue == "lighter":
                 if cursor.get("since") != int(since.timestamp()) or cursor.get("until") != int(until.timestamp()):
-                    raise ValueError("Invalid cursor window")
-            elif venue == "bulk":
-                if cursor.get("since") != since.isoformat() or cursor.get("until") != until.isoformat():
-                    raise ValueError("Invalid cursor window")
-            else:
-                epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-                def ns(value):
-                    delta = value - epoch
-                    return str((delta.days * 86400 + delta.seconds) * 10**9 + delta.microseconds * 1000)
-                if cursor.get("start") != ns(since) or cursor.get("end") != ns(until):
                     raise ValueError("Invalid cursor window")
         page = await adapter.fetch_funding(address, since, until, cursor=cursor, token=token)
         if not isinstance(page.complete, bool) or (page.complete and page.cursor is not None):

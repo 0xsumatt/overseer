@@ -31,7 +31,6 @@ class HyperliquidHTTP:
                 "entryPx": "390", "unrealizedPnl": "25",
             }}], "marginSummary": {"accountValue": "500"}},
         }
-        self.calls = []
         self.spent = 0
 
     async def admit(self, weight):
@@ -39,7 +38,6 @@ class HyperliquidHTTP:
 
     async def post_json(self, url, *, json, weight):
         assert url == "https://api.hyperliquid.xyz/info"
-        self.calls.append(json)
         self.spent += weight
         kind = json["type"]
         if kind == "spotMeta":

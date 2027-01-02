@@ -1,21 +1,18 @@
 """Public JSON API feeding the analytics pages: the Blueprint, its response
 cache hooks, shared helpers and query-argument parsing.
 
-Decimal -> float happens HERE (the serialization edge), never in the query
-layer. Candle payloads use lightweight-charts' native shape:
-{time: <unix seconds>, open, high, low, close} plus volume.
+Decimal -> float happens HERE, the serialization edge. Candle payloads use
+lightweight-charts' native shape: {time: <unix seconds>, open, high, low, close}
+plus volume.
 """
 
 from __future__ import annotations
 
-import csv
-import io
 import math
 import os
 import time
 
 from flask import Blueprint, Response, current_app, g, jsonify, request
-from core.positions import asset_id
 from web.cache import SPARE_SECONDS
 
 bp = Blueprint("api", __name__, url_prefix="/api")
@@ -32,7 +29,7 @@ CACHE_SECONDS = {
     "api.funding": 60,                      # the same
     "api.funding_markets": 60,
 }
-# Served from cache even to a no-cache request: the wallets page's heaviest read.
+# Served from cache even to a no-cache request: Large trades' heaviest read.
 ALWAYS_CACHED = frozenset({"api.large_trade_accounts"})
 # Any other no-cache request reads storage unless the shared copy is newer than
 # this, so however hard someone reloads, a query runs once in that time.
@@ -141,33 +138,12 @@ def funding_table() -> list[dict]:
     return current_app.extensions["market_board"].get("funding table", _store().funding_table)
 
 
-def _funding_symbols_for_asset(registry, requested_asset: str) -> list[str]:
-    """Resolve every current venue symbol represented by one funding asset."""
-    if not requested_asset:
-        return []
-    asset = asset_id(registry, requested_asset)
-    symbols = {requested_asset, asset, *registry.listings(asset).values()}
-    symbols.update(
-        row["symbol"]
-        for row in funding_table()
-        if asset_id(registry, row["symbol"]) == asset
-    )
-    symbols.discard("")
-    return sorted(symbols)
-
-
-def _maybe_csv(rows: list[dict], filename: str) -> Response | None:
-    """?format=csv turns a list-of-dicts payload into a CSV download; None
-    means the caller should jsonify as usual."""
-    if request.args.get("format") != "csv":
-        return None
-    buf = io.StringIO()
-    if rows:
-        writer = csv.DictWriter(buf, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-    safe = filename.replace("/", "-")
-    return Response(
-        buf.getvalue(), mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={safe}.csv"},
-    )
+def trade_row(r) -> dict:
+    """What every trade listed on a page has in common, whoever made it and why."""
+    registry = current_app.extensions["symbols"]
+    return {
+        "time": int(r["ts"].timestamp()),
+        "exchange": r["exchange"], "venue": registry.venue_identity(r["exchange"], r["symbol"]).key,
+        "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]), "side": r["side"],
+        "price": float(r["price"]), "amount": float(r["amount"]), "notional": float(r["notional"]),
+    }

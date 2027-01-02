@@ -12,36 +12,14 @@
 {% endcall %}
 {% endblock %}
 {% block content %}
-{#- The one source for trade-size labels; execution.js reads them from the table headers. -#}
-{% macro notional_label(notional) -%}
-{% if notional == '10000' %}$10K{% elif notional == '100000' %}$100K{% elif notional == '1000000' %}$1M{% elif notional == '10000000' %}$10M{% else %}${{ notional }}{% endif %}
-{%- endmacro %}
 <section id="execution-app" aria-labelledby="execution-title">
   {{ ui.page_header(heading, summary, title_id='execution-title') }}
 
   {% call ui.filters('execution-filters') %}
   <div class="toolbar" role="group" aria-label="Trade to compare">
-    <label class="field" for="execution-asset">
-      <span class="field-label">Asset</span>
-      <span class="select-shell"><select id="execution-asset" class="select select-polished">{{ ui.asset_options(execution_config.assets, 'BTC') }}</select></span>
-    </label>
-    <label class="field" for="execution-trade">
-      <span class="field-label">Trade</span>
-      <span class="select-shell"><select id="execution-trade" class="select select-polished">
-        <option value="buy">Buy</option>
-        <option value="sell">Sell</option>
-        <option value="buy_sell">Buy, then sell</option>
-        <option value="sell_buy">Sell, then buy</option>
-      </select></span>
-    </label>
-    <label class="field" for="execution-hold">
-      <span class="field-label">Hold</span>
-      <span class="select-shell"><select id="execution-hold" class="select select-polished">
-        {% for hours, text in execution_config.holds %}
-        <option value="{{ hours }}">{{ text }}</option>
-        {% endfor %}
-      </select></span>
-    </label>
+    {% call ui.picker('execution-asset', 'Asset') %}{{ ui.asset_options(execution_config.assets, 'BTC') }}{% endcall %}
+    {{ ui.picker('execution-trade', 'Trade', [('buy', 'Buy'), ('sell', 'Sell'), ('buy_sell', 'Buy, then sell'), ('sell_buy', 'Sell, then buy')]) }}
+    {{ ui.picker('execution-hold', 'Hold', execution_config.holds) }}
   </div>
   {% endcall %}
 
@@ -54,7 +32,7 @@
       {% for notional in execution_config.notionals %}
       <article class="kpi execution-best-card" data-best-notional="{{ notional }}" data-state="loading">
         <div class="execution-best-head">
-          <h3 class="kpi-label">{{ notional_label(notional) }} trade</h3>
+          <h3 class="kpi-label">{{ notional | int | usd_size }} trade</h3>
           <span data-best-badge class="badge" data-tone="warning" hidden></span>
         </div>
         <details class="execution-best-detail" data-best-detail>
@@ -69,16 +47,7 @@
     </div>
   </section>
 
-  <details id="execution-fee-settings" class="disclosure mb-6">
-    <summary>Fees &amp; VIP tiers <span id="execution-fee-summary" class="section-count">Base tiers</span></summary>
-    <div class="disclosure-body">
-      <div class="fee-intro">
-        <p>Your tier and any token discount at each venue; every price and ranking here uses them. Rates are copied from each venue's public schedule, not read from your account, and choices are not saved. Venues change fees, so check the venue's own page, linked on its row, before relying on a rate.</p>
-        <button type="button" id="execution-fee-reset" class="bracket-btn" hidden>reset</button>
-      </div>
-      <div id="execution-fee-controls" class="table-card overflow-x-auto scroll-thin" role="region" aria-label="Fee tiers and token discounts by venue, horizontally scrollable" tabindex="0"></div>
-    </div>
-  </details>
+  {{ ui.fee_settings('execution', 'price') }}
 
   <section aria-labelledby="execution-compare-title" class="mb-6">
     <h2 id="execution-compare-title" class="section-label">Compare all venues <span id="execution-price-heading" class="section-count">Buy price per BTC in USD after taker fees</span></h2>
@@ -95,7 +64,7 @@
           <th scope="col" class="sticky-col">Venue</th>
           {% for notional in execution_config.notionals %}
           <th scope="col" class="num" data-execution-notional="{{ notional }}">
-            <button type="button" class="execution-sort" data-execution-sort="{{ loop.index0 }}" aria-label="Sort venues by {{ notional_label(notional) }}, best first"><span class="execution-notional">{{ notional_label(notional) }}</span></button>
+            <button type="button" class="execution-sort" data-execution-sort="{{ loop.index0 }}" aria-label="Sort venues by {{ notional | int | usd_size }}, best first"><span class="execution-notional">{{ notional | int | usd_size }}</span></button>
             <span class="execution-quantity"><span class="skeleton" style="width: 8ch" aria-hidden="true"></span></span>
           </th>
           {% endfor %}
@@ -127,28 +96,24 @@
     <p id="execution-history-empty" class="empty-cell" hidden></p>
   </section>
 
-  <details class="disclosure">
-    <summary>How this works</summary>
-    <div class="disclosure-body">
-      <div class="execution-reference">
-        <p id="execution-reference">Reference price: awaiting capture.</p>
-        <p id="execution-fx">USD reference FX: awaiting capture.</p>
-      </div>
-      <p>Every venue is priced for the same quantity. Slippage is measured from each venue's own best price, so a
-        one-way cost leaves out the spread; a round trip includes it, along with both taker fees.</p>
-      <p>A hold adds funding: the current rate for up to a day, and beyond that the last 24 hours of settled funding,
-        repeated. It isn't a forecast. Bullet keeps 5% of each funding payment, and that is counted.</p>
-      <p>≥ N bps means the venue only sent part of its book, so the real cost is at least that and isn't ranked. QFEX
-        sends 20 levels a side, so you'll see it there often.</p>
-      <p>Some Extended markets have no order book: market makers quote prices, then choose whether to take your order.
-        Those rows say “Quoted, not firm”, never rank as best and are left out of the history.</p>
-      <p>Not included: gas, settlement, rebates, referral discounts and any token discount you haven't picked. These
-        are estimates from a snapshot of the book, not quotes you can trade on.</p>
-      <p>Cheapest venue history is captured every five minutes for every asset two or more venues list, and leaves
-        funding out.</p>
-      {{ ui.about_note() }}
+  {% call ui.how_it_works() %}
+    <div class="execution-reference">
+      <p id="execution-reference">Reference price: awaiting capture.</p>
+      <p id="execution-fx">USD reference FX: awaiting capture.</p>
     </div>
-  </details>
+    <p>Every venue is priced for the same quantity. Slippage is measured from each venue's own best price, so a
+      one-way cost leaves out the spread; a round trip includes it, along with both taker fees.</p>
+    <p>A hold adds funding: the current rate for up to a day, and beyond that the last 24 hours of settled funding,
+      repeated. It isn't a forecast. Bullet keeps 5% of each funding payment, and that is counted.</p>
+    <p>≥ N bps means the venue only sent part of its book, so the real cost is at least that and isn't ranked. QFEX
+      sends 20 levels a side, so you'll see it there often.</p>
+    <p>Some Extended markets have no order book: market makers quote prices, then choose whether to take your order.
+      Those rows say “Quoted, not firm”, never rank as best and are left out of the history.</p>
+    <p>Not included: gas, settlement, rebates, referral discounts and any token discount you haven't picked. These
+      are estimates from a snapshot of the book, not quotes you can trade on.</p>
+    <p>Cheapest venue history is captured every five minutes for every asset two or more venues list, and leaves
+      funding out.</p>
+  {% endcall %}
   <noscript><div class="notice mt-4" data-tone="warning">JavaScript is required to request current prices. No estimates have been fetched.</div></noscript>
   <div id="execution-price-tooltip" class="tooltip execution-price-tooltip" role="tooltip" aria-labelledby="execution-price-tooltip-heading" hidden></div>
 </section>

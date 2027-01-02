@@ -8,10 +8,9 @@ from decimal import Decimal
 import pytest
 
 from core.asset_summary import Quote
-from core.execution import BookLevel, DepthBook
 from core.price_gaps import best_pair, beyond_usual, stopped, usual_gaps
 from data_collection.execution_reader import ReaderBusy
-from fakes import undated_registry
+from fakes import flat_book, undated_registry
 
 NOW = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
 
@@ -135,7 +134,7 @@ def test_a_dividend_is_taken_off_and_nobody_is_told_to_trade_one(undated, client
     assert order.index("nvda") >= count and rows["nvda"][2].startswith("low ")
 
     # The fund's gap without its funding is a gap, unless there is a date for it.
-    order, rows, count = read(funding_series_multi=[])
+    order, rows, count = read(settled_funding_rates=[])
     assert order.index("tqqq") < count and "before any dividend" in rows["tqqq"][1]
     metadata = app.extensions["symbols"]._metadata
     monkeypatch.setitem(metadata, "TQQQ", replace(metadata["TQQQ"], ex_dates=(today + timedelta(days=5),)))
@@ -143,7 +142,7 @@ def test_a_dividend_is_taken_off_and_nobody_is_told_to_trade_one(undated, client
     assert rows["tqqq"][1] == f"dividend {today + timedelta(days=5):%-d %b} its size is not known"
 
     # Where nothing is left there is no profit to take back.
-    _, rows, _ = read(funding_series_multi=[{
+    _, rows, _ = read(settled_funding_rates=[{
         "exchange": "bybit", "symbol": "EWY/USDT", "ts": datetime.now(timezone.utc), "rate": Decimal("-0.02")}])
     assert re.match(r"\u2212[\d.]+ bps", rows["ewy"][1]) and "dividend" not in rows["ewy"][1]
 
@@ -175,12 +174,6 @@ def test_no_readings_at_all_is_said_plainly(client, monkeypatch) -> None:
     assert page.status_code == 200 and b"No prices have been read" in page.data
 
 
-def _book(venue: str, bid: str, ask: str) -> DepthBook:
-    deep = Decimal("1000000")
-    return DepthBook(venue, "BTC", "USD", datetime.now(timezone.utc),
-                     (BookLevel(Decimal(bid), deep),), (BookLevel(Decimal(ask), deep),))
-
-
 def test_a_venue_has_no_usual_place_until_it_has_been_priced_often_enough() -> None:
     rows = [{"venue": venue, "notional_usd": 10_000, "captures": captures, "filled": filled, "gap_bps": 3.0}
             for venue, captures, filled in (("lighter", 288, 150), ("phoenix", 288, 140),      # under half the time
@@ -197,8 +190,8 @@ def test_a_live_check_shows_the_books_read_now_in_the_tables_own_row(client, mon
     monkeypatch.setattr(app.extensions["read_storage"], "usual_costs", lambda assets: usual)
     monkeypatch.setattr(app.extensions["read_storage"], "recent_fills", lambda *args: [])
     monkeypatch.setattr(app.extensions["execution_reader"], "capture", lambda listings: {
-        "books": [_book("lighter", "49999", "50001"), _book("bullet", "50249", "50251"),
-                  _book("rise", "49999", "50001"), _book("phoenix", "60000", "60002")],
+        "books": [flat_book("lighter", 49999, 50001), flat_book("bullet", 50249, 50251),
+                  flat_book("rise", 49999, 50001), flat_book("phoenix", 60000, 60002)],
         "errors": {}, "fx": {"rates": {"USD": "1"}}, "completed_at": datetime.now(timezone.utc)})
 
     answer = client.get("/price-gaps/btc/now")

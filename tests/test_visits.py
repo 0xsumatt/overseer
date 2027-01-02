@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
-from psycopg.conninfo import make_conninfo
 
-from storage.queries import ReadStorage
 from web.views.crawlers import PUBLIC_PAGES
 from web.visits import DIRECT, INSIDE, UNNAMED, opened_from, summarise
 
@@ -121,25 +117,24 @@ def test_nothing_counted_yet_is_an_empty_day_not_an_error() -> None:
     assert (summary["since"], len(summary["days"]), summary["pages"]) == (date(2027, 1, 10), 1, [])
 
 
-async def test_tallies_add_up_per_page_and_source_and_invented_sources_are_capped_on_postgres(database) -> None:
-    await database.execute(Path("migrations/025_page_views.sql").read_text())
-    schema = await database.fetchval("SELECT current_schema")
-    store = ReadStorage(make_conninfo(os.environ["TEST_DATABASE_URL"], options=f"-csearch_path={schema}"), max_size=1)
+async def test_tallies_add_up_per_page_and_source_and_invented_sources_are_capped_on_postgres(
+    database, migrate, site,
+) -> None:
+    await migrate("025")
     for page, source in (("/perps", "t.co"), ("/perps", "t.co"), ("/perps", INSIDE), ("/", "t.co")):
-        store.count_view(page, source)
+        site.count_view(page, source)
     today = datetime.now(timezone.utc).date()
 
     def tallies() -> dict[tuple[str, str], int]:
-        return {(row["page"], row["source"]): row["views"] for row in store.page_views(today)}
+        return {(row["page"], row["source"]): row["views"] for row in site.page_views(today)}
 
     assert tallies() == {("/perps", "t.co"): 2, ("/perps", INSIDE): 1, ("/", "t.co"): 1}
-    assert store.page_views(today + timedelta(days=1)) == []
+    assert site.page_views(today + timedelta(days=1)) == []
 
     # A script can claim to come from anywhere; a day holds only so many claims.
     await database.execute("INSERT INTO page_views SELECT (now() AT TIME ZONE 'UTC')::date, '/', 'made-up-' || n, 1 "
                            "FROM generate_series(1, 5000) AS n")
     for number in range(3):
-        store.count_view("/", f"another-{number}")
+        site.count_view("/", f"another-{number}")
     assert tallies()["/", "other"] == 3
     assert not any(source.startswith("another-") for _, source in tallies())
-    store._pool.close()

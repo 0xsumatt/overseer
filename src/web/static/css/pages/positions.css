@@ -6,7 +6,6 @@
  * gain/loss. */
 @layer components {
   #positions-app { @apply min-w-0 max-w-full; }
-  #positions-app [hidden] { display: none !important; }
   #positions-app a {
     overflow-wrap: anywhere;
     @apply text-body underline decoration-line-strong underline-offset-2 transition-colors hover:decoration-body;
@@ -20,9 +19,6 @@
   .positions-long { @apply text-long; }
   .positions-short { @apply text-short; }
   .positions-wide { @apply col-span-full min-w-0; }
-
-  /* ---- status bar: read freshness (outside #positions-app) -------------- */
-  #positions-funding-read-age[hidden] { display: none; }
 
   /* ---- sticky watchlist strip ------------------------------------------ */
   #positions-watchlist-anchor { overflow-anchor: none; @apply -mb-px h-px; }
@@ -97,8 +93,6 @@
   }
 
   /* ---- shared row disclosure marker: [+] / [−] -------------------------- */
-  .positions-asset-heading::-webkit-details-marker,
-  .positions-account-heading::-webkit-details-marker { display: none; }
   .positions-asset-heading::before,
   .positions-account-heading::before {
     content: '[+]';
@@ -122,7 +116,7 @@
   #positions-account-list > .positions-account[open] { @apply bg-panel2/30; }
   #positions-app .positions-account-heading {
     grid-template-columns: 1.75rem minmax(0, 1fr);
-    @apply grid min-h-14 cursor-pointer list-none items-center gap-3 px-4 py-2 transition-colors hover:bg-panel2/40;
+    @apply grid min-h-14 items-center gap-3 px-4 py-2 transition-colors hover:bg-panel2/40;
   }
   .positions-account-summary {
     grid-template-columns: minmax(0, 1.2fr) minmax(5rem, 0.7fr) minmax(7rem, 1fr) minmax(0, 1fr) minmax(0, 1fr);
@@ -146,9 +140,8 @@
   /* ---- add / edit panel ------------------------------------------------- */
   #positions-add:not([open]) { display: none; }
   #positions-add > summary {
-    @apply flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 border-b border-line-soft px-3 font-mono text-data font-medium text-body sm:px-4;
+    @apply flex min-h-11 items-center justify-between gap-3 border-b border-line-soft px-3 font-mono text-data font-medium text-body sm:px-4;
   }
-  #positions-add > summary::-webkit-details-marker { display: none; }
   #positions-add > summary::after {
     content: '[\2212]';
     content: '[\2212]' / '';
@@ -199,7 +192,7 @@
   #positions-assets > .positions-list-head + .positions-asset { @apply border-t-0; }
   #positions-assets > .positions-asset[open] { @apply bg-panel2/30; }
   #positions-app .positions-asset-heading {
-    @apply min-h-16 cursor-pointer list-none px-4 py-3 transition-colors hover:bg-panel2/40;
+    @apply min-h-16 px-4 py-3 transition-colors hover:bg-panel2/40;
   }
   .positions-asset-identity { @apply flex min-w-0 flex-col gap-1; }
   .positions-asset-name { @apply flex flex-wrap items-center gap-x-2 gap-y-1; }
@@ -229,9 +222,8 @@
   /* ---- exact-value disclosure ------------------------------------------ */
   .positions-number { @apply min-w-0 max-w-full font-mono font-medium tabular-nums; }
   .positions-number > summary {
-    @apply flex cursor-pointer list-none flex-wrap items-baseline justify-end gap-x-1 gap-y-1 py-1;
+    @apply flex flex-wrap items-baseline justify-end gap-x-1 gap-y-1 py-1;
   }
-  .positions-number > summary::-webkit-details-marker { display: none; }
   .positions-number > summary::after {
     content: '';
     width: 0.375rem;
@@ -287,8 +279,6 @@
   .positions-cell-state { @apply mt-1 block text-label; }
   .positions-table .positions-freshness { @apply pt-3 text-left; }
   .positions-freshness > [data-positions-age] { @apply mt-1 block text-label text-faint; }
-
-  .positions-methodology { @apply mt-6; }
 
   @media (max-width: 1100px) {
     .positions-table-hint { display: block; }

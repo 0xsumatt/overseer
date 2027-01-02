@@ -5,21 +5,18 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
-MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 NOW = datetime.now(timezone.utc)
 
 
 @pytest.fixture
-async def recorded(database, ready_made):
+async def recorded(database, migrate, ready_made):
     """What the site reads, and a way to add readings: (exchange, symbol, minutes ago,
     price, rate, hours between payments, open interest, 24h volume)."""
-    for migration in ("016_venue_listings.sql", "028_time_limited_data.sql"):
-        for table in re.findall(r"^CREATE TABLE.*?^\);", (MIGRATIONS / migration).read_text(), re.S | re.M):
-            await database.execute(table)
+    for migration in ("016", "028"):
+        await migrate(migration, plain=True)
 
     async def add(*readings: tuple) -> None:
         await database.executemany(

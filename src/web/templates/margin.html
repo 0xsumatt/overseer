@@ -20,41 +20,19 @@
 
   {% call ui.filters('margin-filters') %}
   <div class="toolbar" role="group" aria-label="Position">
-    <label class="field" for="margin-asset">
-      <span class="field-label">Asset</span>
-      <span class="select-shell"><select id="margin-asset" class="select select-polished">{{ asset_options('BTC') }}</select></span>
-    </label>
-    <label class="field" for="margin-direction">
-      <span class="field-label">Direction</span>
-      <span class="select-shell"><select id="margin-direction" class="select select-polished">
-        <option value="long">Long</option>
-        <option value="short">Short</option>
-      </select></span>
-    </label>
+    {% call ui.picker('margin-asset', 'Asset') %}{{ asset_options('BTC') }}{% endcall %}
+    {{ ui.picker('margin-direction', 'Direction', [('long', 'Long'), ('short', 'Short')]) }}
     <label class="field" for="margin-size">
       <span class="field-label">Size, USD</span>
       <input id="margin-size" class="input margin-number-wide" type="text" inputmode="decimal" autocomplete="off" value="100000">
     </label>
-    <label class="field" for="margin-goal">
-      <span class="field-label">Compare</span>
-      <span class="select-shell"><select id="margin-goal" class="select select-polished">
-        <option value="cost">Lowest total cost</option>
-        <option value="capital">Least capital needed</option>
-      </select></span>
-    </label>
+    {{ ui.picker('margin-goal', 'Compare', [('cost', 'Lowest total cost'), ('capital', 'Least capital needed')]) }}
     <label class="field" for="margin-move">
       <span class="field-label">Survive a move, %</span>
       <input id="margin-move" class="input margin-number" type="text" inputmode="decimal" autocomplete="off" value="10" aria-describedby="margin-move-help">
       <span id="margin-move-help" class="sr-only">Every venue must keep the position open through this price move against you.</span>
     </label>
-    <label class="field" for="margin-hold">
-      <span class="field-label">Hold</span>
-      <span class="select-shell"><select id="margin-hold" class="select select-polished">
-        {% for hours, text in margin_config.holds %}
-        <option value="{{ hours }}"{% if hours == 24 %} selected{% endif %}>{{ text }}</option>
-        {% endfor %}
-      </select></span>
-    </label>
+    {{ ui.picker('margin-hold', 'Hold', margin_config.holds, 24) }}
     <label class="field" for="margin-rate">
       <span class="field-label">Capital, % a year</span>
       <input id="margin-rate" class="input margin-number" type="text" inputmode="decimal" autocomplete="off" placeholder="0">
@@ -62,17 +40,8 @@
   </div>
 
   <div class="toolbar" role="group" aria-label="Second position, for a pair trade">
-    <label class="field" for="margin-pair-asset">
-      <span class="field-label">Second position</span>
-      <span class="select-shell"><select id="margin-pair-asset" class="select select-polished">{{ asset_options(None, optional=True) }}</select></span>
-    </label>
-    <label class="field" for="margin-pair-direction">
-      <span class="field-label">Direction</span>
-      <span class="select-shell"><select id="margin-pair-direction" class="select select-polished" disabled>
-        <option value="short">Short</option>
-        <option value="long">Long</option>
-      </select></span>
-    </label>
+    {% call ui.picker('margin-pair-asset', 'Second position') %}{{ asset_options(None, optional=True) }}{% endcall %}
+    {{ ui.picker('margin-pair-direction', 'Direction', [('short', 'Short'), ('long', 'Long')], attrs={'disabled': ''}) }}
     <label class="field" for="margin-pair-size">
       <span class="field-label">Size, USD</span>
       <input id="margin-pair-size" class="input margin-number-wide" type="text" inputmode="decimal" autocomplete="off" value="100000" disabled>
@@ -83,72 +52,53 @@
 
   {{ ui.page_status() }}
 
-  <section aria-labelledby="margin-best-title" class="mb-6">
-    <h2 id="margin-best-title" class="section-label">Best venue <span id="margin-best-help" class="section-count">Lowest total cost to open, hold and close</span></h2>
-    <div id="margin-best" class="kpi-grid">
-      <article class="kpi"><h3 class="kpi-label">Venue</h3><p class="kpi-value" data-best="venue"><span class="skeleton" style="width: 8ch" aria-hidden="true"></span></p><p class="kpi-meta" data-best="venue-meta"></p></article>
-      <article class="kpi"><h3 class="kpi-label" data-best="cost-label">Total cost</h3><p class="kpi-value" data-best="cost"><span class="skeleton" style="width: 7ch" aria-hidden="true"></span></p><p class="kpi-meta" data-best="cost-meta"></p></article>
-      <article class="kpi"><h3 class="kpi-label">Capital needed</h3><p class="kpi-value" data-best="margin"><span class="skeleton" style="width: 7ch" aria-hidden="true"></span></p><p class="kpi-meta" data-best="margin-meta"></p></article>
-      <article class="kpi"><h3 class="kpi-label" data-best="risk-label">Liquidation</h3><p class="kpi-value" data-best="risk"><span class="skeleton" style="width: 6ch" aria-hidden="true"></span></p><p class="kpi-meta" data-best="risk-meta"></p></article>
-    </div>
-  </section>
-
-  <details id="margin-fee-settings" class="disclosure mb-6">
-    <summary>Fees &amp; VIP tiers <span id="margin-fee-summary" class="section-count">Base tiers</span></summary>
-    <div class="disclosure-body">
-      <div class="fee-intro">
-        <p>Your tier and any token discount at each venue, paid on the way in and out; every cost and ranking here uses them. Rates are copied from each venue's public schedule, not read from your account, and choices are not saved. Venues change fees, so check the venue's own page, linked on its row, before relying on a rate.</p>
-        <button type="button" id="margin-fee-reset" class="bracket-btn" hidden>reset</button>
-      </div>
-      <div id="margin-fee-controls" class="table-card overflow-x-auto scroll-thin" role="region" aria-label="Fee tiers and token discounts by venue, horizontally scrollable" tabindex="0"></div>
-    </div>
-  </details>
+  {{ ui.fee_settings('margin', 'cost') }}
 
   <section aria-labelledby="margin-compare-title" class="mb-6">
     <h2 id="margin-compare-title" class="section-label">Compare all venues</h2>
     <p id="margin-legend" class="meta-line mb-2"></p>
     <div class="table-card overflow-x-auto scroll-thin" role="region" aria-label="Margin and cost by venue, horizontally scrollable" tabindex="0">
       <table id="margin-table" class="data-table margin-table font-mono" aria-busy="true">
-        <caption class="sr-only">Per-venue maximum leverage, capital needed to survive the chosen move, the leverage that amounts to, maintenance margin now, and the costs of opening, holding and closing the position.</caption>
+        <caption class="sr-only">Per venue, the total cost of opening, holding and closing the position and the capital needed to survive the chosen move; then that cost's parts, the leverage the capital amounts to, the maximum leverage and the maintenance margin now.</caption>
         <colgroup>
-          <col class="margin-col-venue"><col class="margin-col-leverage"><col class="margin-col-money">
-          <col class="margin-col-small"><col class="margin-col-wide"><col class="margin-col-small">
-          <col class="margin-col-money"><col class="margin-col-small"><col class="margin-col-money">
+          <col class="margin-col-venue"><col class="margin-col-money"><col class="margin-col-money">
+          <col class="margin-col-small"><col class="margin-col-money"><col class="margin-col-small">
+          <col class="margin-col-small"><col class="margin-col-leverage"><col class="margin-col-wide">
         </colgroup>
         <thead><tr>
           <th scope="col" class="sticky-col">Venue</th>
-          <th scope="col" class="num">Max leverage</th>
+          <th scope="col" class="num">Total cost</th>
           <th scope="col" class="num">Capital needed</th>
-          <th scope="col" class="num">Leverage</th>
-          <th scope="col" class="num">Maintenance</th>
           <th scope="col" class="num">Trading</th>
           <th scope="col" class="num">Funding</th>
           <th scope="col" class="num">Capital cost</th>
-          <th scope="col" class="num">Total</th>
+          <th scope="col" class="num">Leverage</th>
+          <th scope="col" class="num">Max leverage</th>
+          <th scope="col" class="num">Maintenance</th>
         </tr></thead>
-        <tbody id="margin-rows"></tbody>
+        <tbody id="margin-rows">
+          {% for _ in range(10) %}
+          <tr>{% for _ in range(9) %}<td class="{{ 'sticky-col' if loop.first else 'num' }}"><span class="skeleton" aria-hidden="true"></span></td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
       </table>
     </div>
   </section>
 
-  <details class="disclosure">
-    <summary>How this works</summary>
-    <div class="disclosure-body">
-      <p>Venues are compared on the capital that keeps your position open through the move you pick: your loss at that
-        move plus the venue's maintenance margin. It can't go below the venue's own minimum, which is your size ÷ its
-        maximum leverage.</p>
-      <p>A pair is tested with both sides moving against you at once, which is harsher than most real hedges. BULK is
-        the only venue here that offsets correlated positions, so a hedge there usually needs less capital, though
-        large ones can need more.</p>
-      <p>Fees, slippage and funding work as they do on <a class="text-body underline underline-offset-4"
-        href="{{ url_for('pages.execution') }}">Execution estimates</a>. Liquidation assumes you post exactly the
-        capital needed, before fees and funding.</p>
-      <p>This is plain USDC or USDT margin: no spot collateral, borrowing or account discounts. Binance's tiers are a
-        dated copy of its public page; the rest come from the venues directly. Your own account can differ: Binance
-        caps new accounts at 20x for 30 days.</p>
-      {{ ui.about_note() }}
-    </div>
-  </details>
+  {% call ui.how_it_works() %}
+    <p>Venues are compared on the capital that keeps your position open through the move you pick: your loss at that
+      move plus the venue's maintenance margin. It can't go below the venue's own minimum, which is your size ÷ its
+      maximum leverage.</p>
+    <p>A pair is tested with both sides moving against you at once, which is harsher than most real hedges. BULK is
+      the only venue here that offsets correlated positions, so a hedge there usually needs less capital, though
+      large ones can need more.</p>
+    <p>Fees, slippage and funding work as they do on <a class="text-body underline underline-offset-4"
+      href="{{ url_for('pages.execution') }}">Execution estimates</a>. Liquidation assumes you post exactly the
+      capital needed, before fees and funding.</p>
+    <p>This is plain USDC or USDT margin: no spot collateral, borrowing or account discounts. Binance's tiers are a
+      dated copy of its public page; the rest come from the venues directly. Your own account can differ: Binance
+      caps new accounts at 20x for 30 days.</p>
+  {% endcall %}
   <noscript><div class="notice mt-4" data-tone="warning">JavaScript is required to calculate margin.</div></noscript>
 </section>
 <script id="margin-config" type="application/json">{{ margin_config | tojson }}</script>

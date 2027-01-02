@@ -42,14 +42,7 @@
   <section aria-labelledby="liq-title">
     <h2 id="liq-title" class="section-label">Large liquidations <span id="liq-scope" class="section-count">Last 24h · newest first</span></h2>
     <div class="toolbar mb-3">
-      <label class="field" for="liq-min">
-        <span class="field-label">Min size</span>
-        <span class="select-shell">
-          <select id="liq-min" class="select select-sm select-polished">
-            {% for size, label in liquidation_sizes %}<option value="{{ size }}"{% if loop.first %} selected{% endif %}>{{ label }}</option>{% endfor %}
-          </select>
-        </span>
-      </label>
+      {{ ui.picker('liq-min', 'Min size', liquidation_sizes) }}
     </div>
     {{ skew('liq-skew', 'Longs', 'Shorts') }}
     <div class="table-card">
@@ -74,14 +67,7 @@
   <section aria-labelledby="accounts-title">
     <h2 id="accounts-title" class="section-label">Top accounts <span id="accounts-scope" class="section-count">By large-trade volume</span></h2>
     <div class="toolbar mb-3">
-      <label class="field" for="accounts-hours">
-        <span class="field-label">Window</span>
-        <span class="select-shell">
-          <select id="accounts-hours" class="select select-sm select-polished">
-            <option value="24" selected>24h</option><option value="168">7d</option>
-          </select>
-        </span>
-      </label>
+      {{ ui.picker('accounts-hours', 'Window', [(24, '24h'), (168, '7d')]) }}
     </div>
     <div class="table-card">
       <div class="scroll-thin scroll-fade max-h-[32rem] overflow-auto" data-accounts-scroll>
@@ -102,18 +88,14 @@
     </div>
   </section>
 
-  <details class="disclosure">
-    <summary>How this works</summary>
-    <div class="disclosure-body">
-      <p>Large trades cover Hyperliquid and Lighter, whose trade feeds name both accounts, from $100K.</p>
-      <p>Treat the liquidations as a minimum: Binance only publishes its largest per market each second, BULK only
-        what its liquidator handled, and Hyperliquid publishes none. They start at $10K on Binance, Bybit and Lighter
-        and at {{ liquidation_sizes[0][1] }} on BULK, RISEx and QFEX. Bybit's price is the bankruptcy price, not the
-        fill, and only Lighter, RISEx and BULK say whose position was closed.</p>
-      <p>Top accounts counts large trades only, so it isn't an account's whole volume.</p>
-      {{ ui.about_note() }}
-    </div>
-  </details>
+  {% call ui.how_it_works() %}
+    <p>Large trades cover Hyperliquid and Lighter, whose trade feeds name both accounts, from $100K.</p>
+    <p>Treat the liquidations as a minimum: Binance only publishes its largest per market each second, BULK only
+      what its liquidator handled, and Hyperliquid publishes none. They start at $10K on Binance, Bybit and Lighter
+      and at {{ liquidation_sizes[0][1] }} on BULK, RISEx and QFEX. Bybit's price is the bankruptcy price, not the
+      fill, and only Lighter, RISEx and BULK say whose position was closed.</p>
+    <p>Top accounts counts large trades only, so it isn't an account's whole volume.</p>
+  {% endcall %}
 </div>
 {% endblock %}
 

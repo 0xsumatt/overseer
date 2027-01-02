@@ -8,22 +8,9 @@
 
 {% if depth_config.assets %}
 <div class="toolbar">
-  <label class="field" for="depth-asset">
-    <span class="field-label">Asset</span>
-    <span class="select-shell"><select id="depth-asset" class="select select-polished">{{ ui.asset_options(depth_config.assets, 'BTC') }}</select></span>
-  </label>
-  <label class="field" for="depth-venue">
-    <span class="field-label">Venue</span>
-    <span class="select-shell"><select id="depth-venue" class="select select-polished"></select></span>
-  </label>
-  <label class="field" for="depth-window">
-    <span class="field-label">Window</span>
-    <span class="select-shell"><select id="depth-window" class="select select-polished">
-      {% for hours, text in depth_config.windows %}
-      <option value="{{ hours }}"{% if hours == 24 %} selected{% endif %}>{{ text }}</option>
-      {% endfor %}
-    </select></span>
-  </label>
+  {% call ui.picker('depth-asset', 'Asset') %}{{ ui.asset_options(depth_config.assets, 'BTC') }}{% endcall %}
+  {{ ui.picker('depth-venue', 'Venue') }}
+  {{ ui.picker('depth-window', 'Window', depth_config.windows, 24) }}
 </div>
 {% endif %}
 
@@ -51,24 +38,20 @@
       <span class="legend-item"><span class="legend-swatch" data-shape="line" style="--swatch: rgb(var(--color-dim))"></span>Mid price</span>
       <span id="depth-scale" class="legend-value"></span>
     </div>
-    <div class="depth-chart-box h-[22rem] sm:h-[30rem]">
+    <div class="chart-box h-[22rem] sm:h-[30rem]">
       <div id="depth-chart" class="absolute inset-0" role="img" aria-label="Order-book depth heatmap"></div>
     </div>
     <p id="depth-readout" class="meta-line mx-3 mb-3 sm:mx-4" aria-live="off"></p>
   </section>
 
-  <details class="disclosure">
-    <summary>How this works</summary>
-    <div class="disclosure-body">
-      <p>The faint band is how much of the book the venue sent, not where orders stop. For BTC, Binance and Bybit send
-        about ±16 to 28 bps around the mid, and Hyperliquid about ±2.4.</p>
-      <p>Around mid plots distance from the mid price. Price plots actual levels, so an order resting at one price
-        stays on one line.</p>
-      <p>The 7d window shows one snapshot every 30 minutes and 30d one every 2 hours, never an average.</p>
-      <p>Some Extended markets have no order book, only market makers' quotes, so there is no depth to store for them.</p>
-      {{ ui.about_note() }}
-    </div>
-  </details>
+  {% call ui.how_it_works() %}
+    <p>The faint band is how much of the book the venue sent, not where orders stop. For BTC, Binance and Bybit send
+      about ±16 to 28 bps around the mid, and Hyperliquid about ±2.4.</p>
+    <p>Around mid plots distance from the mid price. Price plots actual levels, so an order resting at one price
+      stays on one line.</p>
+    <p>The 7d window shows one snapshot every 30 minutes and 30d one every 2 hours, never an average.</p>
+    <p>Some Extended markets have no order book, only market makers' quotes, so there is no depth to store for them.</p>
+  {% endcall %}
 {% endif %}
 </div>
 <script id="depth-config" type="application/json">{{ depth_config | tojson }}</script>

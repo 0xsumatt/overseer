@@ -33,7 +33,7 @@ def opening_requests(app: Flask) -> list[str]:
         *("/api/candles?" + urlencode({"exchange": exchange, "market_type": "perp", "symbol": symbol,
                                        "interval": "1m", "hours": 48, "limit": 5000})
           for exchange, symbol in btc.items()),
-        "/api/venue-volume", "/api/funding", "/api/volume-oi-ratio?hours=48",
+        "/api/venue-volume", "/api/volume-oi-ratio?hours=48",
         *("/api/basis?" + urlencode({"spot_exchange": "binance", "spot_symbol": symbol, "perp_exchange": "binance",
                                      "perp_symbol": symbol, "interval": "1m", "limit": 1})
           for symbol in [symbol for symbol in spot if symbol in perp][:8]),

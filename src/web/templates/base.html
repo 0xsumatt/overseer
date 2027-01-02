@@ -41,7 +41,8 @@
                   ('pages.execution','Execution estimates'), ('pages.margin','Margin calculator'),
                   ('pages.depth','Depth heatmap')] %}
   {# Shown only to signed-in accounts that may see them. #}
-  {% set own_pages = [('pages.health','health'), ('pages.visits','visits')] %}
+  {% set own_pages = [('pages.health','health'), ('pages.visits','visits')]
+       if current_user.is_authenticated and current_user.can_view_internal else [] %}
   {% set tools_active = request.endpoint in tools | map('first') | list %}
   {# What each page's go-to command takes after its name (command.js); the
      page applies them through Overseer.commandArgs(). #}
@@ -50,16 +51,33 @@
                          'pages.funding': 'asset venues', 'pages.flow': 'asset venues',
                          'pages.wallets': 'asset', 'pages.execution': 'asset',
                          'pages.margin': 'asset', 'pages.depth': 'asset venue'} %}
-  {% macro tools_links(id, floating=false) -%}
-  <div id="{{ id }}" data-tools-links
-       class="hidden p-1 {{ 'popover absolute left-1/2 top-full z-50 mt-2 w-60 -translate-x-1/2' if floating
-                             else 'col-span-2 mt-1 rounded-md border border-line-soft' }}">
-    {% for endpoint, label in tools %}
-    <a href="{{ url_for(endpoint) }}" data-command="tools/{{ label | lower | replace(' ', '_') }}"
-       data-command-args="{{ command_args.get(endpoint, '') }}"
-       {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
-       class="menu-item uppercase tracking-label">{{ label }}</a>
-    {% endfor %}
+  {% macro page_links(pages, style) -%}
+  {% for endpoint, label in pages %}
+  <a href="{{ url_for(endpoint) }}" data-command="{{ label }}" data-command-args="{{ command_args.get(endpoint, '') }}"
+     {% if request.endpoint == endpoint %}aria-current="page"
+     {%- elif endpoint == 'assets.index' and request.endpoint == 'assets.asset' %}data-active="true"{% endif %}
+     class="{{ style }}">{{ label }}</a>
+  {% endfor %}
+  {%- endmacro %}
+  {% macro tools_menu(id, floating=false) -%}
+  <div data-tools-nav class="{{ 'relative flex' if floating else 'contents' }}">
+    <button type="button" data-tools-trigger aria-expanded="false" aria-controls="{{ id }}"
+            aria-label="{{ 'Tools, current section' if tools_active else 'Tools' }}"
+            {% if tools_active %}data-active="true"{% endif %}
+            class="{{ 'nav-link gap-2' if floating else 'menu-item justify-between uppercase tracking-label' }}">
+      tools
+      <span aria-hidden="true" class="h-1.5 w-1.5 -translate-y-px rotate-45 border-b border-r border-current"></span>
+    </button>
+    <div id="{{ id }}" data-tools-links
+         class="hidden p-1 {{ 'popover absolute left-1/2 top-full z-50 mt-2 w-60 -translate-x-1/2' if floating
+                               else 'col-span-2 mt-1 rounded-md border border-line-soft' }}">
+      {% for endpoint, label in tools %}
+      <a href="{{ url_for(endpoint) }}" data-command="tools/{{ label | lower | replace(' ', '_') }}"
+         data-command-args="{{ command_args.get(endpoint, '') }}"
+         {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
+         class="menu-item uppercase tracking-label">{{ label }}</a>
+      {% endfor %}
+    </div>
   </div>
   {%- endmacro %}
   {% block nav %}
@@ -70,31 +88,9 @@
       </a>
 
       <div class="hidden h-12 items-stretch gap-6 lg:flex">
-        {% for endpoint, label in links %}
-        <a href="{{ url_for(endpoint) }}" data-command="{{ label }}"
-           data-command-args="{{ command_args.get(endpoint, '') }}"
-           {% if request.endpoint == endpoint %}aria-current="page"
-           {%- elif endpoint == 'assets.index' and request.endpoint == 'assets.asset' %}data-active="true"{% endif %}
-           class="nav-link">{{ label }}</a>
-        {% endfor %}
-        <div data-tools-nav class="relative flex">
-          <button type="button" data-tools-trigger aria-expanded="false"
-                  aria-controls="desktop-tools-links"
-                  aria-label="{{ 'Tools, current section' if tools_active else 'Tools' }}"
-                  {% if tools_active %}data-active="true"{% endif %}
-                  class="nav-link gap-2">
-            tools
-            <span aria-hidden="true" class="h-1.5 w-1.5 -translate-y-px rotate-45 border-b border-r border-current"></span>
-          </button>
-          {{ tools_links('desktop-tools-links', true) }}
-        </div>
-        {% if current_user.is_authenticated and current_user.can_view_internal %}
-        {% for endpoint, label in own_pages %}
-        <a href="{{ url_for(endpoint) }}" data-command="{{ label }}"
-           {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
-           class="nav-link">{{ label }}</a>
-        {% endfor %}
-        {% endif %}
+        {{ page_links(links, 'nav-link') }}
+        {{ tools_menu('desktop-tools-links', true) }}
+        {{ page_links(own_pages, 'nav-link') }}
       </div>
 
       <div class="hidden min-w-0 items-center gap-5 justify-self-end lg:flex">
@@ -111,30 +107,9 @@
 
     <div id="mobile-primary-nav" class="shell hidden border-t border-line-soft pb-3 pt-2 lg:hidden">
       <div class="grid grid-cols-2 gap-1">
-        {% for endpoint, label in links %}
-        <a href="{{ url_for(endpoint) }}"
-           {% if request.endpoint == endpoint %}aria-current="page"
-           {%- elif endpoint == 'assets.index' and request.endpoint == 'assets.asset' %}data-active="true"{% endif %}
-           class="menu-item uppercase tracking-label">{{ label }}</a>
-        {% endfor %}
-        <div data-tools-nav class="contents">
-          <button type="button" data-tools-trigger aria-expanded="false"
-                  aria-controls="mobile-tools-links"
-                  aria-label="{{ 'Tools, current section' if tools_active else 'Tools' }}"
-                  {% if tools_active %}data-active="true"{% endif %}
-                  class="menu-item justify-between uppercase tracking-label">
-            tools
-            <span aria-hidden="true" class="h-1.5 w-1.5 -translate-y-px rotate-45 border-b border-r border-current"></span>
-          </button>
-          {{ tools_links('mobile-tools-links') }}
-        </div>
-        {% if current_user.is_authenticated and current_user.can_view_internal %}
-        {% for endpoint, label in own_pages %}
-        <a href="{{ url_for(endpoint) }}"
-           {% if request.endpoint == endpoint %}aria-current="page"{% endif %}
-           class="menu-item uppercase tracking-label">{{ label }}</a>
-        {% endfor %}
-        {% endif %}
+        {{ page_links(links, 'menu-item uppercase tracking-label') }}
+        {{ tools_menu('mobile-tools-links') }}
+        {{ page_links(own_pages, 'menu-item uppercase tracking-label') }}
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line-soft px-3 pt-3">
         <span data-utc-clock class="font-mono text-data tabular-nums text-faint"></span>
@@ -166,13 +141,6 @@
   <div id="stale-banner" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   {% endblock %}
   <main class="shell min-w-0 flex-1 py-5 sm:py-8">
-    {% block flash %}
-    {% with messages = get_flashed_messages() %}
-      {% for m in messages %}
-      <div class="notice mb-5" data-tone="error" role="alert">{{ m }}</div>
-      {% endfor %}
-    {% endwith %}
-    {% endblock %}
     {% block content %}{% endblock %}
   </main>
   <footer class="border-t border-line-soft">

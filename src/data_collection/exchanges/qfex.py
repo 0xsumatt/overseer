@@ -15,8 +15,8 @@ _RESOLUTIONS: dict[Timeframe, str] = {
     Timeframe.M1: "1MIN", Timeframe.M5: "5MINS", Timeframe.M15: "15MINS",
     Timeframe.H1: "1HOUR", Timeframe.D1: "1DAY",
 }
-# The venue-volume window, as the nanosecond duration the endpoint expects.
-_DAY_NS = 86_400 * 1_000_000_000
+# An hour of venue volume, as the nanosecond duration the endpoint expects.
+_HOUR_NS = 3_600 * 1_000_000_000
 
 
 def _iso(dt: datetime) -> str:
@@ -148,21 +148,17 @@ class QfexScraper(BaseExchangeScraper):
         return self._top_of_book(symbol, bids, asks, self._from_ms(book["timestamp"]))
 
     async def fetch_venue_volume(self) -> dict:
-        """The last complete UTC day's volume across every QFEX market."""
-        now = datetime.now(timezone.utc)
-        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        """The last 24 whole hours' volume across every QFEX market."""
+        until = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         payload = await self._get(
-            "/defillama/metrics", interval=str(_DAY_NS),
-            fromISO=_iso(today - timedelta(days=2)), toISO=_iso(now),
+            "/defillama/metrics", interval=str(_HOUR_NS),
+            fromISO=_iso(until - timedelta(days=1)), toISO=_iso(until),
         )
-        days = [
-            row for row in payload.get("data") or []
-            if datetime.fromisoformat(row["windowStart"]) + timedelta(days=1) <= now
-        ]
-        if not days:
-            raise RuntimeError("qfex returned no complete day of volume")
-        latest = max(days, key=lambda row: datetime.fromisoformat(row["windowStart"]))
-        return {"spot": None, "perp": self._dec(latest["dailyVolumeUSD"])}
+        hours = payload.get("data")
+        if not hours:
+            raise RuntimeError("qfex returned no hours of volume")
+        # Each row's own volume, whatever its length: a day's rows add up to the day's.
+        return {"spot": None, "perp": sum(self._dec(row["dailyVolumeUSD"]) for row in hours)}
 
     async def fetch_markets(self) -> Sequence[Listing]:
         """USD-quoted markets QFEX has active. INACTIVE (suspended, in

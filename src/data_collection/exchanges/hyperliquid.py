@@ -1,17 +1,23 @@
 from __future__ import annotations
 
+import base64
+import json
+import zlib
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, ClassVar
 
 from core.enums import Exchange, MarketType, QuoteCurrency, Side, Timeframe
 from core.models import FundingRate, Listing, LiquiditySnapshot, OHLCV, TopOfBook, WalletFill
 from data_collection.base import BaseExchangeScraper, Capability
+from data_collection.ws import json_frame, read_socket
 
 
 class HyperliquidScraper(BaseExchangeScraper):
     exchange: ClassVar[Exchange] = Exchange.HYPERLIQUID
     base_url: ClassVar[str] = "https://api.hyperliquid.xyz"
+    WS_URL: ClassVar[str] = "wss://api.hyperliquid.xyz/ws"
     market_type: ClassVar[MarketType] = MarketType.PERP
     quote_currency: ClassVar[QuoteCurrency] = QuoteCurrency.USDC
     rate_limit: ClassVar[tuple[int, int]] = (1200, 60)
@@ -143,16 +149,23 @@ class HyperliquidScraper(BaseExchangeScraper):
         return {**rules, "": meta}
 
     async def fetch_venue_volume(self) -> dict:
-        async def volume(kind: str, dex: str = "") -> Any:
-            _, contexts = await self._info(kind, dex=dex)
-            return sum(self._dec(c["dayNtlVlm"]) for c in contexts)
+        """The perps of every dex come in one message of the `pac` feed. Over REST each dex
+        is a request of weight 20, too much to spend every hour beside the candles."""
+        perps: list[Decimal] = []
 
-        perp = await volume("metaAndAssetCtxs")
-        for dex in await self._info("perpDexs"):
-            if isinstance(dex, dict) and dex.get("name"):
-                perp += await volume("metaAndAssetCtxs", dex["name"])
-        spot = await volume("spotMetaAndAssetCtxs")
-        return {"spot": spot or None, "perp": perp or None}
+        def take(message: dict) -> bool:
+            if message.get("channel") == "pac":
+                # [dex, its markets' contexts] pairs, as base64 of a raw DEFLATE stream.
+                dexes = json.loads(zlib.decompress(base64.b64decode(message["data"]), wbits=-15))
+                perps.extend(self._dec(c["dayNtlVlm"]) for _, contexts in dexes for c in contexts)
+            return bool(perps)
+
+        await read_socket(
+            self.WS_URL, [json_frame({"method": "subscribe", "subscription": {"type": "pac"}})], take, timeout=20)
+        if not perps:
+            raise RuntimeError("hyperliquid sent no perp volumes")
+        _, spot = await self._info("spotMetaAndAssetCtxs", weight=20)
+        return {"spot": sum(self._dec(c["dayNtlVlm"]) for c in spot) or None, "perp": sum(perps)}
 
     async def listed(self, dex: str, *, weight: float = 1.0) -> list[str]:
         """The names of a dex's listed perps."""

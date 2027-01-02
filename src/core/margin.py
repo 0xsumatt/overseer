@@ -94,8 +94,7 @@ class Position:
 
 @dataclass(frozen=True, slots=True)
 class LegSafety:
-    notional: Decimal                # at entry
-    max_leverage: Decimal            # at this notional
+    max_leverage: Decimal            # at the position's notional
     loss: Decimal                    # at the moved price
     maintenance: Decimal             # at entry; on BULK at the account's leverage
     maintenance_rate: Decimal
@@ -107,8 +106,7 @@ class LegSafety:
 class Safety:
     legs: tuple[LegSafety, ...]
     capital: Decimal                 # least capital kept above maintenance through the move
-    minimum: Decimal                 # the venue's floor: notional / maximum leverage, summed
-    capped: bool                     # the floor, not the move, sets the capital
+    capped: bool                     # the venue's minimum, not the move, sets the capital
     leverage: Decimal                # gross notional / capital
     loss: Decimal
     moved_maintenance: Decimal       # after the move: portfolio on BULK, else summed
@@ -116,14 +114,6 @@ class Safety:
     alone: Decimal                   # the legs' own capital needs, summed
     liquidation_price: Decimal | None  # one position, isolated with `capital` posted
     liquidation_move: Decimal | None   # adverse move to that price, as a fraction of entry
-
-
-def tier_for(schedule: MarginSchedule, notional: Decimal) -> MarginTier | None:
-    """The tier holding this notional, or None above the venue's largest tier."""
-    for tier in schedule.tiers:
-        if tier.cap is None or notional <= tier.cap:
-            return tier
-    return None
 
 
 def deductions(rates: Sequence[Decimal], floors: Sequence[Decimal]) -> list[Decimal]:
@@ -170,7 +160,7 @@ def position_tier(position: Position, price: Decimal) -> MarginTier | None:
     """The tier holding a position at `price`: by its notional there, or by its
     size where the venue caps tiers in coins. None above the largest tier."""
     size = position.quantity if position.schedule.quantity_caps else position.quantity * price
-    return tier_for(position.schedule, size)
+    return next((tier for tier in position.schedule.tiers if tier.cap is None or size <= tier.cap), None)
 
 
 def max_leverage(position: Position) -> Decimal | None:
@@ -387,10 +377,10 @@ def same_safety(positions: Sequence[Position], move: Decimal) -> Safety | None:
             price = liquidation_price(tiers, p.long, p.quantity, p.entry, capital)
             if price is not None:
                 liquidation_move = (p.entry - price) / p.entry if p.long else (price - p.entry) / p.entry
-        legs = tuple(LegSafety(p.notional, cap, leg_loss, entry_value, rate, moved_value, _round_up(own))
-                     for p, cap, leg_loss, entry_value, rate, moved_value, own
-                     in zip(positions, caps, losses, entry_each, entry_rates, moved_each, alone))
-        return Safety(legs, capital, minimum, capped, sum(p.notional for p in positions) / capital,
+        legs = tuple(LegSafety(cap, leg_loss, entry_value, rate, moved_value, _round_up(own))
+                     for cap, leg_loss, entry_value, rate, moved_value, own
+                     in zip(caps, losses, entry_each, entry_rates, moved_each, alone))
+        return Safety(legs, capital, capped, sum(p.notional for p in positions) / capital,
                       sum(losses), moved_maintenance, maintenance, _round_up(sum(alone)), price, liquidation_move)
 
 

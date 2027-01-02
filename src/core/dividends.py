@@ -95,7 +95,7 @@ class Dividends:
         self._companies: set[str] = set()        # whose every dividend the calendar has
         for row in calendar:
             stock = row["stock"]
-            if row["checked_at"] >= now - RELIED_ON and registry.metadata(stock).group != "etfs":
+            if row["checked_at"] >= now - RELIED_ON and not registry.metadata(stock).fund:
                 self._companies.add(stock)
             if row["ex_date"] is not None:
                 self._sizes[stock][row["ex_date"]] = float(row["per_share"])

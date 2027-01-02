@@ -8,12 +8,11 @@
   const chart = createChart(document.getElementById('chart'), {
     leftPriceScale: { visible: true },
   });
-  const line = chart.addLineSeries({
-    color: CHART_THEME.body, lineWidth: 2, priceFormat: PCT_AXIS, priceLineVisible: false,
-  });
-  const zero = chart.addLineSeries({ color: CHART_THEME.zero, lineWidth: 1, priceFormat: PCT_AXIS,
-    priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-  const funding = chart.addHistogramSeries({ priceScaleId: 'left', priceFormat: PCT_AXIS });
+  const line = chart.addLineSeries({ ...LINE_OPTIONS, color: CHART_THEME.body, priceFormat: PCT_AXIS });
+  const zero = chart.addLineSeries({ ...LINE_OPTIONS, color: CHART_THEME.zero, lineWidth: 1, priceFormat: PCT_AXIS,
+    crosshairMarkerVisible: false });
+  const funding = chart.addHistogramSeries({ priceScaleId: 'left', priceFormat: PCT_AXIS,
+    priceLineVisible: false, lastValueVisible: false });
   const basisFilters = Overseer.filterState('basis');
   const basisState = Overseer.pageState();
   let basisRequest = 0;

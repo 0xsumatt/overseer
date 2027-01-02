@@ -80,14 +80,8 @@ def _parameters(registry):
     rank = body.get("rank", "cost")
     if rank not in RANKS:
         raise ValueError("Rank must be cost or capital.")
-    fees = body.get("fees", {})
-    if not isinstance(fees, dict):
-        raise ValueError("Fee selections must use supported venue IDs.")
-    discounts = body.get("discounts", {})
-    if not isinstance(discounts, dict):
-        raise ValueError("Discount selections must use supported program IDs.")
-    return (legs, move, hold, rate / 100, rank, execution_fees.selected_tiers(fees),
-            execution_fees.selected_discounts(discounts))
+    return (legs, move, hold, rate / 100, rank, execution_fees.selected_tiers(body.get("fees", {})),
+            execution_fees.selected_discounts(body.get("discounts", {})))
 
 
 def _text(value) -> str | None:
@@ -106,7 +100,7 @@ def _entry(cell, long: bool) -> tuple[Decimal, Decimal] | None:
 def _combined(safety, usd: Decimal) -> dict:
     """The venue's capital and maintenance for all legs together, in USD."""
     return {
-        "capital_usd": str(safety.capital * usd), "minimum_usd": str(safety.minimum * usd),
+        "capital_usd": str(safety.capital * usd),
         "capped": safety.capped, "leverage": str(safety.leverage), "loss_usd": str(safety.loss * usd),
         "moved_maintenance_usd": str(safety.moved_maintenance * usd),
         "maintenance_usd": str(safety.maintenance * usd), "alone_usd": str(safety.alone * usd),
@@ -169,9 +163,10 @@ def calculate():
                 entry = _entry(cell, long)
                 leg_rows.append({
                     "asset": asset, "direction": "long" if long else "short",
-                    "symbol": book.symbol if book else None, "quote_currency": book.quote_currency if book else None,
-                    "taker_bps": taker[venue],
-                    "estimate": cell, "funding": funding.get(venue), "max_leverage": None, "maintenance_usd": None,
+                    "quote_currency": book.quote_currency if book else None, "taker_bps": taker[venue],
+                    "estimate": cell and {name: cell.get(name) for name in (
+                        "trading_cost_usd", "trading_cost_bps", "funding_usd")},
+                    "funding": funding.get(venue), "max_leverage": None, "maintenance_usd": None,
                     "maintenance_rate": None, "moved_maintenance_usd": None, "loss_usd": None, "alone_usd": None,
                 })
                 rates.append(rate)
@@ -213,7 +208,7 @@ def calculate():
                 "fee": {"tier_label": selected[venue]["label"],
                         "discount": execution_fees.applied_discount(venue, selected[venue], discounts)},
                 "margin": {
-                    "source": first_schedule.source, "source_url": first_schedule.source_url,
+                    "source": first_schedule.source,
                     # Each leg's market can carry its own caveat, such as isolated-only margin.
                     "notes": list(dict.fromkeys(note for schedule in leg_schedules if schedule
                                                 for note in schedule.notes)),
@@ -228,11 +223,4 @@ def calculate():
             best = min(key(row) for row in ranked)
             for row in ranked:
                 row["best"] = key(row) == best
-    return jsonify(
-        legs=[{"asset": asset, "direction": "long" if long else "short", "size_usd": str(size)}
-              for asset, long, size in legs],
-        move=format(move_percent, "f"), hold_hours=hold, rate=str(annual_rate * 100), rank=rank,
-        completed_at=now.isoformat(),
-        reference_prices=[estimates["reference_price_usd"] for estimates, *_ in priced],
-        venues=rows,
-    )
+    return jsonify(rate=str(annual_rate * 100), rank=rank, completed_at=now.isoformat(), venues=rows)

@@ -71,12 +71,10 @@ def history_samples(
     }
     samples = []
     for side in (Side.BUY, Side.SELL):
-        result = execution_estimates(list(books.values()), side, zero_fees, fx, now)
+        result = execution_estimates(list(books.values()), side, zero_fees, fx, now, notionals=HISTORY_NOTIONALS)
         for venue in listings:
             row = result["venues"].get(venue)
-            for index, notional in enumerate(NOTIONALS):
-                if notional not in HISTORY_NOTIONALS:
-                    continue
+            for index, notional in enumerate(HISTORY_NOTIONALS):
                 cell = row["estimates"][index] if row else None
                 status = cell["status"] if cell else "unavailable"
                 price = Decimal(cell["average_price_usd"]) if status == "ok" else None

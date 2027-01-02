@@ -88,7 +88,6 @@
   let slotsByTime = new Map();
   let scale = 1;
   let view = filters.get('view') === 'price' ? 'price' : 'mid';
-  let request = 0;
 
   // Keep the part of each book that was shown in view, not the empty
   // window beyond it.
@@ -210,21 +209,15 @@
     chartNode.setAttribute('aria-label', latest
       ? `Order-book depth for ${market}, ${columns.length} snapshots. Latest: ${summary(latest)}.`
       : `No order-book depth stored for ${market} in this window.`);
-    if (latest) pageState.ready();
-    else pageState.empty(`No depth stored for ${market} in this window. Snapshots are saved every 5 minutes while the scheduler runs.`);
     showLatest();
+    return latest ? null
+      : `No depth stored for ${market} in this window. Snapshots are saved every 5 minutes while the scheduler runs.`;
   }
-  async function load({refresh = null} = {}) {
-    const current = ++request;
-    const params = new URLSearchParams({asset: assetSelect.value, venue: venueSelect.value, hours: windowSelect.value});
+  const load = pageState.loader('Depth', 'page', refresh => {
     pageState.loading('Loading depth');
-    try {
-      const data = await Overseer.requestJSON(`${config.endpoint}?${params}`, {refresh});
-      if (current === request) render(data);
-    } catch (_) {
-      if (current === request) pageState.error('Depth', load);
-    }
-  }
+    const params = new URLSearchParams({asset: assetSelect.value, venue: venueSelect.value, hours: windowSelect.value});
+    return Overseer.requestJSON(`${config.endpoint}?${params}`, {refresh});
+  }, render);
 
   chart.subscribeCrosshairMove(param => {
     const slot = param.point && param.time !== undefined ? slotsByTime.get(param.time) : null;

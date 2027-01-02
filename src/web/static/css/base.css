@@ -54,6 +54,13 @@
     background-attachment: fixed;
   }
 
+  /* Hidden is hidden, whatever display an element's class gives it. */
+  [hidden] { display: none !important; }
+
+  /* A disclosure's marker is drawn by its component. */
+  summary { list-style: none; cursor: pointer; }
+  summary::-webkit-details-marker { display: none; }
+
   select option {
     background-color: theme('colors.panel');
     color: theme('colors.body');

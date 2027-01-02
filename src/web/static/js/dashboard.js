@@ -1,7 +1,5 @@
 (() => {
-// VENUE_ORDER / colorFor / createChart come from venues.js — one definition
-// for every page, rather than three hand-synced copies that drifted.
-
+// VENUE_ORDER, colorFor, createChart and the rest come from venues.js.
 const { series: SERIES } = JSON.parse(document.getElementById('dashboard-config').textContent);
 
 const MAX_CHARTS = 4;
@@ -16,10 +14,10 @@ const SPREAD_FORMAT = Object.freeze({
 const RATIO_FORMAT = Object.freeze({
   type: 'custom', minMove: 0.01, formatter: value => `${Fmt.number(value, 2)}×`,
 });
-// What each metric plots, its names on the page, what an empty panel (none) and
-// an empty overview (empty) say, and how far back it goes when that is not as
-// far as our candles: spreads are heavy to add up, and volatility is worked out
-// minute by minute.
+// What each metric plots, its names on the page, what its tiles call its highest
+// and lowest (ends), what an empty panel (none) and an empty overview (empty)
+// say, and how far back it goes when that is not as far as our candles: spreads
+// are heavy to add up, and volatility is worked out minute by minute.
 const METRICS = {
   price: {
     value: row => row.close, format: CHART_PRICE_FORMAT,
@@ -27,12 +25,12 @@ const METRICS = {
     empty: 'No price bars for this market in this window. Choose another asset or a longer window.',
   },
   spread: {
-    value: row => row.spread_bps, format: SPREAD_FORMAT, maxHours: 30 * 24,
+    value: row => row.spread_bps, format: SPREAD_FORMAT, maxHours: 30 * 24, ends: ['Widest', 'Tightest'],
     title: 'Spread', heading: 'Bid–ask spreads', resource: 'Spread series', none: 'No spread samples',
     empty: 'No spread samples for this market in this window. Choose another asset or a longer window.',
   },
   volatility: {
-    value: row => row.rv_pct, format: chartPercentFormat(2), maxHours: 7 * 24,
+    value: row => row.rv_pct, format: chartPercentFormat(2), maxHours: 7 * 24, ends: ['Highest', 'Lowest'],
     title: 'Realised volatility', heading: 'Realised volatility', resource: 'Realised volatility',
     none: 'No complete windows',
     empty: 'No complete volatility windows in this range. Choose a shorter rolling window or a longer window.',
@@ -170,7 +168,6 @@ class MarketChartCard {
     this.stats = stats;
     this.status = root.querySelector('[data-chart-status]');
     this.retry = root.querySelector('[data-chart-retry]');
-    this.lastCloses = {};
     this.window = chartWindow(METRICS[chartMetric].maxHours);
     this.volatilityWindow = volatilityHours;
     this.legend = root.querySelector('[data-chart-legend]');
@@ -284,7 +281,6 @@ class MarketChartCard {
     this.window = shownWindow;
     this.volatilityWindow = windowHours;
     this.data = Object.fromEntries(loaded.map(series => [series.exchange, series.points]));
-    this.lastCloses = Object.fromEntries(loaded.map(series => [series.exchange, series.last_close_time]));
     this.render();
 
     const { resource, none, empty } = METRICS[metric];
@@ -403,28 +399,23 @@ class MarketChartCard {
   renderStats(visible, why) {
     const [reference] = [...visible].sort((a, b) => this.data[b].length - this.data[a].length);
     const rows = this.data[reference] ?? [];
-    const last = rows.at(-1) ?? {};
     const venue = reference && Fmt.escape(labelFor(reference));
     const label = Fmt.escape(this.window.label);
     const span = `${label} window`;
+    const { value, format, ends } = METRICS[this.metric];
     let tiles;   // [label, value, meta, tone]
-    if (this.metric === 'spread') {
-      const values = rows.map(row => row.spread_bps);
-      const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+    if (ends) {
+      const values = rows.filter(hasValue).map(value);
+      const average = values.reduce((sum, each) => sum + each, 0) / values.length;
+      const text = format.formatter;
       tiles = [
-        ['Last', Fmt.bps(last.spread_bps), venue],
-        [`Average ${label}`, Fmt.bps(average), venue],
-        ['Widest', Fmt.bps(Math.max(...values)), span],
-        ['Tightest', Fmt.bps(Math.min(...values)), span],
-      ];
-    } else if (this.metric === 'volatility') {
-      tiles = [
-        ['Last', Fmt.percent(last.rv_pct), venue],
-        ['Rolling window', `${this.volatilityWindow}h`, '1m closes'],
-        ['Coverage', Fmt.percent(100 * last.returns / (this.volatilityWindow * 60), 1), 'latest window'],
-        ['Last close', Fmt.time(this.lastCloses[reference], { seconds: false }), venue],
+        ['Last', text(values.at(-1)), venue],
+        [`Average <span class="unit">${label}</span>`, text(average), venue],
+        [ends[0], text(Math.max(...values)), span],
+        [ends[1], text(Math.min(...values)), span],
       ];
     } else {
+      const last = rows.at(-1) ?? {};
       const delta = (last.close - rows[0]?.close) / rows[0]?.close * 100;
       const high = Math.max(...rows.map(row => row.high));
       const low = Math.min(...rows.map(row => row.low));
@@ -838,16 +829,15 @@ setMetric(chartMetric, false);
 setDashboardView(dashboardView, false);
 Overseer.poll(loadActiveCharts, 60);
 
-// ---- market overview panels (venue volume + OI + carry spreads) -------------
-function bar(label, value, max, color) {
-  const w = max > 0 ? Math.max(1.5, value / max * 100) : 0;
+// ---- market overview panels: venue volume, volume to open interest ----------
+function volumeBar({ exchange, total }, max) {
+  const width = total ? Math.max(1.5, total / max * 100) : 0;
   return `<div>
     <div class="mb-1 flex items-baseline justify-between gap-3 font-mono text-data">
-      <span class="truncate text-body">${Fmt.escape(label)}</span>
-      <span class="tabular-nums text-dim">${Fmt.usdCompact(value)}</span></div>
+      <span class="truncate text-body">${Fmt.escape(labelFor(exchange))}</span>
+      <span class="tabular-nums text-dim">${total === null ? 'Unavailable' : Fmt.usdCompact(total)}</span></div>
     <div class="h-1.5 rounded bg-panel2">
-      <div class="h-1.5 rounded ${color ? '' : 'bg-dim/60'}"
-           style="width:${w}%${color ? `;background-color:${color}` : ''}"></div></div>
+      <div class="h-1.5 rounded" style="width:${width}%;background-color:${colorFor(exchange)}"></div></div>
   </div>`;
 }
 
@@ -916,46 +906,24 @@ async function loadVolumeOiRatio({ refresh = null } = {}) {
   }
 }
 
-async function loadVenueVolume({ refresh = null } = {}) {
-  try {
-    const vv = await Overseer.requestJSON('/api/venue-volume', { refresh });
+const loadVenueVolume = dashboardState.loader('Venue-volume summary', 'venue-volume',
+  refresh => Overseer.requestJSON('/api/venue-volume', { refresh }), vv => {
+    // An exchange that has not answered for hours has no total: it sorts last, and there is
+    // no share to give without it.
     const latest = vv.latest.sort((a, b) => b.total - a.total);
-    const max = latest[0]?.total || 0;
-    const cexTotal = latest.filter(v => ['binance','bybit'].includes(v.exchange))
-                           .reduce((s, v) => s + v.total, 0);
-    const all = latest.reduce((s, v) => s + v.total, 0);
-    document.getElementById('cex-share').textContent =
-      all ? Fmt.percent(cexTotal / all * 100, 1) : Fmt.DASH;
+    const sum = rows => rows.reduce((total, v) => total + v.total, 0);
+    const cex = latest.filter(v => ['binance', 'bybit'].includes(v.exchange));
+    document.getElementById('cex-share').textContent = latest.every(v => v.total !== null)
+      ? Fmt.percent(sum(cex) / sum(latest) * 100, 1) : Fmt.DASH;
     document.getElementById('vol-bars').innerHTML = latest.length
-      ? latest.map(v => bar(labelFor(v.exchange), v.total, max, colorFor(v.exchange))).join('')
+      ? latest.map(v => volumeBar(v, latest[0].total)).join('')
       : `<div class="empty-state"><p class="empty-state-title">No venue volume yet</p>
-           <p class="empty-state-hint">Daily totals arrive after 00:37 UTC.</p></div>`;
-    dashboardState.ready('venue-volume');
-  } catch (error) {
-    dashboardState.error('Venue-volume summary', loadVenueVolume, 'venue-volume');
-  }
-}
-
-async function loadOpenInterest({ refresh = null } = {}) {
-  try {
-    const fu = await Overseer.requestJSON('/api/funding', { refresh });
-    const oi = Object.entries(fu).map(([coin, rows]) => [coin,
-        rows.reduce((s, r) => s + (r.oi_notional || 0), 0)])
-      .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
-    const oimax = oi[0]?.[1] || 0;
-    document.getElementById('oi-bars').innerHTML = oi.length
-      ? oi.map(([c, v]) => bar(c, v, oimax)).join('')
-      : `<div class="empty-state"><p class="empty-state-title">No open interest yet</p>
-           <p class="empty-state-hint">Perp venues have not reported open interest.</p></div>`;
-    dashboardState.ready('open-interest');
-  } catch (error) {
-    dashboardState.error('Open-interest summary', loadOpenInterest, 'open-interest');
-  }
-}
+           <p class="empty-state-hint">Totals are read every hour.</p></div>`;
+  });
 
 async function loadOverview(options) {
   if (dashboardView !== 'overview') return;
-  await Promise.all([loadVenueVolume(options), loadOpenInterest(options), loadVolumeOiRatio(options)]);
+  await Promise.all([loadVenueVolume(options), loadVolumeOiRatio(options)]);
 }
 
 Overseer.poll(loadOverview, 300);
@@ -987,6 +955,6 @@ async function loadBasis({ refresh = null } = {}) {
 
 
 Overseer.poll(loadBasis, 60);
-['vol-bars', 'oi-bars', 'basis-scroll']
+['vol-bars', 'basis-scroll']
   .forEach(id => Overseer.scrollFade(document.getElementById(id)));
 })();

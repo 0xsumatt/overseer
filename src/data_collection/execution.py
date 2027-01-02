@@ -23,7 +23,7 @@ from data_collection.exchanges.binance import BinanceFuturesScraper
 from data_collection.exchanges.bulk import BulkScraper
 from data_collection.exchanges.bullet import BulletScraper
 from data_collection.exchanges.bybit import BybitPerpScraper
-from data_collection.exchanges.extended import ExtendedScraper, _unwrap
+from data_collection.exchanges.extended import ExtendedScraper
 from data_collection.exchanges.hyperliquid import HyperliquidScraper
 from data_collection.exchanges.lighter import LighterScraper
 from data_collection.exchanges.phoenix import PhoenixScraper
@@ -210,6 +210,10 @@ class ExecutionDepth:
         self.lighter = LighterScraper(clients["lighter"])
         self.rise = RiseScraper(clients["rise"])
         self.extended = ExtendedScraper(clients["extended"])
+        self.hyperliquid = HyperliquidScraper(clients["hyperliquid"])
+        self.phoenix = PhoenixScraper(clients["phoenix"])
+        self.qfex = QfexScraper(clients["qfex"])
+        self.backpack = BackpackScraper(clients["backpack"])
         self._metadata = {}
         self._locks = {}
 
@@ -254,17 +258,14 @@ class ExecutionDepth:
 
     async def _hl_meta(self, dex):
         """A DEX's markets and its collateral, out of one read for every DEX."""
-        def info(kind):
-            return lambda: self.clients["hyperliquid"].post_json(
-                f"{HyperliquidScraper.base_url}/info", json={"type": kind}, weight=20)
-        for meta in await self._cached("hl", info("allPerpMetas")):
+        for meta in await self._cached("hl", lambda: self.hyperliquid._info("allPerpMetas", weight=20)):
             if meta["universe"] and HyperliquidScraper._dex_for_symbol(meta["universe"][0]["name"]) == dex:
                 break
         else:
             raise DepthUnavailable("Hyperliquid lists no market of this deployer.")
         if not dex:
             return meta, "USDC"
-        spot = await self._cached("hl_spot", info("spotMeta"))
+        spot = await self._cached("hl_spot", lambda: self.hyperliquid._info("spotMeta", weight=20))
         tokens = {int(row["index"]): row["name"] for row in spot["tokens"]}
         return meta, currency(tokens[int(meta["collateralToken"])])
 
@@ -272,28 +273,20 @@ class ExecutionDepth:
         return await self._cached(venue, lambda: self.lighter._market_map(refresh=True))
 
     async def _extended_market(self, venue, symbol):
-        async def load():
-            return _unwrap(await self.clients[venue].get_json(
-                f"{ExtendedScraper.base_url}/api/v1/info/markets", params={"market": symbol}))
-        return one_market(await self._cached((venue, symbol), load), "name", symbol)
+        rows = await self._cached((venue, symbol), lambda: self.extended._get("/markets", market=symbol))
+        return one_market(rows, "name", symbol)
 
     async def _rise_markets(self, venue):
         return await self._cached(venue, lambda: self.rise._market_map(refresh=True))
 
     async def _phoenix_markets(self, venue):
-        return await self._cached(venue, lambda: self.clients[venue].get_json(
-            f"{PhoenixScraper.base_url}/v1/view/exchange/markets"))
+        return await self._cached(venue, lambda: self.phoenix._get("/v1/view/exchange/markets"))
 
     async def _qfex_refdata(self, venue):
-        async def load():
-            payload = await self.clients[venue].get_json(f"{QfexScraper.base_url}/refdata",
-                                                         params={"api_version": QfexScraper.API_VERSION})
-            return payload["data"]
-        return await self._cached(venue, load)
+        return (await self._cached(venue, lambda: self.qfex._get("/refdata")))["data"]
 
     async def _backpack_markets(self, venue):
-        return await self._cached(venue, lambda: self.clients[venue].get_json(
-            f"{BackpackScraper.base_url}/api/v1/markets"))
+        return await self._cached(venue, lambda: self.backpack._get("/markets"))
 
     # ---- margin tables --------------------------------------------------------
 
@@ -563,7 +556,6 @@ class ExecutionDepth:
         dex = HyperliquidScraper._dex_for_symbol(symbol)
         if (venue == "hyperliquid" and dex) or (venue != "hyperliquid" and dex != venue.removeprefix("hyperliquid_")):
             raise DepthUnavailable("Hyperliquid deployer identity does not match the requested listing.")
-        http = self.clients["hyperliquid"]
         meta, accounting = await self._hl_meta(dex)
         market = one_market(meta["universe"], "name", symbol)
         if market.get("isDelisted", False):
@@ -587,17 +579,14 @@ class ExecutionDepth:
             leverage = number(market["maxLeverage"])
             max_notional = Decimal("30000000" if leverage >= 25 else "5000000" if leverage >= 20 else "2000000" if leverage >= 10 else "500000")
             notes.append("Native MARKET-order value cap follows contract specifications and the market's maximum leverage, not the chosen account leverage.")
-        async def l2_book(sig_figs=None):
-            request = {"type": "l2Book", "coin": symbol}
-            if sig_figs is not None:
-                request["nSigFigs"] = sig_figs
-            payload = await http.post_json(f"{HyperliquidScraper.base_url}/info", json=request, weight=2)
+        async def l2_book(**grouping):
+            payload = await self.hyperliquid._info("l2Book", coin=symbol, weight=2, **grouping)
             identity(payload["coin"], symbol)
             if len(payload["levels"]) != 2:
                 raise DepthUnavailable("Invalid public depth structure.")
             return payload
         exact = asyncio.ensure_future(l2_book())
-        coarse = await asyncio.gather(*(l2_book(n) for n in HL_GROUPED_SIG_FIGS), return_exceptions=True)
+        coarse = await asyncio.gather(*(l2_book(nSigFigs=n) for n in HL_GROUPED_SIG_FIGS), return_exceptions=True)
         payload = await exact
         sides = payload["levels"]
         book = self._book(venue, symbol, accounting, {"bids": sides[0], "asks": sides[1]},
@@ -686,9 +675,7 @@ class ExecutionDepth:
         if base not in (symbol, symbol.split("/", 1)[0]):
             raise DepthUnavailable("Contradictory market base denomination.")
         market_id = str(market["market_id"])
-        payload = await self.clients[venue].get_json(f"{self.rise.base_url}/v1/orderbook",
-                                                    params={"market_id": market_id, "limit": "250"})
-        book = payload["data"]
+        book = await self.rise._get("/orderbook", market_id=market_id, limit="250")
         identity(str(book["market_id"]), market_id)
         totals, whole = [], []
         for side in ("bids", "asks"):
@@ -764,9 +751,7 @@ class ExecutionDepth:
             raise DepthUnavailable("Market is not active for market orders.")
         # include_splines folds market makers' spline liquidity into the levels,
         # as Phoenix's engine matches against both.
-        payload = await self.clients[venue].get_json(
-            f"{PhoenixScraper.base_url}/v1/view/orderbook/{quote(symbol, safe='')}",
-            params={"include_splines": "true"})
+        payload = await self.phoenix._get(f"/v1/view/orderbook/{quote(symbol, safe='')}", include_splines="true")
         identity(payload.get("symbol"), symbol)
         notes = ["Full visible book, resting orders and spline liquidity combined; USDC prices, PnL and fees. "
                  "The book carries a Solana slot, not a time: receipt time only."]
@@ -784,9 +769,7 @@ class ExecutionDepth:
             raise DepthUnavailable("Market is not active for market orders.")
         accounting = currency(market["quote_asset"])
         identity(symbol, f"{market['base_asset']}-{accounting}")
-        payload = await self.clients[venue].get_json(
-            f"{QfexScraper.base_url}/md/orderbook/{quote(symbol, safe='')}",
-            params={"api_version": QfexScraper.API_VERSION})
+        payload = await self.qfex._get(f"/md/orderbook/{quote(symbol, safe='')}")
         identity(payload.get("ticker_id"), symbol)
         book = {side: without_empty(payload[side], 1) for side in ("bids", "asks")}
         # Twenty rows, emptied ones included, is the cap; fewer is the whole book.
@@ -803,8 +786,7 @@ class ExecutionDepth:
         market = one_market(await self._backpack_markets(venue), "symbol", symbol)
         if market.get("marketType") != "PERP" or market.get("orderBookState") != "Open":
             raise DepthUnavailable("Market is not open for market orders.")
-        payload = await self.clients[venue].get_json(
-            f"{BackpackScraper.base_url}/api/v1/depth", params={"symbol": symbol, "limit": "1000"})
+        payload = await self.backpack._get("/depth", symbol=symbol, limit="1000")
         filters = market["filters"]
         # A market order stops at a set distance from the best price and the
         # rest of it expires, so levels past that cannot be traded against.

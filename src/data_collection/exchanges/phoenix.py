@@ -6,20 +6,16 @@ from REST."""
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, ClassVar
 
-from picows import WSFrame, WSListener, WSMsgType, WSTransport, ws_connect
-
 from core.enums import Exchange, MarketType, QuoteCurrency, Timeframe
 from core.models import OHLCV, FundingRate, Listing, LiquiditySnapshot, TopOfBook
 from data_collection.base import BaseExchangeScraper, UnsupportedCapability
-from data_collection.ws import json_frame
+from data_collection.ws import json_frame, read_socket
 
 log = logging.getLogger("overseer.phoenix")
 
@@ -35,35 +31,6 @@ _MAX_CANDLES = 2500
 _UNLISTED_STATUSES = frozenset(
     {"closed", "tombstoned", "paused", "reduceonly", "reduce_only", "delisted"}
 )
-
-
-class _MarketStatsListener(WSListener):
-    """Resolves `done` with symbol -> its first `market` stats message once
-    every symbol has sent one, or with whatever arrived if the socket closes."""
-
-    def __init__(self, symbols: Sequence[str], done: asyncio.Future) -> None:
-        self.symbols = list(dict.fromkeys(symbols))
-        self.done = done
-        self.stats: dict[str, dict] = {}
-
-    def on_ws_connected(self, transport: WSTransport) -> None:
-        for symbol in self.symbols:
-            transport.send(WSMsgType.TEXT, json_frame({
-                "type": "subscribe", "subscription": {"channel": "market", "symbol": symbol},
-            }))
-
-    def on_ws_frame(self, transport: WSTransport, frame: WSFrame) -> None:
-        if frame.msg_type != WSMsgType.TEXT or self.done.done():
-            return
-        message = json.loads(frame.get_payload_as_bytes())
-        if message.get("channel") == "market":
-            self.stats.setdefault(message["symbol"], message)
-            if len(self.stats) >= len(self.symbols):
-                self.done.set_result(self.stats)
-
-    def on_ws_disconnected(self, transport: WSTransport) -> None:
-        if not self.done.done():
-            self.done.set_result(self.stats)
 
 
 class PhoenixScraper(BaseExchangeScraper):
@@ -89,21 +56,21 @@ class PhoenixScraper(BaseExchangeScraper):
         """symbol -> live stats (open interest, mark, oracle, 24h notional
         volume, current funding), one `market` message each. Markets silent
         past the timeout are left out rather than failing the rest."""
-        done = asyncio.get_running_loop().create_future()
-        listener = _MarketStatsListener(symbols, done)
-        transport: WSTransport | None = None
+        stats: dict[str, dict] = {}
+
+        def take(message: dict) -> bool:
+            if message.get("channel") == "market":
+                stats.setdefault(message["symbol"], message)
+            return len(stats) >= len(set(symbols))
+
+        frames = [json_frame({"type": "subscribe", "subscription": {"channel": "market", "symbol": symbol}})
+                  for symbol in dict.fromkeys(symbols)]
         try:
-            transport, _ = await asyncio.wait_for(
-                ws_connect(lambda: listener, self.WS_URL), self.STATS_TIMEOUT
-            )
-            return await asyncio.wait_for(done, self.STATS_TIMEOUT)
+            await read_socket(self.WS_URL, frames, take, self.STATS_TIMEOUT)
         except TimeoutError:
-            missing = sorted(set(listener.symbols) - set(listener.stats))
+            missing = sorted(set(symbols) - set(stats))
             log.warning("phoenix: no market stats for %s", ", ".join(missing) or "any market")
-            return dict(listener.stats)
-        finally:
-            if transport is not None:
-                transport.disconnect()
+        return stats
 
     async def fetch_ohlcv(
         self, symbol: str, interval: Timeframe, since: datetime
@@ -178,13 +145,13 @@ class PhoenixScraper(BaseExchangeScraper):
         return self._top_of_book(symbol, bids, asks)
 
     async def fetch_venue_volume(self) -> dict:
-        """24h notional volume across every active Phoenix market."""
+        """24h notional volume across every active Phoenix market: of some, it would pass
+        for the whole."""
         markets = await self._get("/v1/view/exchange/markets")
-        stats = await self._market_stats(
-            [m["symbol"] for m in markets if m.get("marketStatus") == "active"]
-        )
-        if not stats:
-            raise RuntimeError("phoenix sent no market stats")
+        active = [m["symbol"] for m in markets if m.get("marketStatus") == "active"]
+        stats = await self._market_stats(active)
+        if not stats or len(stats) < len(active):
+            raise RuntimeError(f"phoenix sent the stats of {len(stats)} of its {len(active)} markets")
         volume = sum((self._dec(row["dayNtlVlm"]) for row in stats.values()), Decimal(0))
         return {"spot": None, "perp": volume}
 

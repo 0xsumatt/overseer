@@ -78,14 +78,11 @@ class ReadStorage:
         self,
         market_type: str,
         symbols: list[str],
-        exchanges: list[str],
         since: datetime,
         bucket_minutes: int,
     ) -> list[Row]:
         """Average bid/ask spread per bucket for one canonical asset, in basis
         points of the midpoint."""
-        if not symbols or not exchanges:
-            return []
         return self._fetch(
             """
             SELECT exchange, symbol,
@@ -96,18 +93,11 @@ class ReadStorage:
             FROM orderbook_snapshots
             WHERE market_type=%s
               AND symbol = ANY(%s)
-              AND exchange = ANY(%s)
               AND ts >= %s
             GROUP BY exchange, symbol, 3
             ORDER BY ts ASC, exchange ASC
             """,
-            (
-                f"{bucket_minutes} minutes",
-                market_type,
-                symbols,
-                exchanges,
-                since,
-            ),
+            (f"{bucket_minutes} minutes", market_type, symbols, since),
         )
 
     # -- spot-perp basis (the analysis this project exists for) ----------------
@@ -124,11 +114,8 @@ class ReadStorage:
     ) -> list[Row]:
         return self._fetch(
             """
-            SELECT ts, spot_close, perp_close,
-                   perp_close - spot_close                              AS basis,
-                   (perp_close - spot_close) / spot_close * 100         AS basis_pct
-            FROM (
-                SELECT s.ts, s.close AS spot_close, p.close AS perp_close
+            SELECT ts, basis_pct FROM (
+                SELECT s.ts, (p.close - s.close) / s.close * 100 AS basis_pct
                 FROM ohlcv s
                 JOIN ohlcv p
                   ON p.ts = s.ts AND p.interval = s.interval
@@ -143,14 +130,11 @@ class ReadStorage:
              interval, since, limit),
         )
 
-
-
     def funding_table(self) -> list[Row]:
         """Latest venue-published funding with settled funding as the fallback.
 
         Current rates ride on the five-minute liquidity snapshot and are the
-        trader-facing value. Settled funding remains available in explicit
-        columns and continues to anchor cadence/history consumers.
+        trader-facing value.
 
         Only markets reporting within the last day are listed: snapshots arrive
         every five minutes and settlements at least every eight hours, so a
@@ -175,7 +159,7 @@ class ReadStorage:
                 SELECT DISTINCT ON (exchange, symbol)
                        exchange, symbol, ts, open_interest, volume_24h, mark_price,
                        index_price, current_funding_rate, funding_interval_hours,
-                       next_funding_at, funding_premium
+                       next_funding_at
                 FROM liquidity
                 WHERE ts > now() - interval '1 day'
                 ORDER BY exchange, symbol, ts DESC
@@ -206,16 +190,8 @@ class ReadStorage:
                 CASE WHEN l.current_funding_rate IS NOT NULL
                           AND l.funding_interval_hours IS NOT NULL
                      THEN l.ts ELSE f.ts END                     AS rate_ts,
-                f.rate                                          AS settled_rate,
-                f.interval_hours                                AS settled_interval_hours,
-                f.rate * (8760.0 / f.interval_hours) * 100      AS settled_apr_pct,
-                l.open_interest,
                 l.open_interest * l.mark_price                  AS oi_notional,
-                l.volume_24h, l.mark_price, l.index_price,
-                l.next_funding_at, l.funding_premium,
-                l.current_funding_rate,
-                l.funding_interval_hours                        AS current_interval_hours,
-                l.ts                                            AS liq_ts,
+                l.volume_24h, l.mark_price, l.index_price, l.next_funding_at,
                 CASE WHEN a.oi_24h_ago IS NOT NULL AND a.oi_24h_ago != 0
                      THEN (l.open_interest - a.oi_24h_ago) / a.oi_24h_ago * 100
                      ELSE NULL END                               AS oi_delta_pct
@@ -230,46 +206,6 @@ class ReadStorage:
                OR f.rate IS NOT NULL
             ORDER BY symbol, exchange
             """
-        )
-
-
-
-    def funding_series(self, exchange: str, symbol: str, hours: int) -> list[Row]:
-        """Settled funding history for one perp — the carry overlay on the
-        basis chart. apr_pct annualizes across venue intervals (1h/4h/8h)."""
-        return self._fetch(
-            """
-            SELECT ts, rate, interval_hours,
-                   (rate * (8760.0 / interval_hours) * 100)::numeric AS apr_pct
-            FROM funding_rates
-            WHERE exchange = %s AND symbol = %s
-              AND ts >= now() - make_interval(hours => %s)
-            ORDER BY ts
-            LIMIT 2000
-            """,
-            (exchange, symbol, hours),
-        )
-
-    def funding_series_multi(self, symbols: list[str], hours: int) -> list[Row]:
-        """Settled funding history across every venue that lists any of the
-        given native symbols — the historic multi-venue overlay on the
-        funding page. Unscoped by exchange: the caller (api layer) already
-        resolved which native symbols belong to one asset via SymbolRegistry,
-        so any (exchange, symbol) match here IS a real series for that asset.
-        The window alone bounds the rows (the API allows 30 days, about 7,400
-        rows for BTC); a row limit would drop whole venues, last by name."""
-        if not symbols:
-            return []
-        return self._fetch(
-            """
-            SELECT exchange, symbol, ts, rate, interval_hours,
-                   (rate * (8760.0 / interval_hours) * 100)::numeric AS apr_pct
-            FROM funding_rates
-            WHERE symbol = ANY(%s)
-              AND ts >= now() - make_interval(hours => %s)
-            ORDER BY exchange, symbol, ts
-            """,
-            (symbols, hours),
         )
 
     def every_market(self) -> list[Row]:
@@ -378,7 +314,9 @@ class ReadStorage:
     def settled_funding_rates(self, exchanges: list[str], symbols: list[str],
                               since: datetime) -> list[Row]:
         """Settled funding since `since` for the given exchanges and native
-        symbols, oldest first. Callers match exact (exchange, symbol) pairs."""
+        symbols, each market's oldest first. Callers that need exact (exchange,
+        symbol) pairs match them. Only the window bounds the rows (30 days is about
+        7,400 for BTC): a limit would drop whole venues, last by name."""
         return self._fetch(
             """
             SELECT exchange, symbol, ts, rate, interval_hours
@@ -443,13 +381,12 @@ class ReadStorage:
         )
 
     def trade_flow_multi(self, symbols: list[str], hours: int, bucket_minutes: int) -> list[Row]:
-        """Per-venue order flow for one canonical asset, from the trades_1m
-        continuous aggregate (migration 007) — never from the raw tape, which
-        is millions of rows a day.
+        """Per-venue order flow for one canonical asset, from trades_1m
+        (migration 007) — never from the raw tape, which is millions of rows a day.
 
-        Re-buckets the 1m aggregate up to `bucket_minutes`; the caller resolves
+        Re-buckets the minutes up to `bucket_minutes`; the caller resolves
         which venue-native symbols belong to one asset via SymbolRegistry, same
-        contract as funding_series_multi and liquidity_series_multi.
+        contract as liquidity_series_multi.
 
         imbalance_pct is (buys - sells) / total volume: the directional
         pressure measure, positive when takers are lifting offers. It is the
@@ -467,10 +404,7 @@ class ReadStorage:
                    sum(volume)       AS volume,
                    sum(buy_volume)   AS buy_volume,
                    sum(sell_volume)  AS sell_volume,
-                   sum(notional)     AS notional,
                    sum(large_trades) AS large_trades,
-                   sum(large_buy_volume)  AS large_buy_volume,
-                   sum(large_sell_volume) AS large_sell_volume,
                    max(max_trade_notional) AS max_trade_notional,
                    CASE WHEN sum(volume) > 0
                         THEN (sum(buy_volume) - sum(sell_volume))
@@ -490,31 +424,22 @@ class ReadStorage:
             (bucket, symbols, hours),
         )
 
-    # -- venue-wide volume (daily sweep) ----------------------------------------
+    # -- venue-wide volume (hourly sweep) ---------------------------------------
 
-    def venue_volume(self) -> dict:
-        """Latest per-venue totals + the daily CEX-share series.
-        cex = binance + bybit; share is of TRACKED venues, not the whole market."""
-        latest = self._fetch(
+    def venue_volume(self) -> dict[str, Any]:
+        """Each exchange's 24h volume over all its perps as last read, or None with nothing
+        read in three hours: a sweep it did not answer leaves the hour before's, and nothing
+        older passes for the last 24 hours. Not spot: the sweep adds Binance's lira and
+        rupiah pairs up as dollars."""
+        rows = self._fetch(
             """
-            SELECT DISTINCT ON (exchange)
-                   exchange, ts, volume_total, volume_spot, volume_perp
+            SELECT DISTINCT ON (exchange) exchange,
+                   CASE WHEN ts > now() - interval '3 hours' THEN volume_perp END AS volume
             FROM venue_volume
-            ORDER BY exchange, ts DESC
-            """
-        )
-        series = self._fetch(
-            """
-            SELECT ts,
-                   sum(volume_total) FILTER (WHERE exchange IN ('binance','bybit'))
-                     / NULLIF(sum(volume_total), 0) * 100    AS cex_share_pct,
-                   sum(volume_total)                         AS total
-            FROM venue_volume
-            WHERE ts >= now() - make_interval(days => 30)
-            GROUP BY ts ORDER BY ts
-            """
-        )
-        return {"latest": latest, "series": series}
+            WHERE ts > now() - interval '7 days'
+            ORDER BY exchange, volume_perp IS NULL, ts DESC
+            """)
+        return {r["exchange"]: r["volume"] for r in rows}
 
     # -- health (the internal soak-monitoring page) -----------------------------
 
@@ -562,7 +487,7 @@ class ReadStorage:
         """Current heartbeat state of every scheduled job (job_runs table)."""
         return self._fetch(
             """
-            SELECT job_id, last_run_at, last_success_at, last_status,
+            SELECT job_id, last_success_at, last_status,
                    fetched, new_rows, last_error,
                    now() - last_success_at AS since_success
             FROM job_runs
@@ -598,11 +523,11 @@ class ReadStorage:
         every fill ever stored."""
         return self._fetch(
             """
-            SELECT wallet, exchange, symbol, market_type, side,
+            SELECT wallet, exchange, symbol, side,
                    count(*) AS fills, sum(amount) AS total_amount
             FROM wallet_fills
             WHERE wallet = ANY(%s) AND ts >= %s
-            GROUP BY 1, 2, 3, 4, 5
+            GROUP BY 1, 2, 3, 4
             ORDER BY fills DESC
             """,
             (addresses, since),
@@ -626,12 +551,12 @@ class ReadStorage:
         )
 
     def wallet_volume_24h(self, addresses: list[str]) -> list[Row]:
-        """Quote notional each tracked wallet filled in the last 24h — the
-        numerator for the wallet-share meters."""
+        """Quote notional each tracked wallet filled on perps in the last 24h: the
+        wallet-share meters set it against the venue's perps (venue_volume)."""
         return self._fetch(
             "SELECT wallet, sum(price * amount) AS notional, count(*) AS fills "
             "FROM wallet_fills "
-            "WHERE wallet = ANY(%s) AND ts >= now() - interval '24 hours' "
+            "WHERE wallet = ANY(%s) AND market_type = 'perp' AND ts >= now() - interval '24 hours' "
             "GROUP BY 1",
             (addresses,),
         )
@@ -641,7 +566,7 @@ class ReadStorage:
         newest first, with each Lighter account's owner address once known."""
         return self._fetch(
             """
-            SELECT t.ts, t.exchange, t.market_type, t.symbol, t.side, t.price, t.amount,
+            SELECT t.ts, t.exchange, t.symbol, t.side, t.price, t.amount,
                    t.price * t.amount AS notional, t.buyer, t.seller,
                    b.l1_address AS buyer_address, s.l1_address AS seller_address
             FROM large_trades t
@@ -670,7 +595,7 @@ class ReadStorage:
         scan when few fills are that large."""
         return self._fetch(
             """
-            SELECT ts, wallet, exchange, market_type, symbol, trade_id, side, maker,
+            SELECT ts, wallet, exchange, symbol, trade_id, side, maker,
                    price, amount, price * amount AS notional
             FROM wallet_fills
             WHERE wallet = ANY(%s) AND ts >= %s AND price * amount >= %s
@@ -770,7 +695,7 @@ class ReadStorage:
         exchanges, wallets, stamps = map(list, zip(*snapshots))
         return self._fetch(
             """
-            SELECT p.exchange, p.wallet, p.ts, p.symbol, p.size, p.mark_price, p.entry_price,
+            SELECT p.exchange, p.wallet, p.symbol, p.size, p.mark_price, p.entry_price,
                    p.unrealized_pnl
             FROM wallet_positions p
             JOIN unnest(%s::text[], %s::text[], %s::timestamptz[]) AS s(exchange, wallet, ts)
@@ -828,17 +753,6 @@ class ReadStorage:
             (since,),
         )
 
-    def venue_volume_latest(self, exchanges: list[str]) -> dict[str, Any]:
-        """Latest daily-sweep total per exchange, keyed — the wallet-share
-        denominator. A venue with no sweep yet is simply absent from the dict
-        rather than raising, so the meter reads '—' instead of erroring."""
-        rows = self._fetch(
-            "SELECT DISTINCT ON (exchange) exchange, volume_total FROM venue_volume "
-            "WHERE exchange = ANY(%s) ORDER BY exchange, ts DESC",
-            (exchanges,),
-        )
-        return {r["exchange"]: r["volume_total"] for r in rows}
-
     def execution_samples(self, asset: str, sides: list[str], since: datetime) -> list[Row]:
         """Pre-fee cheapest-venue samples for one coin and the given sides since
         `since`. Floats suffice: the history ranks venues, it does not quote prices."""
@@ -886,8 +800,7 @@ class ReadStorage:
             """
             SELECT DISTINCT ON (slot)
                    date_bin(make_interval(secs => %s), ts, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS slot,
-                   ts, source, bucket_bps, mid::float8 AS mid, quote_currency,
-                   usd_rate::float8 AS usd_rate, book_age_seconds::float8 AS book_age_seconds,
+                   ts, bucket_bps, mid::float8 AS mid, quote_currency, usd_rate::float8 AS usd_rate,
                    bid_reach_bps, ask_reach_bps, bid_levels, ask_levels, bids, asks
             FROM depth_snapshots
             WHERE asset = %s AND venue = %s AND ts >= %s

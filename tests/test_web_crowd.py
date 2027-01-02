@@ -117,7 +117,7 @@ def looks(app, monkeypatch, tmp_path):
 
 
 def test_what_charts_and_the_funding_page_open_with_never_runs_out(app, looks) -> None:
-    visitor, opening = app.test_client(), {*opening_requests(app), "/api/funding", "/api/funding-markets"}
+    visitor, opening = app.test_client(), {*opening_requests(app), "/api/funding-markets"}
     for _ in range(4):
         assert looks(1) == [LOOK_SECONDS]
         # Just before the next look, everything is there, and no older than it may be.

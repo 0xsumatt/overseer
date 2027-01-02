@@ -17,7 +17,7 @@ from core.depth import market_book
 from core.models import MarketSnapshot
 from data_collection.base import BaseExchangeScraper
 from data_collection.uptime import Uptime
-from scheduler.jobs import JobOutcome, _alert_venue_errors, _record_and_alert, _sweep_outcome
+from scheduler.jobs import _alert_venue_errors, _record_and_alert, _sweep_outcome, job
 from scheduler.notify import DiscordNotifier
 from scheduler.targets import EveryBookTarget, EveryMarketTarget
 from storage.writers import Storage
@@ -103,14 +103,8 @@ async def run_rules(
 async def run_uptime(uptime: Uptime, storage: Storage, notifier: DiscordNotifier, state: dict[str, str]) -> None:
     """Store the minutes that have ended; one that cannot be stored is kept for
     the next run."""
-    job_id = "uptime:minute"
-    ran_at = datetime.now(timezone.utc)
-    minutes = uptime.finished(ran_at)
-    try:
-        new_rows = await storage.write_uptime(minutes)
+    with job("uptime:minute", storage, notifier, state) as run:
+        minutes = uptime.finished(run.ran_at)
+        run.fetched = len(minutes)
+        run.new_rows = await storage.write_uptime(minutes)
         uptime.forget(minutes)
-        outcome = JobOutcome(job_id, "ok", len(minutes), new_rows, None, ran_at)
-    except Exception as exc:
-        log.exception("uptime write failed")
-        outcome = JobOutcome(job_id, "fail", len(minutes), 0, repr(exc), ran_at)
-    _record_and_alert(outcome, storage, notifier, state)

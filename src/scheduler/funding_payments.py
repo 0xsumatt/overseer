@@ -34,7 +34,7 @@ from core.symbols import SymbolRegistry
 from data_collection.exchanges.registry import REGISTRY
 from data_collection.execution_reader import ExecutionReader, ReaderFailure
 from scheduler.dividends import read_dividends, taken_off
-from scheduler.jobs import JobOutcome, _record_and_alert
+from scheduler.jobs import job
 from scheduler.notify import Channel, DiscordNotifier, trade_link
 from scheduler.telegram import LEVELS
 from storage.writers import Storage
@@ -112,13 +112,12 @@ async def check_funding_payments(
     worth_a_look = max(1.0, min(discord_bps, LEVELS[0]))
     found: dict[str, Payment] = {}
     dividends = Dividends(registry, now)
-    looked, posted, error = 0, 0, None
-    try:
+    with job("alert:funding-payments", storage, notifier, state) as run:
         # An exchange slow to answer is judged on what it said minutes ago.
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(asyncio.gather(*(read() for read in read_rates)), READ_SECONDS)
         due = await rates_due(storage, registry, at, now)
-        looked = len(due)
+        run.fetched = len(due)
         # A dividend comes as funding, so these payments can be the first sign of one.
         coming = [dict(zip(("exchange", "symbol"), venue_market(registry, asset, venue)), ts=at, rate=rate)
                   for asset, rates in due.items() for venue, rate in rates.items()]
@@ -142,11 +141,6 @@ async def check_funding_payments(
                     return trade_link(*venue_market(registry, asset, venue))
 
                 await notifier.digest("📈 " + described(dividends, asset, at, payment, linked, ("**", "**")), Channel.FUNDING)
-                posted += 1
-    except Exception as exc:
-        log.exception("funding payment check failed")
-        error = repr(exc)
-    _record_and_alert(JobOutcome("alert:funding-payments", "fail" if error else "ok", looked, posted, error, now),
-                      storage, notifier, state)
+                run.new_rows += 1
     if tell_people is not None:
         await tell_people(found, at, dividends)

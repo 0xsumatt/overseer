@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-
 
 from core.models import Listing
 from scheduler.listings import Findings, Seen, check, posts
@@ -80,9 +78,8 @@ def test_weekly_spreading_counts_exchanges_but_not_what_was_listed_before_checks
     assert check({}, markets, seen, EXCHANGES, MONDAY, weekly=False).spreading == []
 
 
-async def test_listings_round_trip_and_keep_when_first_seen(database, storage) -> None:
-    migrations = Path(__file__).resolve().parents[1] / "migrations"
-    await database.execute((migrations / "016_venue_listings.sql").read_text())
+async def test_listings_round_trip_and_keep_when_first_seen(migrate, storage) -> None:
+    await migrate("016")
     await storage.write_venue_listings([
         ("bulk", "AAPL-USD", "AAPL", MONDAY, MONDAY, True),
         ("qfex", "GOLD-USD", "XAU", None, None, False),

@@ -129,10 +129,9 @@ def build_scheduler(
             scrape_funding, scrapers[t.venue], storage, notifier, state, t)
     # once-a-day heartbeat-to-Discord (no-op if no webhook configured)
     add("digest:daily", post_digest, CronTrigger(hour=8, minute=0, timezone="UTC"), storage, notifier)
-    # venue-wide 24h volume sweep — once daily, sequential across every venue
-    # that declares the capability (see scrape_venue_volume). 00:37 UTC: off
-    # the top of the hour, matching the dashboard's "first sweep" copy.
-    add("venue_volume:daily", run_venue_volume, CronTrigger(hour=0, minute=37, timezone="UTC"),
+    # Every venue's whole 24h volume, hourly: Charts and the wallet shares set them side
+    # by side, so one that was a day old would be out by what the market did since.
+    add("venue_volume:hourly", run_venue_volume, IntervalTrigger(hours=1, start_date=now + timedelta(seconds=150)),
         scrapers, storage, notifier, state)
     # What each venue lists, once a day: tracked assets newly listed where not
     # configured, configured markets dropped and, on Mondays, untracked assets

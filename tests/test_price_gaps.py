@@ -4,21 +4,14 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from core.symbols import AssetMetadata
+from core.symbols import SymbolRegistry
 from fakes import FakeNotifier, undated_registry
 from scheduler.price_gaps import MIN_HISTORY, PriceGapMonitor, Quote, check_price_gaps
 
 T0 = datetime(2026, 11, 28, tzinfo=timezone.utc)
 # Steady offsets from the median, in bps: these are each venue's usual place.
 USUAL = {"binance": 0.0, "hyperliquid": 2.0, "extended": -12.0, "phoenix": 15.0}
-
-
-class Registry:
-    def asset_for(self, symbol: str) -> str | None:
-        return "BTC" if symbol.startswith("BTC") else None
-
-    def metadata(self, asset: str) -> AssetMetadata:
-        return AssetMetadata("crypto", "crypto", "majors", asset)
+REGISTRY = SymbolRegistry.from_config({"assets": {"BTC": {"binance_perp": "BTC"}}})
 
 
 def _quotes(minute: int, *, moved: dict[str, float] | None = None,
@@ -48,11 +41,11 @@ def _run(monitor: PriceGapMonitor, minutes: range, **kwargs) -> list[tuple[int, 
 
 def test_venues_at_their_usual_offsets_never_alert_however_far_apart() -> None:
     # Extended and Phoenix sit 27 bps apart all day: that is their normal.
-    assert _run(PriceGapMonitor(Registry()), range(300)) == []  # type: ignore[arg-type]
+    assert _run(PriceGapMonitor(REGISTRY), range(300)) == []
 
 
 def test_a_venue_off_its_usual_place_alerts_once_after_ten_minutes_then_once_back() -> None:
-    monitor = PriceGapMonitor(Registry())  # type: ignore[arg-type]
+    monitor = PriceGapMonitor(REGISTRY)
     _run(monitor, range(MIN_HISTORY + 10))
     start = MIN_HISTORY + 10
     # Extended's bid 40 bps above where it usually trades, for 20 minutes.
@@ -70,7 +63,7 @@ def test_a_venue_off_its_usual_place_alerts_once_after_ten_minutes_then_once_bac
 
 
 def test_a_venue_left_behind_by_a_frozen_quote_says_so() -> None:
-    monitor = PriceGapMonitor(Registry())  # type: ignore[arg-type]
+    monitor = PriceGapMonitor(REGISTRY)
     _run(monitor, range(MIN_HISTORY + 10))
     start = MIN_HISTORY + 10
     stuck = next(q for q in _quotes(start - 1) if q.exchange == "phoenix")
@@ -95,7 +88,7 @@ class QuoteStorage:
 async def test_a_restart_rebuilds_usual_places_from_stored_quotes() -> None:
     start = MIN_HISTORY + 10
     stored = [q for minute in range(start) for q in _quotes(minute)]
-    monitor = PriceGapMonitor(Registry())  # type: ignore[arg-type]
+    monitor = PriceGapMonitor(REGISTRY)
     await monitor.warm(QuoteStorage(stored), T0 + timedelta(minutes=start))  # type: ignore[arg-type]
     gaps = _run(monitor, range(start, start + 11), moved={"hyperliquid": -45.0})
     assert [(minute - start, gap.quote.exchange, gap.side) for minute, gap in gaps] == [

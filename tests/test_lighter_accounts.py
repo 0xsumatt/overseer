@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 
 from data_collection.http import HttpError
+from fakes import answering
 from scheduler.jobs import LIGHTER_ACCOUNTS_PER_RUN, resolve_lighter_accounts
 
 
@@ -17,24 +19,14 @@ class FakeStorage:
         self.written.extend(rows)
 
 
-class FakeScraper:
-    """Answers each account with its address, None (unknown to Lighter) or an error."""
-
-    def __init__(self, answers: dict) -> None:
-        self.answers = answers
-        self.asked: list[str] = []
-
-    async def fetch_account_address(self, account: str) -> str | None:
-        self.asked.append(account)
-        answer = self.answers[account]
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+def lighter(answers: dict) -> SimpleNamespace:
+    """Gives each account's address, None (unknown to Lighter) or an error."""
+    return SimpleNamespace(fetch_account_address=answering(answers))
 
 
 async def test_found_and_unknown_accounts_are_stored_and_failed_lookups_left_for_next_run() -> None:
     storage = FakeStorage(["1", "2", "3"])
-    scraper = FakeScraper({"1": "0xabc", "2": None, "3": HttpError(500, "server error")})
+    scraper = lighter({"1": "0xabc", "2": None, "3": HttpError(500, "server error")})
 
     outcome = await resolve_lighter_accounts(scraper, storage)
 
@@ -46,7 +38,7 @@ async def test_found_and_unknown_accounts_are_stored_and_failed_lookups_left_for
 
 async def test_every_lookup_failing_fails_the_job() -> None:
     storage = FakeStorage(["1", "2"])
-    scraper = FakeScraper({"1": HttpError(500, "server error"), "2": HttpError(429, "rate limited")})
+    scraper = lighter({"1": HttpError(500, "server error"), "2": HttpError(429, "rate limited")})
 
     outcome = await resolve_lighter_accounts(scraper, storage)
 
@@ -55,8 +47,8 @@ async def test_every_lookup_failing_fails_the_job() -> None:
 
 async def test_a_run_stays_within_its_share_of_lighters_rate_limit() -> None:
     accounts = [str(i) for i in range(LIGHTER_ACCOUNTS_PER_RUN * 3)]
-    scraper = FakeScraper(dict.fromkeys(accounts, "0x1"))
+    storage = FakeStorage(accounts)
 
-    await resolve_lighter_accounts(scraper, FakeStorage(accounts))
+    await resolve_lighter_accounts(lighter(dict.fromkeys(accounts, "0x1")), storage)
 
-    assert len(scraper.asked) == LIGHTER_ACCOUNTS_PER_RUN
+    assert len(storage.written) == LIGHTER_ACCOUNTS_PER_RUN

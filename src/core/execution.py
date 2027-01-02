@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, localcontext
+from statistics import median
 from typing import Mapping, Sequence
 
 from core.enums import Side
@@ -159,8 +160,6 @@ def execution_estimates(
     With funding_bps (a holding period; positive means the position pays),
     each price also carries that funding and a venue without it cannot win.
     """
-    if side not in (Side.BUY, Side.SELL):
-        raise ValueError("Side must be buy or sell")
     statuses = {book.venue: book_status(book, now) for book in books}
     with localcontext() as context:
         context.prec = 40
@@ -170,9 +169,7 @@ def execution_estimates(
             if (statuses[book.venue] == "ok" and not book.quoted and rate is not None
                     and book.bids and book.asks):
                 mids.append((book.bids[0].price + book.asks[0].price) / 2 * rate)
-        mids.sort()
-        middle = len(mids) // 2
-        reference = (mids[middle] if len(mids) % 2 else (mids[middle - 1] + mids[middle]) / 2) if mids else None
+        reference = median(mids) if mids else None
         quantities = [notional / reference if reference is not None else None for notional in notionals]
         venues = {}
         for book in books:
@@ -223,7 +220,6 @@ def execution_estimates(
                     # with the unseen rest priced at the last visible level.
                     "whole_book": None,
                     "visible_notional_usd": None,
-                    "floor_average_price": None,
                     "floor_average_price_usd": None,
                     "cost_floor_bps": None,
                 }
@@ -256,7 +252,6 @@ def execution_estimates(
                             top_price = levels[0].price
                             floor_impact = (floor_average / top_price - 1 if side == Side.BUY
                                             else 1 - floor_average / top_price) * 10000
-                            cell["floor_average_price"] = str(floor_average)
                             if rate is not None:
                                 cell["floor_average_price_usd"] = str(floor_average * rate)
                             if fee is not None and (funding_bps is None or funding is not None):
@@ -316,7 +311,6 @@ def execution_estimates(
                     cell["best"] = Decimal(cell[ranked]) == best
         return {
             "reference_price_usd": str(reference) if reference is not None else None,
-            "notionals": [str(value) for value in notionals],
             "quantities": [str(value) if value is not None else None for value in quantities],
             "venues": venues,
         }
@@ -324,20 +318,13 @@ def execution_estimates(
 
 # Most to least fundamental, so a round trip reports the reason that matters.
 _SEVERITY = ("invalid_book", "invalid_timestamp", "stale", "no_reference", "order_limit",
-             "insufficient_depth", "fx_missing", "fee_unknown", "funding_unknown", "quoted")
-
-
-def _combined_status(buy: str, sell: str) -> str:
-    failing = [status for status in (buy, sell) if status != "ok"]
-    if not failing:
-        return "ok"
-    return min(failing, key=lambda status: _SEVERITY.index(status) if status in _SEVERITY else -1)
+             "insufficient_depth", "fx_missing", "fee_unknown", "funding_unknown", "quoted", "ok")
 
 
 def _round_trip_cell(buy: dict, sell: dict, first: Side, holding: bool,
                      funding: Decimal | None, reference: Decimal | None,
                      fee: Decimal | None) -> dict:
-    status = _combined_status(buy["status"], sell["status"])
+    status = min(buy["status"], sell["status"], key=_SEVERITY.index)
     if status == "ok" and holding and funding is None:
         status = "funding_unknown"
     short_side = None

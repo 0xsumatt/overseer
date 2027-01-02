@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -18,7 +17,7 @@ from data_collection.exchanges.hyperliquid_ws import HyperliquidTradesStream
 from scheduler import streams
 from scheduler.streams import route, run_stream
 from core.symbols import read_symbols
-from fakes import FakeHTTP, FakeNotifier
+from fakes import FakeHTTP, FakeNotifier, FakeStore
 from storage import buffer
 from scheduler.targets import load_stream_targets
 
@@ -66,19 +65,6 @@ def test_the_tape_keeps_configured_markets_while_wallets_and_large_trades_see_ev
     assert route(records, configured=None, tracked=(), large_trade_usd=None)[0] == records
 
 
-class Store:
-    """Keeps what each write was given, by the write's name."""
-
-    def __init__(self):
-        self.written = defaultdict(list)
-
-    def __getattr__(self, name):
-        async def write(records):
-            self.written[name] += records
-            return len(records)
-        return write
-
-
 async def test_the_minute_flow_covers_every_market_and_the_tape_only_configured_ones(monkeypatch):
     def frame(tid, coin):
         return json.dumps({"channel": "trades", "data": [
@@ -101,7 +87,7 @@ async def test_the_minute_flow_covers_every_market_and_the_tape_only_configured_
 
     monkeypatch.setattr(streams, "WsClient", Socket)
     monkeypatch.setattr(buffer, "GRACE_SECONDS", -120)      # the running minute is written too
-    store = Store()
+    store = FakeStore()
     stream = HyperliquidTradesStream(["BTC"], all_markets=True, dexes=["xyz"], http=FakeHTTP({"meta": {"universe": []}}))
     await run_stream(stream, store, FakeNotifier(), {}, asyncio.Event())
     symbols = {write: [record.symbol for record in records] for write, records in store.written.items()}
@@ -110,7 +96,7 @@ async def test_the_minute_flow_covers_every_market_and_the_tape_only_configured_
 
 async def test_trades_sent_again_on_connecting_fill_gaps_and_are_never_counted_twice(monkeypatch):
     noon = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
-    store = Store()
+    store = FakeStore()
     flow = buffer.FlowBuffer(store, replayed_trades=4)
 
     def hear(clock, *trades):
@@ -139,7 +125,7 @@ async def test_trades_sent_again_on_connecting_fill_gaps_and_are_never_counted_t
 
 async def test_a_minute_opens_and_closes_at_its_first_and_last_trades(monkeypatch):
     noon = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
-    store = Store()
+    store = FakeStore()
     flow = buffer.FlowBuffer(store)
     monkeypatch.setattr(buffer, "time", SimpleNamespace(time=lambda: noon.timestamp() + 10))
     # An order that fills at three prices does so in one moment, in this order; a
@@ -198,25 +184,15 @@ label = "Wintermute"
     assert target.wallets == (WINTERMUTE,)
 
 
-@pytest.mark.parametrize("extra, message", [
-    ('[[wallets]]\nvenue = "hyperliquid"\naddress = "0x123"\nlabel = "x"\n', "invalid account"),
-    ('[[wallets]]\nvenue = "lighter"\naddress = "281474976710654"\nlabel = "LLP"\n', "need [venues.lighter] stream"),
-    ('[[wallets]]\nvenue = "nowhere"\naddress = "1"\nlabel = "x"\n', "unknown venue"),
+@pytest.mark.parametrize("text, message", [
+    (CONFIG + '[[wallets]]\nvenue = "hyperliquid"\naddress = "0x123"\nlabel = "x"\n', "invalid account"),
+    (CONFIG + '[[wallets]]\nvenue = "lighter"\naddress = "281474976710654"\nlabel = "LLP"\n', "need [venues.lighter] stream"),
+    (CONFIG + '[[wallets]]\nvenue = "nowhere"\naddress = "1"\nlabel = "x"\n', "unknown venue"),
+    (CONFIG.replace("stream_all_markets = true\n", "")
+     + f'[[wallets]]\nvenue = "hyperliquid"\naddress = "{WINTERMUTE}"\nlabel = "x"\n', "stream_all_markets"),
 ])
-def test_stream_config_rejects_wallets_it_could_not_follow(tmp_path, extra, message):
+def test_stream_config_rejects_wallets_it_could_not_follow(tmp_path, text, message):
     config = tmp_path / "symbols.toml"
-    config.write_text(CONFIG + extra)
+    config.write_text(text)
     with pytest.raises(ValueError, match=message.replace("[", r"\[").replace("]", r"\]")):
-        load_stream_targets(read_symbols(config))
-
-
-def test_wallets_need_every_market_subscribed(tmp_path):
-    config = tmp_path / "symbols.toml"
-    config.write_text(CONFIG.replace("stream_all_markets = true\n", "") + f"""
-[[wallets]]
-venue = "hyperliquid"
-address = "{WINTERMUTE}"
-label = "Wintermute"
-""")
-    with pytest.raises(ValueError, match="stream_all_markets"):
         load_stream_targets(read_symbols(config))

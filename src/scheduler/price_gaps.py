@@ -34,8 +34,10 @@ from storage.writers import Storage
 
 log = logging.getLogger("scheduler")
 
-# How far beyond its usual offset a venue must trade, in bps, by asset family.
-THRESHOLD_BPS = {"crypto": 25.0, "traditional": 50.0}
+# How far beyond its usual offset a venue must trade, in bps: further where the
+# market it follows can be shut.
+CRYPTO_THRESHOLD_BPS = 25.0
+OTHER_THRESHOLD_BPS = 50.0
 # A venue whose offset normally wanders must move further: this many times the
 # median absolute deviation of its offset.
 NOISE_MULTIPLE = 6.0
@@ -132,8 +134,8 @@ class PriceGapMonitor:
             if len(venues) < MIN_VENUES:
                 continue
             median = statistics.median(quote.mid for quote in venues)
-            family = self.registry.metadata(asset).family
-            floor = THRESHOLD_BPS.get(family, THRESHOLD_BPS["crypto"])
+            crypto = self.registry.metadata(asset).asset_class == "crypto"
+            floor = CRYPTO_THRESHOLD_BPS if crypto else OTHER_THRESHOLD_BPS
             for quote in venues:
                 gap = self._judge(asset, quote, median, len(venues), floor, now, alert)
                 if gap is not None:
@@ -224,5 +226,5 @@ async def check_price_gaps(
     dividends = await read_dividends(storage, monitor.registry, {gap.asset for gap in gaps}, now)
     for gap in gaps:
         dividend = dividends.current(gap.asset)
-        if dividend is None or dividend.bps(gap.median) < THRESHOLD_BPS["traditional"] / 2:
+        if dividend is None or dividend.bps(gap.median) < OTHER_THRESHOLD_BPS / 2:
             await notifier.digest(monitor.message(gap), Channel.FUNDING)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from flask import current_app, jsonify, request
-from core.depth import HEATMAP_WINDOWS, WINDOW_BPS
+from core.depth import HEATMAP_WINDOWS
 from core.execution_fees import (
     DISCOUNT_PROGRAMS, FEE_SCHEDULES, account_taker_bps, execution_listings, selected_discounts, selected_tiers,
 )
@@ -13,9 +13,7 @@ from core.execution_history import (
     HISTORY_INTERVAL_SECONDS, HISTORY_SIDES, HISTORY_WINDOWS_DAYS, ROUND_TRIP, history_assets, summarise,
 )
 from data_collection.exchanges.registry import REGISTRY
-from web.views.api.common import (
-    _store, bp,
-)
+from web.views.api.common import _store, bp
 
 
 @bp.get("/execution-history")
@@ -99,16 +97,13 @@ def depth_heatmap():
     hours = int(hours)
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     rows = _store().depth_snapshots(asset, venue, since, steps[hours])
-    schedule = FEE_SCHEDULES[venue]
     return jsonify(
-        asset=asset, venue=venue, label=schedule["label"],
-        identity=registry.venue_identity(REGISTRY[venue].exchange, listings[venue]).key,
-        hours=hours, step_seconds=steps[hours], window_bps=WINDOW_BPS,
+        asset=asset, identity=registry.venue_identity(REGISTRY[venue].exchange, listings[venue]).key,
+        step_seconds=steps[hours],
         columns=[{
             "time": int(row["slot"].timestamp()), "captured_at": row["ts"].isoformat(),
-            "source": row["source"], "bucket_bps": row["bucket_bps"], "mid": row["mid"],
+            "bucket_bps": row["bucket_bps"], "mid": row["mid"],
             "quote_currency": row["quote_currency"], "usd_rate": row["usd_rate"],
-            "book_age_seconds": row["book_age_seconds"],
             "bid_reach_bps": row["bid_reach_bps"], "ask_reach_bps": row["ask_reach_bps"],
             "bid_levels": row["bid_levels"], "ask_levels": row["ask_levels"],
             "bids": _compact_sizes(row["bids"]), "asks": _compact_sizes(row["asks"]),

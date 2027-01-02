@@ -1,14 +1,11 @@
 from __future__ import annotations
 
 import math
-import os
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from psycopg.conninfo import make_conninfo
 
 from core.dividends import PAYMENTS_FOR, Dividend, Dividends, stock_symbols
 from core.models import StockDividend
@@ -16,11 +13,9 @@ from core.symbols import SymbolConfigError, SymbolRegistry, read_symbols
 from data_collection.exchanges.backpack import BackpackScraper
 from fakes import FakeHTTP, FakeNotifier
 from scheduler.dividends import run_dividends
-from storage.queries import ReadStorage
 
 REGISTRY = read_symbols("symbols.toml").registry
 NOW = datetime(2026, 11, 10, 12, 1, tzinfo=timezone.utc)         # far from every date in symbols.toml
-MIGRATION = Path(__file__).resolve().parents[1] / "migrations/029_dividends.sql"
 
 
 def _paid(asset: str, venue: str, *payments: tuple[float, float], now: datetime = NOW) -> list[dict]:
@@ -133,7 +128,7 @@ def test_dates_by_hand_have_no_size_and_explain_the_funding_around_them() -> Non
 
 @pytest.mark.parametrize("ex_dates", ["2027-12-14", ["2027-12-14"], [datetime(2027, 12, 14)]])
 def test_a_date_by_hand_that_is_not_one_stops_the_scheduler_from_starting(ex_dates) -> None:
-    metadata = {"family": "traditional", "asset_class": "equity", "group": "etfs", "label": "EWY"}
+    metadata = {"asset_class": "equity", "fund": True, "label": "EWY"}
     config = {"assets": {"EWY": {"lighter": "EWY"}}, "asset_metadata": {"EWY": metadata | {"ex_dates": ex_dates}}}
     with pytest.raises(SymbolConfigError, match="ex_dates must be a list of dates"):
         SymbolRegistry.from_config(config)
@@ -152,21 +147,18 @@ def _backpack(actions: list[dict]) -> BackpackScraper:
 
 
 @pytest.fixture
-async def calendar(database, storage):
-    await database.execute(MIGRATION.read_text())
-    schema = await database.fetchval("SELECT current_schema")
-    web = ReadStorage(make_conninfo(os.environ["TEST_DATABASE_URL"], options=f"-csearch_path={schema}"), max_size=1)
+async def calendar(storage, migrate, site):
+    await migrate("029")
 
     async def read(since: date) -> set[tuple]:
         """What the alerts and the web pages each read back, which is the same."""
         stocks = ["COST", "AMD", "EWY"]
-        alerts, pages = await storage.dividend_calendar(stocks, since), web.dividend_calendar(stocks, since)
+        alerts, pages = await storage.dividend_calendar(stocks, since), site.dividend_calendar(stocks, since)
         rows = {(row["stock"], row["ex_date"], row["per_share"]) for row in alerts}
         assert rows == {(row["stock"], row["ex_date"], row["per_share"]) for row in pages} and len(alerts) == len(rows)
         return rows
 
-    yield SimpleNamespace(storage=storage, read=read)
-    web._pool.close()
+    return SimpleNamespace(storage=storage, read=read)
 
 
 async def test_the_calendar_is_read_stored_and_read_back(calendar) -> None:

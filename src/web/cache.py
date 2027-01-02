@@ -25,8 +25,6 @@ class Memo:
     alone would leave the page reading storage on every load."""
 
     def __init__(self, ttl_seconds: float) -> None:
-        if ttl_seconds <= 0:
-            raise ValueError("ttl_seconds must be positive")
         self.ttl_seconds = ttl_seconds
         self._entries: dict[Hashable, tuple[float, Any]] = {}
         self._lock = Lock()
@@ -70,12 +68,6 @@ class ResponseCache:
         max_bytes: int = 64 * 1024 * 1024,
         generation: str = "",
     ) -> None:
-        if ttl_seconds <= 0:
-            raise ValueError("ttl_seconds must be positive")
-        if max_entries <= 0:
-            raise ValueError("max_entries must be positive")
-        if max_bytes <= 0:
-            raise ValueError("max_bytes must be positive")
         self.directory = directory
         self.ttl_seconds = ttl_seconds
         self.max_entries = max_entries
@@ -123,8 +115,6 @@ class ResponseCache:
             return response
 
         ttl = self.ttl_seconds if ttl_seconds is None else ttl_seconds
-        if ttl <= 0:
-            raise ValueError("ttl_seconds must be positive")
         response.headers["Cache-Control"] = f"public, max-age={ttl}, stale-while-revalidate={ttl}"
         response.headers["X-Overseer-Cache"] = "MISS"
         body = response.get_data()

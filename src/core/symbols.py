@@ -31,18 +31,16 @@ VENUE_NAMES = {
 
 @dataclass(frozen=True, slots=True)
 class AssetMetadata:
-    family: str
     asset_class: str
-    group: str
     label: str
-    ex_dates: tuple[date, ...] = ()      # dividends that no calendar we read has (core/dividends.py)
+    fund: bool = False                   # the dividend calendar misses half of funds' (core/dividends.py)
+    ex_dates: tuple[date, ...] = ()      # dividends that no calendar we read has
 
 
 @dataclass(frozen=True, slots=True)
 class VenueIdentity:
     key: str
     label: str
-    deployer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -91,10 +89,6 @@ class SymbolRegistry:
         if not isinstance(metadata_cfg, dict):
             errors.append("[asset_metadata] must contain asset tables")
         else:
-            allowed = {
-                "family": {"crypto", "traditional"},
-                "asset_class": {"crypto", "commodity", "index", "equity"},
-            }
             for asset, entry in metadata_cfg.items():
                 if asset not in by_asset:
                     errors.append(f"[asset_metadata.{asset}] has no matching [assets.{asset}]")
@@ -102,15 +96,19 @@ class SymbolRegistry:
                 if not isinstance(entry, dict):
                     errors.append(f"[asset_metadata.{asset}] must be a table")
                     continue
-                fields = {name: entry.get(name) for name in ("family", "asset_class", "group", "label")}
-                for name, value in fields.items():
-                    if value not in allowed[name] if name in allowed else not (isinstance(value, str) and value):
+                asset_class, label, fund = entry.get("asset_class"), entry.get("label"), entry.get("fund", False)
+                for name, value, valid in (
+                    ("asset_class", asset_class, asset_class in ("crypto", "commodity", "index", "equity")),
+                    ("label", label, isinstance(label, str) and label),
+                    ("fund", fund, isinstance(fund, bool)),
+                ):
+                    if not valid:
                         errors.append(f"[asset_metadata.{asset}] invalid {name} {value!r}")
                 ex_dates = entry.get("ex_dates", [])
                 if not isinstance(ex_dates, list) or any(type(day) is not date for day in ex_dates):
                     errors.append(f"[asset_metadata.{asset}] ex_dates must be a list of dates, as 2027-12-14")
                     ex_dates = []
-                metadata[asset] = AssetMetadata(**fields, ex_dates=tuple(ex_dates))     # an invalid one raises below
+                metadata[asset] = AssetMetadata(asset_class, label, fund, tuple(ex_dates))     # an invalid one raises below
 
         deployers_cfg = data.get("hyperliquid_deployers", {})
         if not isinstance(deployers_cfg, dict):
@@ -151,15 +149,7 @@ class SymbolRegistry:
         return self._by_symbol.get(symbol)
 
     def metadata(self, asset: str) -> AssetMetadata:
-        return self._metadata.get(
-            asset,
-            AssetMetadata(
-                family="crypto",
-                asset_class="crypto",
-                group="crypto",
-                label=asset,
-            ),
-        )
+        return self._metadata.get(asset) or AssetMetadata("crypto", asset)
 
     def knowing(self, metadata: Mapping[str, AssetMetadata], symbols: Mapping[str, str]) -> SymbolRegistry:
         """A copy that can also tell what these untracked assets are, and whose these symbols."""
@@ -178,12 +168,8 @@ class SymbolRegistry:
     def venue_identity(self, exchange: str, symbol: str) -> VenueIdentity:
         if exchange == "hyperliquid" and ":" in symbol:
             deployer = symbol.split(":", 1)[0]
-            return VenueIdentity(
-                key=f"hyperliquid:{deployer}",
-                label=self._hip3_label(deployer),
-                deployer=deployer,
-            )
-        return VenueIdentity(key=exchange, label=VENUE_NAMES.get(exchange, exchange))
+            return VenueIdentity(f"hyperliquid:{deployer}", self._hip3_label(deployer))
+        return VenueIdentity(exchange, VENUE_NAMES.get(exchange, exchange))
 
     def venue_symbols(self, venue: str) -> list[str]:
         """Every symbol this config lists on one venue."""

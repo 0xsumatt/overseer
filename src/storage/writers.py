@@ -16,8 +16,8 @@ import asyncpg
 from core.depth import DepthSnapshot
 from core.enums import Exchange, MarketType, Timeframe
 from core.execution_history import ExecutionSample
-from core.models import (OHLCV, FundingRate, LargeTrade, Liquidation, LiquiditySnapshot,
-                         MarketBook, MarketSnapshot, OrderBookSnapshot, StockDividend, Trade,
+from core.models import (OHLCV, FundingRate, Liquidation, LiquiditySnapshot,
+                         MarketBook, MarketSnapshot, StockDividend, TopOfBook, Trade,
                          TradeFlow, UptimeMinute, VenueTvl, VenueVolume, WalletAccount,
                          WalletFill, WalletPosition)
 
@@ -111,8 +111,9 @@ class Storage:
         return await self._bulk_upsert(
             "wallet_fills", ("exchange", "symbol", "trade_id", "wallet", "ts"), records)
 
-    async def write_large_trades(self, records: Sequence[LargeTrade]) -> int:
-        return await self._bulk_upsert("large_trades", ("exchange", "symbol", "trade_id", "ts"), records)
+    async def write_large_trades(self, records: Sequence[Trade]) -> int:
+        return await self._bulk_upsert("large_trades", ("exchange", "symbol", "trade_id", "ts"), records,
+                                       not_stored=("liquidation",))
 
     async def write_wallet_positions(self, records: Sequence[WalletPosition]) -> int:
         return await self._bulk_upsert("wallet_positions", ("exchange", "wallet", "symbol", "ts"), records)
@@ -230,7 +231,7 @@ class Storage:
     async def write_liquidity(self, records: Sequence[LiquiditySnapshot]) -> int:
         return await self._bulk_upsert("liquidity", ("exchange", "symbol", "ts"), records)
 
-    async def write_orderbook_snapshots(self, records: Sequence[OrderBookSnapshot]) -> int:
+    async def write_orderbook_snapshots(self, records: Sequence[TopOfBook]) -> int:
         return await self._bulk_upsert(
             "orderbook_snapshots", ("exchange", "market_type", "symbol", "ts"), records)
 

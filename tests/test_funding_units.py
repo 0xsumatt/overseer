@@ -72,14 +72,13 @@ class UnitStorage:
 
 
 class Registry:
-    """Markets named xyz:… are traditional; the rest are crypto."""
+    """Markets named xyz:… are commodities; the rest are crypto."""
 
     def asset_for(self, symbol: str) -> str | None:
         return None
 
     def metadata(self, asset: str) -> AssetMetadata:
-        family = "traditional" if asset.startswith("xyz:") else "crypto"
-        return AssetMetadata(family, family, family, asset)
+        return AssetMetadata("commodity" if asset.startswith("xyz:") else "crypto", asset)
 
 
 def rows(rates, prefix: str = "") -> list[dict[str, Any]]:

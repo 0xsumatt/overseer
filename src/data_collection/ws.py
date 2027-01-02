@@ -19,6 +19,40 @@ def json_frame(message: dict) -> bytes:
     return json.dumps(message, separators=(",", ":")).encode()
 
 
+class _Reading(WSListener):
+    """Sends `frames`, then hands `take` each message until it returns true or the
+    socket closes."""
+
+    def __init__(self, frames: Sequence[bytes], take: Callable[[dict], bool]) -> None:
+        self._frames = frames
+        self._take = take
+        self.done = asyncio.get_running_loop().create_future()
+
+    def on_ws_connected(self, transport: WSTransport) -> None:
+        for frame in self._frames:
+            transport.send(WSMsgType.TEXT, frame)
+
+    def on_ws_frame(self, transport: WSTransport, frame: WSFrame) -> None:
+        if (frame.msg_type == WSMsgType.TEXT and not self.done.done()
+                and self._take(json.loads(frame.get_payload_as_bytes()))):
+            self.done.set_result(None)
+
+    def on_ws_disconnected(self, transport: WSTransport) -> None:
+        if not self.done.done():
+            self.done.set_result(None)
+
+
+async def read_socket(url: str, frames: Sequence[bytes], take: Callable[[dict], bool], timeout: float) -> None:
+    """Open a socket for what `take` needs of it (_Reading), then close it. Opening it
+    and hearing enough may take `timeout` seconds each, or it is a TimeoutError."""
+    reading = _Reading(frames, take)
+    transport, _ = await asyncio.wait_for(ws_connect(lambda: reading, url), timeout)
+    try:
+        await asyncio.wait_for(reading.done, timeout)
+    finally:
+        transport.disconnect()
+
+
 @dataclass(frozen=True)
 class WsHealth:
     """Point-in-time view of a connection, for the heartbeat translator."""

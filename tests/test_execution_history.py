@@ -8,11 +8,11 @@ import pytest
 
 from core import execution_fees
 from core.depth import depth_snapshots
-from core.execution import BookLevel, DepthBook
 from core.execution_history import (
     HISTORY_INTERVAL_SECONDS, HISTORY_NOTIONALS, history_assets, history_samples, summarise,
 )
-from core.symbols import read_symbols
+from core.symbols import SymbolRegistry, read_symbols
+from fakes import FakeStore, flat_book
 from scheduler.jobs import capture_execution_history
 from scheduler.main import build_scheduler
 
@@ -112,14 +112,9 @@ def test_round_trips_pair_each_venues_legs_from_one_capture():
     assert stale["excluded"] == {"stale": 1} and stale["quoted_pct"] == 0.0 and stale["samples"] == 1
 
 
-def depth(venue_id, *, age_seconds=0):
-    return DepthBook(venue_id, "BTC", "USD", NOW - timedelta(seconds=age_seconds),
-                     (BookLevel(D("99"), D("1000000")),), (BookLevel(D("101"), D("1000000")),))
-
-
 def test_samples_keep_pre_fee_fills_and_record_why_venues_were_not_comparable():
-    snapshot = {"books": [depth("a"), depth("b", age_seconds=30)], "errors": {"c": "timeout"},
-                "fx": {"rates": {"USD": "1"}}}
+    snapshot = {"books": [flat_book("a", 99, 101, at=NOW), flat_book("b", 99, 101, at=NOW - timedelta(seconds=30))],
+                "errors": {"c": "timeout"}, "fx": {"rates": {"USD": "1"}}}
     samples = history_samples("BTC", {"a": "BTC", "b": "BTC", "c": "BTC"}, snapshot, NOW)
     assert {sample.notional_usd for sample in samples} == set(HISTORY_NOTIONALS)
     assert len(samples) == 3 * 2 * len(HISTORY_NOTIONALS)
@@ -135,7 +130,8 @@ def test_samples_keep_pre_fee_fills_and_record_why_venues_were_not_comparable():
 
 
 def test_indicative_quotes_are_recorded_as_not_comparable_and_kept_off_the_heatmap():
-    snapshot = {"books": [depth("a"), replace(depth("b"), quoted=True)], "errors": {}, "fx": {"rates": {"USD": "1"}}}
+    a, b = (flat_book(venue, 99, 101, at=NOW) for venue in "ab")
+    snapshot = {"books": [a, replace(b, quoted=True)], "errors": {}, "fx": {"rates": {"USD": "1"}}}
     samples = history_samples("BTC", {"a": "BTC", "b": "BTC"}, snapshot, NOW)
     assert {(sample.status, sample.average_price_usd) for sample in samples if sample.venue == "b"} == {("quoted", None)}
     assert [row.venue for row in depth_snapshots("BTC", snapshot, NOW)] == ["a"]
@@ -151,43 +147,20 @@ class Reader:
         return self.result
 
 
-class Storage:
-    def __init__(self):
-        self.samples = []
-        self.depth = []
-
-    async def write_execution_samples(self, samples):
-        self.samples.extend(samples)
-        return len(samples)
-
-    async def write_depth_snapshots(self, rows):
-        self.depth.extend(rows)
-        return len(rows)
-
-
-def live_book(venue_id):
-    return DepthBook(venue_id, "BTC", "USD", datetime.now(timezone.utc),
-                     (BookLevel(D("99"), D("1000000")),), (BookLevel(D("101"), D("1000000")),))
-
-
-class Registry:
-    def listings(self, asset):
-        return {"binance_perp": "BTC/USDT", "bybit_perp": "BTC/USDT"}
-
-
 @pytest.mark.parametrize("result,status,samples,depth_rows", [
-    ({"books": [live_book("binance_perp"), live_book("bybit_perp")], "errors": {}, "fx": {"rates": {"USD": "1"}}},
-     "ok", 12, 2),
+    ({"books": [flat_book("binance_perp", 99, 101), flat_book("bybit_perp", 99, 101)], "errors": {},
+      "fx": {"rates": {"USD": "1"}}}, "ok", 12, 2),
     # Every venue failing at once is more likely our network than the venues.
     ({"books": [], "errors": {"binance_perp": "x", "bybit_perp": "x"}, "fx": {"rates": {"USD": "1"}}}, "fail", 0, 0),
     (RuntimeError("reader down"), "fail", 0, 0),
 ])
 async def test_capture_job_records_samples_and_depth_only_when_some_venue_answered(result, status, samples, depth_rows):
-    storage = Storage()
-    outcome = await capture_execution_history(Reader(result), storage, Registry(), "BTC")
+    storage = FakeStore()
+    registry = SymbolRegistry.from_config({"assets": {"BTC": {"binance_perp": "BTC/USDT", "bybit_perp": "BTC/USDT"}}})
+    outcome = await capture_execution_history(Reader(result), storage, registry, "BTC")
     assert outcome.job_id == "execution:BTC"
     assert outcome.status == status
-    assert (len(storage.samples), len(storage.depth)) == (samples, depth_rows)
+    assert [len(storage.written[f"write_{table}"]) for table in ("execution_samples", "depth_snapshots")] == [samples, depth_rows]
     assert outcome.new_rows == samples + depth_rows
 
 

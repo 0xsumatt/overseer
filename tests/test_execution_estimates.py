@@ -278,7 +278,7 @@ def test_sizes_a_book_cannot_fill_show_a_floor_or_the_whole_book():
     capped, whole = first(result, "capped"), first(result, "whole")
     # 100 coins wanted; 50 shown for 5,070. The rest costs at least 102 each.
     assert capped["status"] == whole["status"] == "insufficient_depth"
-    assert D(capped["floor_average_price"]) == D("101.7")
+    assert D(capped["floor_average_price_usd"]) == D("101.7")
     assert abs(D(capped["cost_floor_bps"]) - (10 + (D("101.7") / 101 - 1) * 10000)) < D("1e-20")
     assert (capped["whole_book"], whole["whole_book"]) == (False, True)
     assert whole["cost_floor_bps"] is None and D(whole["visible_notional_usd"]) == 5070

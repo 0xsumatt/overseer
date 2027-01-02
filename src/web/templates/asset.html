@@ -23,23 +23,6 @@
 </th>
 {%- endmacro %}
 
-{% macro cheapest_card(size) -%}
-<article class="kpi">
-  <h3 class="kpi-label">Open and close, {{ size | usd_size }}</h3>
-  {% if cheapest[size] %}
-  {% set best = cheapest[size][0] %}
-  <p class="kpi-value">{{ best.trips[size].usd | usd_cost }}</p>
-  <p class="kpi-meta flex items-center gap-2 text-body">{{ dot(best) }}{{ best.label }}</p>
-  {% if cheapest[size] | length > 1 %}
-  <p class="kpi-meta">then {{ cheapest[size][1].label }}, {{ cheapest[size][1].trips[size].usd | usd_cost }}</p>
-  {% endif %}
-  {% else %}
-  <p class="kpi-value">—</p>
-  <p class="kpi-meta">no exchange usually fills it</p>
-  {% endif %}
-</article>
-{%- endmacro %}
-
 {% block content %}
 {{ ui.page_header(heading, summary) }}
 
@@ -71,8 +54,14 @@
       <p class="kpi-meta">no price in the past 15 minutes</p>
       {% endif %}
     </article>
-    {{ cheapest_card(sizes[0]) }}
-    {{ cheapest_card(sizes[1]) }}
+    {% for label, figure, total in (('Open interest', 'open_interest', open_interest), ('<span class="unit">24h</span> volume' | safe, 'volume_24h', volume_24h)) %}
+    {% set reporting = funding | map(attribute='now.' ~ figure) | reject('none') | list | length %}
+    <article class="kpi">
+      <h3 class="kpi-label">{{ label }}</h3>
+      <p class="kpi-value">{{ total | usd_compact }}</p>
+      {% if reporting %}<p class="kpi-meta">on {{ reporting }} exchange{{ '' if reporting == 1 else 's' }} together</p>{% endif %}
+    </article>
+    {% endfor %}
   </div>
 </section>
 
@@ -80,7 +69,7 @@
   <h2 id="asset-costs-title" class="section-label">{{ asset }} trading costs by exchange
     <span class="section-count">Usual cost to open and close, fees included, past 24h</span></h2>
   <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="asset-costs-title" tabindex="0">
-    <table class="data-table asset-table">
+    <table class="data-table">
       <thead><tr>
         <th scope="col" class="sticky-col">Exchange</th>
         <th scope="col" class="num">Price gap</th>
@@ -126,10 +115,9 @@
 
 {% if funding %}
 <section class="mb-6" aria-labelledby="asset-funding-title">
-  <h2 id="asset-funding-title" class="section-label">{{ asset }} funding, open interest and volume
-    <span class="section-count">{{ open_interest | usd_compact }} open, {{ volume_24h | usd_compact }} traded in 24h</span></h2>
+  <h2 id="asset-funding-title" class="section-label">{{ asset }} funding, open interest and volume</h2>
   <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="asset-funding-title" tabindex="0">
-    <table class="data-table asset-table">
+    <table class="data-table">
       <thead><tr>
         <th scope="col" class="sticky-col">Exchange</th>
         <th scope="col" class="num">Funding now, a year</th>
@@ -168,7 +156,7 @@
     <span class="section-count">Past 24h, on the exchanges that publish them</span></h2>
   {% if liquidated %}
   <div class="table-card overflow-x-auto scroll-thin" role="region" aria-labelledby="asset-liquidations-title" tabindex="0">
-    <table class="data-table asset-table">
+    <table class="data-table">
       <thead><tr>
         <th scope="col" class="sticky-col">Exchange</th>
         <th scope="col" class="num">Longs</th>
@@ -198,22 +186,15 @@
 </section>
 {% endif %}
 
-<details class="disclosure mb-6">
-  <summary>How this works</summary>
-  <div class="disclosure-body">
-    <p>Every five minutes we read each exchange's live order book and work out what a {{ sizes[0] | usd_size }}, {{ sizes[1] | usd_size }} and {{ sizes[2] | usd_size }} market order would buy and sell at. The cost to open and close is the gap between the two plus the taker fee twice, at the fee a new account pays. The figure shown is the middle one of the past 24 hours, worked out every hour. An exchange that could not fill a size in at least half of those readings shows why instead; “unavailable” is a market that was closed, suspended or not answering.</p>
-    <p>The price gap says how far an exchange's price sits from the middle one, at the last reading and usually. USDT and USDC prices are converted to dollars first. Most of a gap is there all the time and saves nothing, because an exchange that is always cheaper to buy from is always cheaper to sell to. A price further out than usual is another matter: <a class="text-body underline underline-offset-4" href="{{ url_for('price_gaps.table') }}">Price gaps</a> lists those. “Cheapest to buy” and “best to sell” are for a {{ sizes[0] | usd_size }} order, after its fee.</p>
-    {% if class_name == 'Stocks' %}
-    <p>A stock's price falls by its dividend on the ex-date, and so does its perp, so whoever is short pays the dividend to whoever is long: in one go as that day begins, or through funding over the days before. Prices and funding differ more than usual until then.</p>
-    {% endif %}
-    {% if markets | selectattr('venue', 'equalto', 'lighter') | list %}
-    <p>Lighter's standard accounts pay no trading fee, but their market orders wait 300 ms before they fill, so the price can move first. That risk is not in the figures.</p>
-    {% endif %}
-    <p>Some exchanges only show the first part of their order book, so the amount resting near the price is marked “at least” where the rest is hidden.</p>
-    <p>For your own fee tier, a longer hold or a live quote, use <a class="text-body underline underline-offset-4" href="{{ url_for('pages.execution', args=asset) }}">Execution estimates</a>.</p>
-    {{ ui.about_note() }}
-  </div>
-</details>
+{% call ui.how_it_works('mb-6') %}
+  <p>Every five minutes we read each exchange's live order book and work out what a {{ sizes[0] | usd_size }}, {{ sizes[1] | usd_size }} and {{ sizes[2] | usd_size }} market order would buy and sell at. The cost to open and close is the gap between the two plus the taker fee twice, at the fee a new account pays. The figure shown is the middle one of the past 24 hours, worked out every hour. An exchange that could not fill a size in at least half of those readings shows why instead; “unavailable” is a market that was closed, suspended or not answering.</p>
+  <p>USDT and USDC prices are converted to dollars before the price gap is measured. Most of a gap is there all the time and saves nothing, because an exchange that is always cheaper to buy from is always cheaper to sell to. <a class="text-body underline underline-offset-4" href="{{ url_for('price_gaps.table') }}">Price gaps</a> lists the prices further out than usual. “Cheapest to buy” and “best to sell” are for a {{ sizes[0] | usd_size }} order, after its fee.</p>
+  {% if class_name == 'Stocks' %}
+  <p>A stock's price falls by its dividend on the ex-date, and so does its perp, so whoever is short pays the dividend to whoever is long: in one go as that day begins, or through funding over the days before. Prices and funding differ more than usual until then.</p>
+  {% endif %}
+  <p>Some exchanges only show the first part of their order book, so the amount resting near the price is marked “at least” where the rest is hidden.</p>
+  <p>For your own fee tier, a longer hold or a live quote, use <a class="text-body underline underline-offset-4" href="{{ url_for('pages.execution', args=asset) }}">Execution estimates</a>.</p>
+{% endcall %}
 
 {% if related %}
 <nav aria-labelledby="asset-related-title">

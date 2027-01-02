@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from core.symbols import VenueIdentity
+from core.symbols import SymbolRegistry
 from fakes import FakeNotifier
 from scheduler.notify import Channel
 from scheduler.wrong_prices import JOB_ID, Price, WrongPriceMonitor, check_wrong_prices
@@ -11,14 +11,7 @@ from scheduler.wrong_prices import JOB_ID, Price, WrongPriceMonitor, check_wrong
 T0 = datetime(2026, 12, 23, 14, 0, tzinfo=timezone.utc)
 USUAL = {"BTC": 46_000.0, "SOL": 58.0, "ETH": 1_500.0}
 VENUES = ("binance", "bybit", "extended", "hyperliquid")
-
-
-class Registry:
-    def asset_for(self, symbol: str) -> str | None:
-        return symbol
-
-    def venue_identity(self, exchange: str, symbol: str) -> VenueIdentity:
-        return VenueIdentity(exchange, exchange.capitalize())
+REGISTRY = SymbolRegistry.from_config({"assets": {asset: {"lighter": asset} for asset in USUAL}})
 
 
 def candle(exchange: str, asset: str, minute: int, close: float, low: float, high: float) -> Price:
@@ -28,7 +21,7 @@ def candle(exchange: str, asset: str, minute: int, close: float, low: float, hig
 def run(until: int, wrong: dict[tuple[str, int], float], venues=VENUES) -> list[tuple[int, str]]:
     """The posts, with the minute of each, while every venue stores its usual
     candle but Extended the `wrong` price for that asset and minute."""
-    monitor, posts = WrongPriceMonitor(Registry()), []  # type: ignore[arg-type]
+    monitor, posts = WrongPriceMonitor(REGISTRY), []
     for now in range(until):
         stored = [
             candle(venue, asset, minute, price, price * .999, price * 1.001)
@@ -42,7 +35,7 @@ def run(until: int, wrong: dict[tuple[str, int], float], venues=VENUES) -> list[
 
 
 def test_honest_gaps_wicks_and_wide_books_stay_silent() -> None:
-    monitor = WrongPriceMonitor(Registry())  # type: ignore[arg-type]
+    monitor = WrongPriceMonitor(REGISTRY)
     stored = [
         candle("binance", "BTC", 0, 46_000, 27_000, 46_010),       # two wicks to 40% below at once
         candle("bybit", "BTC", 0, 46_000, 27_500, 46_010),
@@ -94,7 +87,7 @@ async def test_stored_candles_books_and_marks_are_all_judged(database, storage) 
         await database.execute("INSERT INTO liquidity VALUES ($1, 'ETH', $2, $3)", venue, ts, price("ETH"))
 
     notifier, state = FakeNotifier(), {}
-    await check_wrong_prices(storage, notifier, state, WrongPriceMonitor(Registry()))  # type: ignore[arg-type]
+    await check_wrong_prices(storage, notifier, state, WrongPriceMonitor(REGISTRY))
 
     assert set(notifier.channels) == {Channel.ERRORS} and state == {JOB_ID: "ok"}
     said = "\n".join(notifier.messages)
@@ -106,5 +99,5 @@ async def test_stored_candles_books_and_marks_are_all_judged(database, storage) 
 async def test_an_alarm_that_cannot_read_prices_is_reported_itself(storage) -> None:
     notifier, state = FakeNotifier(), {}
     # No tables here, so the read fails.
-    await check_wrong_prices(storage, notifier, state, WrongPriceMonitor(Registry()))  # type: ignore[arg-type]
+    await check_wrong_prices(storage, notifier, state, WrongPriceMonitor(REGISTRY))
     assert state == {JOB_ID: "fail"} and notifier.failures == [JOB_ID] and notifier.messages == []

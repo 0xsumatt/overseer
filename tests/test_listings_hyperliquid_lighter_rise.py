@@ -1,16 +1,10 @@
 from __future__ import annotations
 
 from core.models import Listing
-from data_collection.base import Capability
 from data_collection.exchanges.hyperliquid import HyperliquidScraper, HyperliquidXyzScraper
 from data_collection.exchanges.lighter import LighterScraper
-from data_collection.exchanges.registry import REGISTRY
 from data_collection.exchanges.risex import RiseScraper
 from fakes import FakeHTTP
-
-
-def test_every_venue_lists_its_markets() -> None:
-    assert [venue for venue, scraper in REGISTRY.items() if Capability.MARKETS not in scraper.capabilities] == []
 
 
 async def test_hyperliquid_native_skips_delisted_and_uppercases_base() -> None:

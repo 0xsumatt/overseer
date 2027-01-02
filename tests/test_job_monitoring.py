@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -56,7 +55,7 @@ async def test_each_kind_of_post_goes_to_its_own_webhook_or_else_the_default() -
 def test_jobs_group_by_their_venue_or_else_their_kind() -> None:
     assert {job: alert_group(job) for job in (
         "ohlcv:hyperliquid_xyz:xyz:GOLD:1m", "stream:binance_perp:trades",
-        "liquidity:lighter", "books:qfex", "execution:BTC", "tvl:lighter", "venue_volume:daily",
+        "liquidity:lighter", "books:qfex", "execution:BTC", "tvl:lighter", "venue_volume:hourly",
     )} == {
         "ohlcv:hyperliquid_xyz:xyz:GOLD:1m": "hyperliquid_xyz",
         "stream:binance_perp:trades": "binance_perp",
@@ -64,7 +63,7 @@ def test_jobs_group_by_their_venue_or_else_their_kind() -> None:
         "books:qfex": "qfex",
         "execution:BTC": "execution",
         "tvl:lighter": "tvl",
-        "venue_volume:daily": "venue_volume",
+        "venue_volume:hourly": "venue_volume",
     }
 
 
@@ -140,9 +139,8 @@ async def test_heartbeats_held_while_the_database_is_down_are_written_later() ->
     )]
 
 
-async def test_one_heartbeat_upsert_keeps_each_jobs_latest_outcome_and_last_success(database, storage) -> None:
-    migrations = Path(__file__).resolve().parents[1] / "migrations"
-    await database.execute((migrations / "002_job_runs.sql").read_text())
+async def test_one_heartbeat_upsert_keeps_each_jobs_latest_outcome_and_last_success(database, migrate, storage) -> None:
+    await migrate("002")
     storage.record_job_run("ohlcv:bulk:BTC:1m", "ok", 5, 1, None, T0)
     await storage.flush_job_runs()
     # A success then a failure between flushes; another job never succeeds.

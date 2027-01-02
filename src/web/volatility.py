@@ -11,7 +11,6 @@ def rolling_volatility(rows, *, end: int, hours: int, window_hours: int) -> dict
     bucket_minutes = 1 if hours <= 24 else 5 if hours <= 48 else 15
     contributions = {}
     previous = None
-    last_close = None
     for row in rows:
         timestamp = int(row["ts"].timestamp())
         close = float(row["close"])
@@ -23,7 +22,6 @@ def rolling_volatility(rows, *, end: int, hours: int, window_hours: int) -> dict
         if previous is not None and timestamp - previous[0] == 60:
             change = math.log(close / previous[1])
             contributions[timestamp + 60] = change * change
-            last_close = timestamp + 60
         previous = (timestamp, close)
 
     window = deque()
@@ -51,9 +49,4 @@ def rolling_volatility(rows, *, end: int, hours: int, window_hours: int) -> dict
                 "returns": observed,
             })
 
-    return {
-        "points": points,
-        "expected_returns": window_minutes,
-        "bucket_minutes": bucket_minutes,
-        "last_close_time": last_close,
-    }
+    return {"points": points}

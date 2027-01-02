@@ -2,65 +2,45 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from flask import current_app, jsonify, request
 from core.positions import asset_id
+from core.symbols import VENUE_NAMES
 from web.market_board import board, stock_dividends, untracked_markets
-from web.views.api.common import (
-    _float_or_none, _funding_symbols_for_asset, _maybe_csv, _store, bp, funding_table, int_arg,
-)
+from web.views.api.common import _float_or_none, _store, bp, funding_table, int_arg
 from web.views.assets import dividends
+
+
+def _apr_pct(r) -> float:
+    return float(r["rate"]) * 8760 / r["interval_hours"] * 100
 
 
 @bp.get("/funding")
 def funding():
-    """Latest annualized funding + liquidity per (venue, perp), grouped by
-    configured asset id and then by unquoted base asset. This keeps equivalent
-    venue symbols such as DOGE, DOGE/USDT, and DOGE-USD on one funding row."""
+    """The latest funding, open interest and volume of every tracked asset on each
+    exchange. No page asks for it: our trading bot does (overseer_bot, site.py)."""
     registry = current_app.extensions["symbols"]
-    f = _float_or_none
-    rows = funding_table()
     out: dict[str, list] = {}
-    for r in rows:
+    for r in funding_table():
         asset = asset_id(registry, r["symbol"])
         metadata = registry.metadata(asset)
         venue = registry.venue_identity(r["exchange"], r["symbol"])
         out.setdefault(asset, []).append({
-            "exchange": r["exchange"], "symbol": r["symbol"],
-            "venue_key": venue.key,
-            "venue_label": venue.label,
-            "deployer": venue.deployer,
-            "asset_family": metadata.family,
-            "asset_class": metadata.asset_class,
-            "asset_group": metadata.group,
-            "asset_label": metadata.label,
-            "rate": float(r["rate"]),
-            "interval_hours": r["interval_hours"],
-            "apr_pct": float(r["apr_pct"]),
-            "rate_kind": r["rate_kind"],
-            "rate_ts": r["rate_ts"].isoformat(),
-            "funding_ts": r["funding_ts"].isoformat() if r["funding_ts"] is not None else None,
-            "settled_rate": f(r["settled_rate"]),
-            "settled_interval_hours": r["settled_interval_hours"],
-            "settled_apr_pct": f(r["settled_apr_pct"]),
-            "current_funding_rate": f(r["current_funding_rate"]),
-            "current_interval_hours": r["current_interval_hours"],
-            "next_funding_at": r["next_funding_at"].isoformat() if r["next_funding_at"] is not None else None,
-            "funding_premium": f(r["funding_premium"]),
-            "index_price": f(r["index_price"]),
-            "oi": f(r["open_interest"]),
-            "oi_notional": f(r["oi_notional"]),
-            "oi_delta_pct": f(r["oi_delta_pct"]),
-            "volume_24h": f(r["volume_24h"]),
-            "mark_price": f(r["mark_price"]),
+            "exchange": r["exchange"], "symbol": r["symbol"], "venue_key": venue.key, "venue_label": venue.label,
+            "asset_class": metadata.asset_class, "asset_label": metadata.label,
+            "interval_hours": r["interval_hours"], "rate_kind": r["rate_kind"],
+            **{name: _float_or_none(r[name]) for name in (
+                "rate", "apr_pct", "index_price", "mark_price", "oi_notional", "oi_delta_pct", "volume_24h")},
+            **{name: r[name] and r[name].isoformat() for name in ("rate_ts", "funding_ts", "next_funding_at")},
         })
     return jsonify(out)
 
 
 def funding_rows() -> dict[str, list[dict]]:
-    """asset -> its row on each exchange, for the Funding page: the tracked assets as
-    /funding has them, with any other exchange that lists them, and every other asset that
-    trades enough (web/market_board.py). Fields without a figure are left out: it is 1,500
-    rows."""
+    """asset -> its row on each exchange, for the Funding page: the tracked assets, with
+    any other exchange that lists them, and every other asset that trades enough
+    (web/market_board.py). Fields without a figure are left out: it is 1,500 rows."""
     latest = board()
     registry = latest.registry
     reflected = stock_dividends(latest, dividends())
@@ -76,7 +56,7 @@ def funding_rows() -> dict[str, list[dict]]:
             "exchange": r["exchange"], "symbol": r["symbol"], "venue_key": venue.key, "venue_label": venue.label,
             "asset_class": metadata.asset_class, "asset_label": metadata.label,
             **figures, "interval_hours": r["interval_hours"],
-            "apr_pct": round(float(r["rate"]) * 8760 / r["interval_hours"] * 100, 4),
+            "apr_pct": round(_apr_pct(r), 4),
             "rate_kind": rate_kind, "rate_ts": rate_ts.isoformat(),
             # Without a date it is a guess.
             "dividend": dividend and {"ex_date": dividend.ex_date and dividend.ex_date.isoformat()},
@@ -100,16 +80,11 @@ def funding_markets():
 
 @bp.get("/funding-history")
 def funding_history():
-    exchange = request.args.get("exchange", "")
-    symbol = request.args.get("symbol", "")
-    hours = int_arg("hours", 48, 1, 24 * 30)
-    rows = _store().funding_series(exchange, symbol, hours=hours)
-    payload = [
-        {"time": int(r["ts"].timestamp()), "rate": float(r["rate"]),
-         "interval_hours": r["interval_hours"], "apr_pct": float(r["apr_pct"])}
-        for r in rows
-    ]
-    return _maybe_csv(payload, f"funding_{exchange}_{symbol}") or jsonify(payload)
+    since = datetime.now(timezone.utc) - timedelta(hours=int_arg("hours", 48, 1, 24 * 30))
+    rows = _store().settled_funding_rates(
+        [request.args.get("exchange", "")], [request.args.get("symbol", "")], since)
+    return jsonify([{"time": int(r["ts"].timestamp()), "rate": float(r["rate"]), "apr_pct": _apr_pct(r)}
+                    for r in rows])
 
 
 @bp.get("/funding-history-multi")
@@ -117,14 +92,15 @@ def funding_history_multi():
     """Funding history for one aggregated base asset, grouped by its display venue.
     HIP-3 deployers stay distinct from native Hyperliquid. Payments as settled, or on
     markets that symbols.toml does not list the live rate at the end of each hour,
-    marked "reading": those are kept since 29 December 2026."""
-    requested_asset = request.args.get("asset", "")
+    marked "reading": those are kept since 29 December 2026. Our trading bot reads it
+    too (overseer_bot, site.py), `exchange` and `symbol` included."""
+    asset = request.args.get("asset", "")
     hours = int_arg("hours", 48, 1, 24 * 30)
     registry = current_app.extensions["symbols"]
     store = _store()
-    native_symbols = _funding_symbols_for_asset(registry, requested_asset)
-    rows = [("settled", row) for row in store.funding_series_multi(native_symbols, hours=hours)]
-    if markets := untracked_markets(requested_asset):
+    rows = [("settled", row) for row in store.settled_funding_rates(
+        [*VENUE_NAMES], [*registry.listings(asset).values()], datetime.now(timezone.utc) - timedelta(hours=hours))]
+    if markets := untracked_markets(asset):
         rows += [("reading", row) for row in store.market_history(markets, hours=hours, bucket_minutes=60)]
     out: dict[str, list] = {}
     for kind, r in rows:
@@ -133,11 +109,10 @@ def funding_history_multi():
             "time": int(r["ts"].timestamp()),
             "rate_pct": float(r["rate"]) * 100,
             "interval_hours": r["interval_hours"],
-            "apr_pct": float(r["rate"]) * 8760 / r["interval_hours"] * 100,
+            "apr_pct": _apr_pct(r),
             "kind": kind,
             "exchange": r["exchange"],
             "symbol": r["symbol"],
             "venue_label": venue.label,
-            "deployer": venue.deployer,
         })
     return jsonify(out)

@@ -5,9 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from flask import current_app, jsonify
-from web.views.api.common import (
-    _store, bp, float_arg, int_arg,
-)
+from web.views.api.common import _store, bp, float_arg, int_arg, trade_row
 
 
 LARGE_TRADE_MAX_HOURS = 24 * 7
@@ -56,53 +54,28 @@ def large_trades():
     both accounts: a tracked wallet's label where one is a party."""
     hours = int_arg("hours", 24, 1, LARGE_TRADE_MAX_HOURS)
     limit = int_arg("limit", 100, 1, LARGE_TRADE_MAX_LIMIT)
-    registry = current_app.extensions["symbols"]
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
-
-    trades = []
-    for r in _store().large_trades(since, limit):
-        venue = registry.venue_identity(r["exchange"], r["symbol"])
-        trades.append({
-            "time": int(r["ts"].timestamp()),
-            "exchange": r["exchange"], "market_type": r["market_type"],
-            "venue": venue.key, "venue_label": venue.label,
-            "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
-            "side": r["side"], "price": float(r["price"]), "amount": float(r["amount"]),
-            "notional": float(r["notional"]),
-            "buyer": _party(r["exchange"], r["buyer"], r["buyer_address"]),
-            "seller": _party(r["exchange"], r["seller"], r["seller_address"]),
-        })
+    trades = [{**trade_row(r), "buyer": _party(r["exchange"], r["buyer"], r["buyer_address"]),
+               "seller": _party(r["exchange"], r["seller"], r["seller_address"])}
+              for r in _store().large_trades(since, limit)]
     sides = _side_totals(_store().large_trade_sides(since), ("buy", "sell"))
     return jsonify(hours=hours, limit=limit, sides=sides, trades=trades)
 
 
 LIQUIDATION_MAX_LIMIT = 500
-# The filter's default where no venue sets liquidation_usd.
-LIQUIDATION_DEFAULT_USD = 100_000
 
 
 @bp.get("/liquidations")
 def liquidations():
     """Liquidations of at least `min_usd` in the last `hours`, newest first,
     from the venues that publish them, with the liquidated account where the
-    venue names it (Lighter). `side` is the liquidated position's."""
+    venue names it (Lighter, RISEx and BULK). `side` is the liquidated position's."""
     hours = int_arg("hours", 24, 1, LARGE_TRADE_MAX_HOURS)
     limit = int_arg("limit", 100, 1, LIQUIDATION_MAX_LIMIT)
-    min_usd = float_arg(
-        "min_usd", current_app.extensions.get("liquidation_floor") or LIQUIDATION_DEFAULT_USD, 0.0, None)
-    registry = current_app.extensions["symbols"]
+    min_usd = float_arg("min_usd", current_app.extensions["liquidation_floor"], 0.0, None)
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
-    out = []
-    for r in _store().liquidations(since, min_usd, limit):
-        venue = registry.venue_identity(r["exchange"], r["symbol"])
-        out.append({
-            "time": int(r["ts"].timestamp()), "exchange": r["exchange"],
-            "venue": venue.key, "venue_label": venue.label,
-            "symbol": r["symbol"], "asset": registry.asset_for(r["symbol"]),
-            "side": r["side"], "price": float(r["price"]), "amount": float(r["amount"]),
-            "notional": float(r["notional"]),
-            "account": _party(r["exchange"], r["account"], r["address"]),
-        })
+    out = [{**trade_row(r), "account": _party(r["exchange"], r["account"], r["address"])}
+           for r in _store().liquidations(since, min_usd, limit)]
     sides = _side_totals(_store().liquidation_sides(since, min_usd), ("long", "short"))
     return jsonify(hours=hours, limit=limit, min_usd=min_usd, sides=sides, liquidations=out)
 

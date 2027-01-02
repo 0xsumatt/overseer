@@ -2,23 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 from core.enums import Exchange
 from core.models import VenueTvl
-from fakes import FakeNotifier
+from fakes import FakeNotifier, answering
 from scheduler.jobs import run_tvl
-
-
-class FakeDefiLlama:
-    def __init__(self, values: dict[str, Any]) -> None:
-        self.values = values
-
-    async def fetch(self, slug: str) -> Decimal | None:
-        value = self.values[slug]
-        if isinstance(value, Exception):
-            raise value
-        return value
 
 
 class TvlStorage:
@@ -46,11 +36,10 @@ async def test_tvl_fall_from_the_trailing_high_alerts_once_until_steady() -> Non
         # Older than the six-hour window, so never the high.
         VenueTvl(Exchange.LIGHTER, now - timedelta(hours=7), Decimal("900000000")),
     ])
-    llama = FakeDefiLlama({"lighter-bridge": Decimal("550000000")})
     notifier, state = FakeNotifier(), {}
 
     async def poll(tvl: str) -> None:
-        llama.values["lighter-bridge"] = Decimal(tvl)
+        llama = SimpleNamespace(fetch=answering({"lighter-bridge": Decimal(tvl)}))
         await run_tvl(llama, [Exchange.LIGHTER], storage, notifier, state, 10, 6)  # type: ignore[arg-type]
 
     await poll("550000000")                 # 6.8% below the $590M high
@@ -73,11 +62,12 @@ async def test_tvl_gaps_are_not_stored_and_alert_per_venue_unless_defillama_is_d
     venues = [Exchange.HYPERLIQUID, Exchange.LIGHTER, Exchange.BULK]
     storage = TvlStorage()
     notifier, state = FakeNotifier(), {}
-    llama = FakeDefiLlama({
+    values = {
         "hyperliquid-bridge": Decimal("6300000000"),
         "lighter-bridge": None,             # DefiLlama answered with nothing
         "bulk": Decimal("0"),               # or with zero: an outage, not a drain
-    })
+    }
+    llama = SimpleNamespace(fetch=answering(values))
 
     await run_tvl(llama, venues, storage, notifier, state, 10, 6)  # type: ignore[arg-type]
 
@@ -88,6 +78,6 @@ async def test_tvl_gaps_are_not_stored_and_alert_per_venue_unless_defillama_is_d
     assert notifier.messages == []
 
     # When every venue fails at once, only the job itself alerts.
-    llama.values = {slug: RuntimeError("DefiLlama down") for slug in llama.values}
+    values.update(dict.fromkeys(values, RuntimeError("DefiLlama down")))
     await run_tvl(llama, venues, storage, notifier, state, 10, 6)  # type: ignore[arg-type]
     assert notifier.failures == ["tvl:lighter", "tvl:bulk", "tvl:defillama"]

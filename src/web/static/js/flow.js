@@ -11,8 +11,8 @@ const COUNT_FORMAT = { type: 'custom', minMove: 1, formatter: v => v.toFixed(0) 
 
 const imbChart = createChart(document.getElementById('chart-imb'), FLOW_CHART_OPTS);
 const lrgChart = createChart(document.getElementById('chart-lrg'), FLOW_CHART_OPTS);
-const zeroLine = imbChart.addLineSeries({ color: CHART_THEME.zero, lineWidth: 1, priceFormat: IMB_FORMAT,
-  priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+const zeroLine = imbChart.addLineSeries({ ...LINE_OPTIONS, color: CHART_THEME.zero, lineWidth: 1, priceFormat: IMB_FORMAT,
+  crosshairMarkerVisible: false });
 const imbReadout = legendReadout(imbChart, document.getElementById('legend'));
 const lrgReadout = legendReadout(lrgChart, document.getElementById('legend-lrg'));
 
@@ -37,7 +37,6 @@ let plotted = [];   // [chart, series] of every venue line drawn
 let data = { series: {}, settlements: {} };
 const hidden = new Set(flowFilters.getList('venues'));
 const flowState = Overseer.pageState();
-let flowRequest = 0;
 
 const windowLabel = () => document.getElementById('hours').selectedOptions[0].textContent;
 const sideTone = (v) => v == null || v === 0 ? 'text-body' : v > 0 ? 'text-long' : 'text-short';
@@ -49,26 +48,17 @@ const activeVenues = () => presentVenues().filter(v => !hidden.has(v));
 const syncFilters = Overseer.filtersFold(document.getElementById('flow-filters'),
   () => `${document.getElementById('asset').value} · ${windowLabel()} · ${activeVenues().length} venues`);
 
-async function load({ refresh = null } = {}) {
-  const request = ++flowRequest;
-  const asset = document.getElementById('asset').value;
-  const hours = document.getElementById('hours').value;
+const load = flowState.loader('Trade flow', 'page', refresh => {
   flowState.loading('Loading trade flow');
-  try {
-    const next = await Overseer.requestJSON(
-      `/api/trade-flow?asset=${encodeURIComponent(asset)}&hours=${hours}`,
-      { refresh },
-    );
-    if (request !== flowRequest) return;
-    data = next;
-    renderFilters();
-    render();
-    if (presentVenues().length) flowState.ready();
-    else flowState.empty(`No trades for ${asset} in ${windowLabel()}. Choose another asset or a longer window.`);
-  } catch (error) {
-    if (request === flowRequest) flowState.error('Trade flow', load);
-  }
-}
+  const [asset, hours] = ['asset', 'hours'].map(id => document.getElementById(id).value);
+  return Overseer.requestJSON(`/api/trade-flow?${new URLSearchParams({ asset, hours })}`, { refresh });
+}, next => {
+  data = next;
+  renderFilters();
+  render();
+  return presentVenues().length ? null
+    : `No trades for ${document.getElementById('asset').value} in ${windowLabel()}. Choose another asset or a longer window.`;
+});
 
 function renderFilters() {
   // A venue keeps its colour whether or not it is selected, so toggling never
