@@ -91,12 +91,11 @@ async def test_top_of_book_skips_emptied_levels():
     assert book.ts == datetime.fromtimestamp(1_793_448_190.015, tz=timezone.utc)
 
 
-async def test_venue_volume_is_the_last_24_whole_hours():
-    scraper = qfex("/defillama/metrics", {"data": [
-        {"intervalMinutes": 60, "windowStart": iso(datetime.now(timezone.utc)), "dailyVolumeUSD": 20.5}] * 24})
+async def test_venue_volume_does_not_count_won_as_dollars():
+    scraper = qfex("/md/contracts", {"data": [
+        {"ticker_id": "SMH-USD", "target_currency": "USD", "target_volume": "15748526.75"},
+        {"ticker_id": "CL-USD", "target_currency": "USD", "target_volume": "8343000.5"},
+        {"ticker_id": "SAMSUNG-KRW", "target_currency": "KRW", "target_volume": "14906443"},  # about $11,000
+    ]})
 
-    assert await scraper.fetch_venue_volume() == {"spot": None, "perp": Decimal("492.0")}
-    [(_, sent)] = scraper.http.calls
-    begin, end = (datetime.fromisoformat(sent[side]) for side in ("fromISO", "toISO"))
-    assert end - begin == timedelta(days=1) and (end.minute, end.second) == (0, 0)
-    assert int(sent["interval"]) == 3_600 * 10**9
+    assert await scraper.fetch_venue_volume() == {"spot": None, "perp": Decimal("24091527.25")}

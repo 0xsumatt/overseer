@@ -15,8 +15,6 @@ _RESOLUTIONS: dict[Timeframe, str] = {
     Timeframe.M1: "1MIN", Timeframe.M5: "5MINS", Timeframe.M15: "15MINS",
     Timeframe.H1: "1HOUR", Timeframe.D1: "1DAY",
 }
-# An hour of venue volume, as the nanosecond duration the endpoint expects.
-_HOUR_NS = 3_600 * 1_000_000_000
 
 
 def _iso(dt: datetime) -> str:
@@ -148,17 +146,13 @@ class QfexScraper(BaseExchangeScraper):
         return self._top_of_book(symbol, bids, asks, self._from_ms(book["timestamp"]))
 
     async def fetch_venue_volume(self) -> dict:
-        """The last 24 whole hours' volume across every QFEX market."""
-        until = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        payload = await self._get(
-            "/defillama/metrics", interval=str(_HOUR_NS),
-            fromISO=_iso(until - timedelta(days=1)), toISO=_iso(until),
-        )
-        hours = payload.get("data")
-        if not hours:
-            raise RuntimeError("qfex returned no hours of volume")
-        # Each row's own volume, whatever its length: a day's rows add up to the day's.
-        return {"spot": None, "perp": sum(self._dec(row["dailyVolumeUSD"]) for row in hours)}
+        """24h volume across the markets quoted in USD. QFEX's own total
+        (/defillama/metrics) adds its won markets' volume as if won were dollars."""
+        contracts = (await self._get("/md/contracts")).get("data")
+        if not contracts:
+            raise RuntimeError("qfex returned no markets")
+        return {"spot": None, "perp": sum(
+            self._dec(c["target_volume"]) for c in contracts if c["target_currency"] == "USD")}
 
     async def fetch_markets(self) -> Sequence[Listing]:
         """USD-quoted markets QFEX has active. INACTIVE (suspended, in
